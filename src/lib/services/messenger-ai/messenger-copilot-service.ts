@@ -18,6 +18,8 @@ import {
 } from './messenger-context-builder';
 import {
   getCopilotDashboardData,
+  listPopupActions,
+  listQueueActions,
   searchCatalogVariants,
   toAction,
   toRule,
@@ -35,7 +37,13 @@ import {
   persistMessengerProofImage,
 } from './messenger-proof-and-autoscan';
 
-export { CopilotError, getCopilotDashboardData, searchCatalogVariants };
+export {
+  CopilotError,
+  getCopilotDashboardData,
+  listPopupActions,
+  listQueueActions,
+  searchCatalogVariants,
+};
 
 async function markLogsAnalyzed(supabase: SupabaseClient, ids: string[]) {
   if (ids.length === 0) return;
@@ -198,40 +206,6 @@ export async function runThrottledAutoScan(supabase: SupabaseClient): Promise<bo
   return maybeAutoScanBursts(supabase, () =>
     scanAndAnalyzeBursts(supabase, { maxBursts: 3, quietSeconds: 60, lookbackHours: COPILOT_LOOKBACK_HOURS })
   );
-}
-
-export async function listPopupActions(
-  supabase: SupabaseClient,
-  caller: { id: string; isManagement: boolean }
-): Promise<MessengerAiAction[]> {
-  const [{ data: ruleRows }, { data: actionRows, error }] = await Promise.all([
-    supabase.from('messenger_ai_action_rules').select('action_type, show_sales_popup'),
-    supabase
-      .from('messenger_ai_actions')
-      .select('*')
-      .in('status', ['pending_confirm', 'auto_applied_pending_check'])
-      .order('created_at', { ascending: false })
-      .limit(50),
-  ]);
-  if (error) throw error;
-
-  const popupEnabled = new Set(
-    (ruleRows ?? []).filter((r) => Boolean(r.show_sales_popup)).map((r) => String(r.action_type))
-  );
-  const actions = (actionRows ?? []).map((r) => toAction(r as Record<string, unknown>));
-  const out: MessengerAiAction[] = [];
-
-  for (const a of actions) {
-    if (!popupEnabled.has(a.actionType)) continue;
-    const isMine = a.assigneeIds.length === 0 || a.assigneeIds.includes(caller.id);
-    if (!caller.isManagement && !isMine) continue;
-    if (a.status === 'pending_confirm' && (await isActionSuperseded(supabase, a))) {
-      await supabase.from('messenger_ai_actions').update({ status: 'auto_superseded' }).eq('id', a.id);
-      continue;
-    }
-    out.push(a);
-  }
-  return out;
 }
 
 export async function reviewCopilotAction(

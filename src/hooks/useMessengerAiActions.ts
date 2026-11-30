@@ -11,6 +11,38 @@ import type {
 } from '@/types';
 
 const POPUP_REFRESH_MS = 90_000;
+const QUEUE_REFRESH_MS = 60_000;
+const MESSENGER_AI_UPDATED_EVENT = 'messenger-ai-updated';
+
+function broadcastUpdate() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(MESSENGER_AI_UPDATED_EVENT));
+  }
+}
+
+export interface ReviewActionInput {
+  actionId: string;
+  verdict: MessengerAiVerdict;
+  finalPayload?: CopilotActionPayload;
+  errorCategory?: MessengerAiErrorCategory | null;
+  staffNote?: string | null;
+}
+
+async function postReview(input: ReviewActionInput) {
+  const res = await fetch('/api/messenger-ai/review', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json()) as {
+    ok?: boolean;
+    appliedSummary?: string | null;
+    draftReply?: string | null;
+    error?: string;
+  };
+  if (!res.ok) throw new Error(data.error || 'Failed to save review');
+  return data;
+}
 
 export function useMessengerAiPopup() {
   const [actions, setActions] = useState<MessengerAiAction[]>([]);
@@ -30,41 +62,74 @@ export function useMessengerAiPopup() {
   useEffect(() => {
     void reload();
     const timer = setInterval(() => void reload(), POPUP_REFRESH_MS);
-    return () => clearInterval(timer);
+    const onUpdated = () => void reload();
+    window.addEventListener(MESSENGER_AI_UPDATED_EVENT, onUpdated);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener(MESSENGER_AI_UPDATED_EVENT, onUpdated);
+    };
   }, [reload]);
 
-  const reviewAction = useCallback(
-    async (input: {
-      actionId: string;
-      verdict: MessengerAiVerdict;
-      finalPayload?: CopilotActionPayload;
-      errorCategory?: MessengerAiErrorCategory | null;
-      staffNote?: string | null;
-    }) => {
-      setBusyId(input.actionId);
-      try {
-        const res = await fetch('/api/messenger-ai/review', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(input),
-        });
-        const data = (await res.json()) as {
-          ok?: boolean;
-          appliedSummary?: string | null;
-          draftReply?: string | null;
-          error?: string;
-        };
-        if (!res.ok) throw new Error(data.error || 'Failed to save review');
-        await reload();
-        return data;
-      } finally {
-        setBusyId(null);
-      }
-    },
-    [reload]
-  );
+  const reviewAction = useCallback(async (input: ReviewActionInput) => {
+    setBusyId(input.actionId);
+    try {
+      const data = await postReview(input);
+      broadcastUpdate();
+      return data;
+    } finally {
+      setBusyId(null);
+    }
+  }, []);
 
   return { actions, busyId, reviewAction, reload };
+}
+
+export function useMessengerAiQueue(enabled = true) {
+  const [actions, setActions] = useState<MessengerAiAction[]>([]);
+  const [loading, setLoading] = useState(enabled);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const reload = useCallback(async () => {
+    if (!enabled) return;
+    try {
+      const res = await fetch('/api/messenger-ai?view=queue', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as { actions?: MessengerAiAction[] };
+      setActions(data.actions || []);
+    } catch {
+      // Background poll; keep UI calm on transient errors.
+    } finally {
+      setLoading(false);
+    }
+  }, [enabled]);
+
+  useEffect(() => {
+    if (!enabled) {
+      setLoading(false);
+      return;
+    }
+    void reload();
+    const timer = setInterval(() => void reload(), QUEUE_REFRESH_MS);
+    const onUpdated = () => void reload();
+    window.addEventListener(MESSENGER_AI_UPDATED_EVENT, onUpdated);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener(MESSENGER_AI_UPDATED_EVENT, onUpdated);
+    };
+  }, [enabled, reload]);
+
+  const reviewAction = useCallback(async (input: ReviewActionInput) => {
+    setBusyId(input.actionId);
+    try {
+      const data = await postReview(input);
+      broadcastUpdate();
+      return data;
+    } finally {
+      setBusyId(null);
+    }
+  }, []);
+
+  return { actions, loading, busyId, reviewAction, reload };
 }
 
 export function useMessengerAiDashboard() {
@@ -91,6 +156,9 @@ export function useMessengerAiDashboard() {
 
   useEffect(() => {
     void reload();
+    const onUpdated = () => void reload();
+    window.addEventListener(MESSENGER_AI_UPDATED_EVENT, onUpdated);
+    return () => window.removeEventListener(MESSENGER_AI_UPDATED_EVENT, onUpdated);
   }, [reload]);
 
   const scanNow = useCallback(
@@ -101,7 +169,7 @@ export function useMessengerAiDashboard() {
         const res = await fetch('/api/messenger-ai', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(opts || { maxBursts: 6, quietSeconds: 0, lookbackHours: 2 }),
+          body: JSON.stringify(opts || { maxBursts: 6, quietSeconds: 0, lookbackHours: 72 }),
         });
         const json = (await res.json()) as {
           scannedBursts: number;
@@ -112,7 +180,7 @@ export function useMessengerAiDashboard() {
           error?: string;
         };
         if (!res.ok) throw new Error(json.error || 'Scan failed');
-        await reload();
+        broadcastUpdate();
         return json;
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Scan failed';
@@ -122,38 +190,19 @@ export function useMessengerAiDashboard() {
         setScanning(false);
       }
     },
-    [reload]
+    []
   );
 
-  const reviewAction = useCallback(
-    async (input: {
-      actionId: string;
-      verdict: MessengerAiVerdict;
-      finalPayload?: CopilotActionPayload;
-      errorCategory?: MessengerAiErrorCategory | null;
-      staffNote?: string | null;
-    }) => {
-      setBusyId(input.actionId);
-      try {
-        const res = await fetch('/api/messenger-ai/review', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(input),
-        });
-        const json = (await res.json()) as {
-          appliedSummary?: string | null;
-          draftReply?: string | null;
-          error?: string;
-        };
-        if (!res.ok) throw new Error(json.error || 'Failed to review action');
-        await reload();
-        return json;
-      } finally {
-        setBusyId(null);
-      }
-    },
-    [reload]
-  );
+  const reviewAction = useCallback(async (input: ReviewActionInput) => {
+    setBusyId(input.actionId);
+    try {
+      const res = await postReview(input);
+      broadcastUpdate();
+      return res;
+    } finally {
+      setBusyId(null);
+    }
+  }, []);
 
   const patchRules = useCallback(
     async (payload: Record<string, unknown>) => {

@@ -12,6 +12,7 @@ import type {
   MessengerAiVerdict,
   VariantSearchResult,
 } from '@/types';
+import { isActionSuperseded } from './messenger-action-executor';
 import { buildAccuracySummary, mapAliasRow, mapLessonRow } from './messenger-learning-service';
 
 export function toRule(r: Record<string, unknown>): MessengerAiRule {
@@ -157,4 +158,61 @@ export async function searchCatalogVariants(
         0
       ),
     }));
+}
+
+async function fetchVisibleOpenActions(
+  supabase: SupabaseClient,
+  caller: { id: string; isManagement: boolean },
+  showAllForManagement: boolean
+): Promise<MessengerAiAction[]> {
+  const [{ data: ruleRows }, { data: actionRows, error }] = await Promise.all([
+    supabase.from('messenger_ai_action_rules').select('action_type, show_sales_popup'),
+    supabase
+      .from('messenger_ai_actions')
+      .select('*')
+      .in('status', ['pending_confirm', 'auto_applied_pending_check'])
+      .order('created_at', { ascending: false })
+      .limit(50),
+  ]);
+  if (error) throw error;
+
+  const popupEnabled = new Set(
+    (ruleRows ?? []).filter((r) => Boolean(r.show_sales_popup)).map((r) => String(r.action_type))
+  );
+  const actions = (actionRows ?? []).map((r) => toAction(r as Record<string, unknown>));
+  const out: MessengerAiAction[] = [];
+
+  for (const a of actions) {
+    const allowedByRule = (showAllForManagement && caller.isManagement) || popupEnabled.has(a.actionType);
+    if (!allowedByRule) continue;
+    const isMine = a.assigneeIds.length === 0 || a.assigneeIds.includes(caller.id);
+    if (!caller.isManagement && !isMine) continue;
+    if (a.status === 'pending_confirm' && (await isActionSuperseded(supabase, a))) {
+      await supabase.from('messenger_ai_actions').update({ status: 'auto_superseded' }).eq('id', a.id);
+      continue;
+    }
+    out.push(a);
+  }
+
+  // Show payment proofs first so sales clear GCash confirmations immediately.
+  return out.sort((a, b) => {
+    const aPay = a.actionType === 'payment_proof' ? 1 : 0;
+    const bPay = b.actionType === 'payment_proof' ? 1 : 0;
+    if (aPay !== bPay) return bPay - aPay;
+    return b.createdAt.localeCompare(a.createdAt);
+  });
+}
+
+export async function listPopupActions(
+  supabase: SupabaseClient,
+  caller: { id: string; isManagement: boolean }
+): Promise<MessengerAiAction[]> {
+  return fetchVisibleOpenActions(supabase, caller, false);
+}
+
+export async function listQueueActions(
+  supabase: SupabaseClient,
+  caller: { id: string; isManagement: boolean }
+): Promise<MessengerAiAction[]> {
+  return fetchVisibleOpenActions(supabase, caller, true);
 }

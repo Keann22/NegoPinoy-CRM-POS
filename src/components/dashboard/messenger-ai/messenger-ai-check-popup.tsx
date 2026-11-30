@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState } from 'react';
-import { Bot } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import Link from 'next/link';
+import { ArrowRight, Bot } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { usePopupSnooze } from '@/hooks/usePopupSnooze';
@@ -10,7 +11,10 @@ import { useMessengerAiPopup } from '@/hooks/useMessengerAiActions';
 import type { CopilotActionPayload, MessengerAiAction, MessengerAiErrorCategory } from '@/types';
 import { MessengerAiActionCard } from './messenger-ai-action-card';
 import { MessengerAiEditDialog } from './messenger-ai-edit-dialog';
+import { sortQueueActions } from './messenger-ai-queue-panel';
 import { MessengerAiRejectDialog } from './messenger-ai-reject-dialog';
+
+const MAX_POPUP_CARDS = 3;
 
 /**
  * Sales Verification Pop-up for Messenger AI Copilot.
@@ -25,7 +29,10 @@ export function MessengerAiCheckPopup() {
   const [editing, setEditing] = useState<{ action: MessengerAiAction; payload: CopilotActionPayload } | null>(null);
   const [rejecting, setRejecting] = useState<MessengerAiAction | null>(null);
 
-  if (actions.length === 0) return null;
+  const sorted = useMemo(() => sortQueueActions(actions), [actions]);
+  if (sorted.length === 0) return null;
+  const visibleActions = sorted.slice(0, MAX_POPUP_CARDS);
+  const remaining = sorted.length - visibleActions.length;
 
   const handleConfirm = async (action: MessengerAiAction, payload: CopilotActionPayload) => {
     try {
@@ -127,14 +134,15 @@ export function MessengerAiCheckPopup() {
         >
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-blue-700 dark:text-blue-400">
-              <Bot className="h-5 w-5" /> Messenger AI Check ({actions.length})
+              <Bot className="h-5 w-5" /> Messenger AI Check ({sorted.length})
             </DialogTitle>
             <DialogDescription>
               Check the AI&apos;s proposed CRM action from Messenger. Nothing is applied or sent until you tap <b>Tama</b> or <b>Edit</b>.
+              {remaining > 0 ? ` Showing top ${visibleActions.length} (payment screenshots first).` : ''}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
-            {actions.map((a) => (
+            {visibleActions.map((a) => (
               <MessengerAiActionCard
                 key={a.id}
                 action={a}
@@ -145,6 +153,16 @@ export function MessengerAiCheckPopup() {
               />
             ))}
           </div>
+          {remaining > 0 && (
+            <Link
+              href="/dashboard?tab=ai-checks"
+              onClick={() => setMinimized(true)}
+              className="flex items-center justify-center gap-1.5 w-full rounded-xl bg-blue-600 hover:bg-blue-700 text-white py-2 px-3 text-xs font-semibold transition-colors"
+            >
+              <span>View all {sorted.length} in AI Checks tab</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          )}
           <Button variant="ghost" className="w-full" onClick={() => setMinimized(true)}>
             Later (comes back in 30 minutes)
           </Button>

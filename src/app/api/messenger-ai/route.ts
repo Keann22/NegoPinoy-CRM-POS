@@ -4,6 +4,7 @@ import {
   CopilotError,
   getCopilotDashboardData,
   listPopupActions,
+  listQueueActions,
   runThrottledAutoScan,
   scanAndAnalyzeBursts,
   searchCatalogVariants,
@@ -39,6 +40,10 @@ export async function GET(req: Request) {
     if (view === 'dashboard') {
       if (!caller.isManagement) return NextResponse.json({ error: 'Owners only' }, { status: 403 });
       return NextResponse.json(await getCopilotDashboardData(supabase));
+    }
+
+    if (view === 'queue') {
+      return NextResponse.json({ actions: await listQueueActions(supabase, caller) });
     }
 
     await runThrottledAutoScan(supabase).catch(() => false);

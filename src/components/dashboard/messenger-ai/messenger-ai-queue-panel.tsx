@@ -1,0 +1,205 @@
+'use client';
+
+import React, { useMemo, useState } from 'react';
+import { CheckCircle2 } from 'lucide-react';
+import { useToast } from '@/hooks/use-toast';
+import type {
+  CopilotActionPayload,
+  MessengerAiAction,
+  MessengerAiErrorCategory,
+  MessengerAiVerdict,
+} from '@/types';
+import { MessengerAiActionCard } from './messenger-ai-action-card';
+import { MessengerAiEditDialog } from './messenger-ai-edit-dialog';
+import { MessengerAiRejectDialog } from './messenger-ai-reject-dialog';
+
+export type QueueFilterKey = 'all' | 'payments' | 'edits' | 'holds' | 'cancels' | 'other';
+
+function filterKeyOf(action: MessengerAiAction): Exclude<QueueFilterKey, 'all'> {
+  if (action.actionType === 'payment_proof' || action.actionType === 'payment_promise') return 'payments';
+  if (action.actionType === 'order_edit_items') return 'edits';
+  if (action.actionType === 'order_hold_or_reschedule' || action.actionType === 'bus_shipping_request') return 'holds';
+  if (action.actionType === 'order_cancel') return 'cancels';
+  return 'other';
+}
+
+export function sortQueueActions(list: MessengerAiAction[]): MessengerAiAction[] {
+  return [...list].sort((a, b) => {
+    const aPay = a.actionType === 'payment_proof' ? 1 : 0;
+    const bPay = b.actionType === 'payment_proof' ? 1 : 0;
+    if (aPay !== bPay) return bPay - aPay;
+    return b.createdAt.localeCompare(a.createdAt);
+  });
+}
+
+interface MessengerAiQueuePanelProps {
+  actions: MessengerAiAction[];
+  busyId: string | null;
+  onReview: (input: {
+    actionId: string;
+    verdict: MessengerAiVerdict;
+    finalPayload?: CopilotActionPayload;
+    errorCategory?: MessengerAiErrorCategory | null;
+    staffNote?: string | null;
+  }) => Promise<{ appliedSummary?: string | null; draftReply?: string | null }>;
+  emptyTitle?: string;
+  emptyHint?: string;
+}
+
+export function MessengerAiQueuePanel({
+  actions,
+  busyId,
+  onReview,
+  emptyTitle = 'No pending Messenger AI checks',
+  emptyHint = 'Incoming customer messages and GCash/bank payment screenshots will appear here once scanned.',
+}: MessengerAiQueuePanelProps) {
+  const { toast } = useToast();
+  const [filter, setFilter] = useState<QueueFilterKey>('all');
+  const [editing, setEditing] = useState<{ action: MessengerAiAction; payload: CopilotActionPayload } | null>(null);
+  const [rejecting, setRejecting] = useState<MessengerAiAction | null>(null);
+
+  const counts = useMemo(() => {
+    const c = { all: actions.length, payments: 0, edits: 0, holds: 0, cancels: 0, other: 0 };
+    for (const a of actions) c[filterKeyOf(a)]++;
+    return c;
+  }, [actions]);
+
+  const sorted = useMemo(() => sortQueueActions(actions), [actions]);
+  const visible = useMemo(
+    () => (filter === 'all' ? sorted : sorted.filter((a) => filterKeyOf(a) === filter)),
+    [sorted, filter]
+  );
+
+  const handleConfirm = async (action: MessengerAiAction, payload: CopilotActionPayload) => {
+    try {
+      const changed = JSON.stringify(payload) !== JSON.stringify(action.proposedPayload);
+      const res = await onReview({
+        actionId: action.id,
+        verdict: changed ? 'edited' : 'correct',
+        finalPayload: payload,
+      });
+      toast({
+        title: res.appliedSummary || 'Applied & verified',
+        description: res.draftReply ? 'Use Copy Reply on the card to message the customer.' : undefined,
+      });
+    } catch (err) {
+      toast({
+        variant: 'destructive',
+        title: 'Could not apply',
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const chips: Array<{ key: QueueFilterKey; label: string; count: number; highlight?: boolean }> = [
+    { key: 'all', label: 'All', count: counts.all },
+    { key: 'payments', label: 'Payments', count: counts.payments, highlight: counts.payments > 0 },
+    { key: 'edits', label: 'Edits', count: counts.edits },
+    { key: 'holds', label: 'Holds', count: counts.holds },
+    { key: 'cancels', label: 'Cancels', count: counts.cancels },
+    ...(counts.other > 0 ? [{ key: 'other' as const, label: 'Other', count: counts.other }] : []),
+  ];
+
+  return (
+    <div className="space-y-4">
+      {actions.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {chips.map((ch) => {
+            const active = filter === ch.key;
+            return (
+              <button
+                key={ch.key}
+                type="button"
+                onClick={() => setFilter(ch.key)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border transition-colors ${
+                  active
+                    ? 'bg-primary text-primary-foreground border-primary'
+                    : ch.highlight
+                      ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/20'
+                      : 'bg-background text-muted-foreground border-border hover:bg-muted'
+                }`}
+              >
+                <span>{ch.label}</span>
+                <span className="text-[10px] opacity-80">({ch.count})</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {visible.length === 0 ? (
+        <div className="border-2 border-dashed border-border rounded-2xl p-10 text-center space-y-2">
+          <CheckCircle2 className="w-9 h-9 text-emerald-500 mx-auto opacity-80" />
+          <div className="font-bold text-sm">
+            {actions.length === 0 ? emptyTitle : 'No checks in this filter'}
+          </div>
+          <p className="text-xs text-muted-foreground max-w-md mx-auto">{emptyHint}</p>
+        </div>
+      ) : (
+        <div className="grid gap-4 md:grid-cols-2">
+          {visible.map((a) => (
+            <MessengerAiActionCard
+              key={a.id}
+              action={a}
+              busy={busyId === a.id}
+              onConfirm={(p) => void handleConfirm(a, p)}
+              onEdit={(p) => setEditing({ action: a, payload: p })}
+              onReject={() => setRejecting(a)}
+            />
+          ))}
+        </div>
+      )}
+
+      <MessengerAiEditDialog
+        action={editing?.action ?? null}
+        initialPayload={editing?.payload ?? null}
+        open={Boolean(editing)}
+        busy={Boolean(editing && busyId === editing.action.id)}
+        onOpenChange={(o) => { if (!o) setEditing(null); }}
+        onSave={async (editedPayload) => {
+          if (!editing) return;
+          try {
+            const res = await onReview({
+              actionId: editing.action.id,
+              verdict: 'edited',
+              finalPayload: editedPayload,
+            });
+            setEditing(null);
+            toast({ title: res.appliedSummary || 'Saved & applied correction' });
+          } catch (err) {
+            toast({
+              variant: 'destructive',
+              title: 'Could not apply',
+              description: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }}
+      />
+
+      <MessengerAiRejectDialog
+        open={Boolean(rejecting)}
+        busy={Boolean(rejecting && busyId === rejecting.id)}
+        onOpenChange={(o) => { if (!o) setRejecting(null); }}
+        onConfirmReject={async (cat: MessengerAiErrorCategory, note: string | null) => {
+          if (!rejecting) return;
+          try {
+            await onReview({
+              actionId: rejecting.id,
+              verdict: 'rejected',
+              errorCategory: cat,
+              staffNote: note,
+            });
+            setRejecting(null);
+            toast({ title: 'Marked Mali — lesson saved' });
+          } catch (err) {
+            toast({
+              variant: 'destructive',
+              title: 'Error',
+              description: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }}
+      />
+    </div>
+  );
+}

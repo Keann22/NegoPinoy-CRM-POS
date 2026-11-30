@@ -1,7 +1,7 @@
 'use client';
 
 import { Activity, CreditCard, DollarSign, TrendingUp, CalendarIcon, Filter } from 'lucide-react';
-import { useMemo, useEffect, useState } from 'react';
+import { useMemo, useEffect, useState, Suspense } from 'react';
 import { useUser, useSupabase } from '@/lib/supabase/hooks';
 import { DateRange } from 'react-day-picker';
 import { startOfMonth, endOfMonth, format } from 'date-fns';
@@ -29,6 +29,8 @@ import { SupplierPromptsCard } from '@/components/dashboard/supplier-stock/suppl
 import { MyTasksCard } from '@/components/dashboard/tasks/my-tasks-card';
 import { OwnerTasksSummary } from '@/components/dashboard/tasks/owner-tasks-summary';
 import { OwnerTodoCard } from '@/components/dashboard/owner-todo/owner-todo-card';
+import { DashboardAiChecksTab, DashboardTabSync } from '@/components/dashboard/messenger-ai/dashboard-ai-checks-tab';
+import { useMessengerAiQueue } from '@/hooks/useMessengerAiActions';
 import { useUserProfile } from '@/hooks/useUserProfile';
 
 export default function DashboardPage() {
@@ -38,6 +40,8 @@ export default function DashboardPage() {
     const isManagement = useMemo(() => userProfile?.roles.some(r => ['Admin', 'Owner'].includes(r)), [userProfile]);
     const isSales = useMemo(() => userProfile?.roles.includes('Sales'), [userProfile]);
     const isInventoryOnly = useMemo(() => userProfile?.roles.includes('Inventory') && !userProfile?.roles.includes('Sales') && !userProfile?.roles.includes('Admin') && !userProfile?.roles.includes('Owner'), [userProfile]);
+    const [activeTab, setActiveTab] = useState<'overview' | 'ai-checks'>('overview');
+    const { actions: queueActions } = useMessengerAiQueue(Boolean(user && (isManagement || isSales)));
 
     const supabase = useSupabase();
     const [dateRange, setDateRange] = useState<DateRange | undefined>({
@@ -181,6 +185,46 @@ export default function DashboardPage() {
 
   return (
     <>
+      <Suspense fallback={null}>
+        <DashboardTabSync onTab={setActiveTab} />
+      </Suspense>
+      {(isManagement || isSales) && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-border pb-3 mb-6">
+          <button
+            type="button"
+            onClick={() => setActiveTab('overview')}
+            className={cn(
+              'px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors',
+              activeTab === 'overview' ? 'bg-primary text-primary-foreground' : 'bg-muted/60 hover:bg-muted text-muted-foreground'
+            )}
+          >
+            Overview
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('ai-checks')}
+            className={cn(
+              'inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors',
+              activeTab === 'ai-checks' ? 'bg-primary text-primary-foreground' : 'bg-muted/60 hover:bg-muted text-muted-foreground'
+            )}
+          >
+            <span>AI Checks</span>
+            {queueActions.length > 0 && (
+              <span className={cn(
+                'rounded-full px-1.5 py-0.5 text-[10px] font-bold',
+                activeTab === 'ai-checks' ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-emerald-600 text-white'
+              )}>
+                {queueActions.length}
+              </span>
+            )}
+          </button>
+        </div>
+      )}
+
+      {activeTab === 'ai-checks' && (isManagement || isSales) ? (
+        <DashboardAiChecksTab isManagement={Boolean(isManagement)} />
+      ) : (
+        <>
       <div className="flex flex-wrap items-center justify-between gap-4 mb-8">
         <h1 className="text-2xl font-bold font-headline tracking-tight">Dashboard Overview</h1>
         <div className="flex items-center gap-2">
@@ -333,6 +377,8 @@ export default function DashboardPage() {
         <div className="grid gap-4 md:gap-8 lg:grid-cols-2">
           <ComplianceWidget />
         </div>
+      )}
+        </>
       )}
     </>
   );

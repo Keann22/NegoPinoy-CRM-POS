@@ -1,15 +1,12 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Bot, RefreshCw, Sparkles, CheckCircle2, Info, Power } from 'lucide-react';
+import { Bot, RefreshCw, Sparkles, Info, Power } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
 import { useMessengerAiDashboard } from '@/hooks/useMessengerAiActions';
-import type { CopilotActionPayload, MessengerAiAction, MessengerAiErrorCategory } from '@/types';
 import { MessengerAiAccuracyPanel } from '@/components/dashboard/messenger-ai/messenger-ai-accuracy-panel';
-import { MessengerAiActionCard } from '@/components/dashboard/messenger-ai/messenger-ai-action-card';
-import { MessengerAiEditDialog } from '@/components/dashboard/messenger-ai/messenger-ai-edit-dialog';
-import { MessengerAiRejectDialog } from '@/components/dashboard/messenger-ai/messenger-ai-reject-dialog';
+import { MessengerAiQueuePanel } from '@/components/dashboard/messenger-ai/messenger-ai-queue-panel';
 
 type TabKey = 'pending' | 'rules' | 'lessons';
 
@@ -22,8 +19,6 @@ export default function ApprovalQueuePage() {
 
   const [tab, setTab] = useState<TabKey>('pending');
   const [togglingScan, setTogglingScan] = useState(false);
-  const [editing, setEditing] = useState<{ action: MessengerAiAction; payload: CopilotActionPayload } | null>(null);
-  const [rejecting, setRejecting] = useState<MessengerAiAction | null>(null);
 
   useEffect(() => {
     if (!data?.autoScanEnabled) return;
@@ -63,20 +58,6 @@ export default function ApprovalQueuePage() {
       });
     } catch (err) {
       toast({ variant: 'destructive', title: 'Scan failed', description: err instanceof Error ? err.message : String(err) });
-    }
-  };
-
-  const handleConfirm = async (action: MessengerAiAction, payload: CopilotActionPayload) => {
-    try {
-      const changed = JSON.stringify(payload) !== JSON.stringify(action.proposedPayload);
-      const res = await reviewAction({
-        actionId: action.id,
-        verdict: changed ? 'edited' : 'correct',
-        finalPayload: payload,
-      });
-      toast({ title: res.appliedSummary || 'Applied & verified' });
-    } catch (err) {
-      toast({ variant: 'destructive', title: 'Could not apply', description: err instanceof Error ? err.message : String(err) });
     }
   };
 
@@ -181,28 +162,12 @@ export default function ApprovalQueuePage() {
       {loading && !data ? (
         <div className="py-16 text-center text-xs text-muted-foreground">Loading Copilot dashboard...</div>
       ) : tab === 'pending' ? (
-        data && data.pendingActions.length === 0 ? (
-          <div className="border-2 border-dashed border-border rounded-2xl p-12 text-center space-y-2">
-            <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto opacity-80" />
-            <div className="font-bold text-sm">No pending Messenger AI checks</div>
-            <p className="text-xs text-muted-foreground max-w-md mx-auto">
-              Click <b>Scan Recent Chats</b> above to analyze recent unanalyzed Messenger bursts and review what the Copilot proposes.
-            </p>
-          </div>
-        ) : (
-          <div className="grid gap-4 md:grid-cols-2">
-            {data?.pendingActions.map((a) => (
-              <MessengerAiActionCard
-                key={a.id}
-                action={a}
-                busy={busyId === a.id}
-                onConfirm={(p) => void handleConfirm(a, p)}
-                onEdit={(p) => setEditing({ action: a, payload: p })}
-                onReject={() => setRejecting(a)}
-              />
-            ))}
-          </div>
-        )
+        <MessengerAiQueuePanel
+          actions={data?.pendingActions ?? []}
+          busyId={busyId}
+          onReview={reviewAction}
+          emptyHint="Click Scan Recent Chats above to analyze recent unanalyzed Messenger bursts and review what the Copilot proposes."
+        />
       ) : data ? (
         <MessengerAiAccuracyPanel
           data={data}
@@ -214,44 +179,6 @@ export default function ApprovalQueuePage() {
           onDeleteAlias={deleteAlias}
         />
       ) : null}
-
-      <MessengerAiEditDialog
-        action={editing?.action ?? null}
-        initialPayload={editing?.payload ?? null}
-        open={Boolean(editing)}
-        busy={Boolean(editing && busyId === editing.action.id)}
-        onOpenChange={(o) => { if (!o) setEditing(null); }}
-        onSave={async (editedPayload) => {
-          if (!editing) return;
-          try {
-            const res = await reviewAction({
-              actionId: editing.action.id,
-              verdict: 'edited',
-              finalPayload: editedPayload,
-            });
-            setEditing(null);
-            toast({ title: res.appliedSummary || 'Saved & applied correction' });
-          } catch (err) {
-            toast({ variant: 'destructive', title: 'Could not apply', description: err instanceof Error ? err.message : String(err) });
-          }
-        }}
-      />
-
-      <MessengerAiRejectDialog
-        open={Boolean(rejecting)}
-        busy={Boolean(rejecting && busyId === rejecting.id)}
-        onOpenChange={(o) => { if (!o) setRejecting(null); }}
-        onConfirmReject={async (cat: MessengerAiErrorCategory, note: string | null) => {
-          if (!rejecting) return;
-          try {
-            await reviewAction({ actionId: rejecting.id, verdict: 'rejected', errorCategory: cat, staffNote: note });
-            setRejecting(null);
-            toast({ title: 'Marked Mali — lesson saved' });
-          } catch (err) {
-            toast({ variant: 'destructive', title: 'Error', description: err instanceof Error ? err.message : String(err) });
-          }
-        }}
-      />
     </div>
   );
 }
