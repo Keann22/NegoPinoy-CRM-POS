@@ -116,7 +116,17 @@ async function maybeDispatchAutoReply(
  */
 export async function scanTransferredInquiries(
   supabase: SupabaseClient,
-  opts: { maxThreads?: number; quietSeconds?: number; lookbackHours?: number; targetPsid?: string; bypassPause?: boolean } = {}
+  opts: {
+    maxThreads?: number;
+    /** Chats to look at; most are skipped cheaply (Meta's AI or sales own them). Default 3 × maxThreads. */
+    maxCandidates?: number;
+    /** Stop starting new chats after this long (a serverless call is cut off at 60 s). */
+    timeBudgetMs?: number;
+    quietSeconds?: number;
+    lookbackHours?: number;
+    targetPsid?: string;
+    bypassPause?: boolean;
+  } = {}
 ): Promise<{
   scannedThreads: number;
   draftsCreated: number;
@@ -143,9 +153,12 @@ export async function scanTransferredInquiries(
       .is('chatbot_processed_at', null)
       .gte('created_at', lookbackIso)
       .order('created_at', { ascending: false })
-      .limit(200);
+      .limit(1000);
     if (error) throw error;
-    candidatePsids = Array.from(new Set((unproc || []).map((r) => String(r.customer_psid)))).slice(0, maxThreads * 3);
+    candidatePsids = Array.from(new Set((unproc || []).map((r) => String(r.customer_psid)))).slice(
+      0,
+      opts.maxCandidates ?? maxThreads * 3
+    );
   }
 
   const { count: todayCount } = await supabase
@@ -161,8 +174,10 @@ export async function scanTransferredInquiries(
   let shadowPaired = 0;
   let creditError: string | undefined;
 
+  const startedAt = Date.now();
   for (const psid of candidatePsids) {
     if (scannedThreads >= maxThreads || remainingBudget <= 0) break;
+    if (opts.timeBudgetMs && Date.now() - startedAt > opts.timeBudgetMs) break;
 
     const { data: rawLogs } = await supabase
       .from('conversation_logs')
@@ -367,6 +382,8 @@ export async function scanTransferredInquiries(
         break;
       }
       console.warn(`[ChatbotWorker] Skipped PSID ${psid}:`, err);
+      // Don't retry the same messages on every scan; the customer's next message brings it back.
+      await markLogsProcessed(supabase, unprocIds).catch(() => undefined);
     }
   }
 

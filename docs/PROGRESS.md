@@ -96,6 +96,7 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **Chatbot shadow mode on** (Claude, 2026-11-30). Open dashboards trigger a scan every 2 min (`/api/chatbot/auto-scan`); drafts for unanswered Meta handovers, paired with sales' reply. 6 drafts from the first runs. `scripts/chatbot-scan-once.ts [--drain]` runs one now.
 - **2026-11-30** Copilot card fixes (Claude): payment Edit finds any order by # or name;
   "Already handled" closes a card with no lesson; new-order cards need clear buying intent,
   a phone + address on file, and no Out at supplier items (edits too).

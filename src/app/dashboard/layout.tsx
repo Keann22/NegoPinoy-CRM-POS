@@ -34,6 +34,7 @@ import { ShipHoldPopup } from '@/components/dashboard/ship-holds/ship-hold-popup
 import { StaffTaskPopup } from '@/components/dashboard/tasks/staff-task-popup';
 import { MessengerAiCheckPopup } from '@/components/dashboard/messenger-ai/messenger-ai-check-popup';
 import { AiChecksNavBadge } from '@/components/dashboard/messenger-ai/ai-checks-nav-badge';
+import { ChatbotShadowScanTicker } from '@/components/dashboard/chatbot/chatbot-shadow-scan-ticker';
 import { TasksNavBadge } from '@/components/dashboard/tasks/tasks-nav-badge';
 import { InventoryGuardianAlertModal } from '@/components/dashboard/inventory/InventoryGuardianAlertModal';
 import { InventoryGuardianTrigger } from '@/components/dashboard/inventory/InventoryGuardianTrigger';
@@ -202,6 +203,7 @@ export default function DashboardLayout({
         <MessengerAiCheckPopup />
       </Suspense>
       <InventoryGuardianAlertModal />
+      <ChatbotShadowScanTicker />
       <div className="grid min-h-screen w-full md:grid-cols-[220px_1fr] lg:grid-cols-[280px_1fr] print:block">
         <div className="hidden border-r bg-sidebar md:block print:hidden">
           <div className="flex h-full max-h-screen flex-col gap-2">

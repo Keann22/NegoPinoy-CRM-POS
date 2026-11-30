@@ -1129,6 +1129,14 @@ How it works (built 2026-11-20):
     Meta's AI agent still quotes the old ones (25kg ₱1,590 vs ₱1,640). Ours reads the CRM price.
   - **Sales don't use Live Chat** (no reply sent from it in 30 days; they answer in Business
     Suite), so its "Generate AI Draft" button has never been used.
+  - **Shadow mode on (owner, 2026-11-30).** Until then the chatbot had never run on a real
+    chat (0 drafts). Now, while anyone has the dashboard open, it scans every 2 minutes
+    (no background job, same as Copilot): for each chat Meta handed over that sales haven't
+    answered yet, it saves a draft (nothing is sent), and when sales reply it saves their
+    reply next to the draft to score it. Up to 3 drafts per scan, 300 a day. Why it matters:
+    in the 72 hours to 2026-11-30, Meta handed over 52 chats; sales answered after a median
+    of **7.7 hours**, and 28 had no reply yet. First drafts (6) were all "the team will check"
+    hand-offs for order questions. Turn it off in the chatbot settings (Shadow scan).
   Full context, Meta transfer rules, and API usage status:
   `docs/handover/2026-11-28_wais_na_nanay_inquiry_chatbot_context.md`.
 
