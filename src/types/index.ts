@@ -28,3 +28,4 @@ export * from './customer-returns.types';
 export * from './customer-profile.types';
 export * from './messenger-ai.types';
 export * from './staff-activity.types';
+export * from './chatbot.types';

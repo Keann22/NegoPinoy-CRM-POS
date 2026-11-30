@@ -88,16 +88,16 @@ Receipts:
   - Or say it came from a **delivery that isn't recorded yet**: blocked, mark OS,
     note it on Receiving and message the owners (receipt-first).
   - Or **check again**: it may be the wrong variant.
-- **A count higher than the system is held, not added (owner, 2026-11-12).**
-  Extra pieces usually mean a purchase wasn't recorded. Found 2026-11-11: Jas
-  counted 1 Acacia Wood Chopping Board 33×20 (never bought in the system) and the
-  count added it; in 30 days, 30 of 74 picker counts added 132 pieces this way.
-  Now the extra isn't added: the line goes OS for it, the picker sets the pieces
-  aside, and the owners get a bell ("Picker counted more: not added yet") with
-  **Record purchase / Snap receipt** (Receiving then counts it in and the order is
-  picked), **the system was wrong: add N** (added to what's on the shelf now), or
-  **ignore** (wrong item). Receiving shows the held pieces on the matching line.
-  Only picker counts; owners' own counts and Guardian/Pabilang counts still save.
+- **Picker shelf counts save immediately without owner hold (owner, 2026-11-26;
+  replaces the 2026-11-12 hold rule).** Holding counts higher than the system
+  number blocked pickers for ~8 days on average while 86% of resolved holds were
+  real shelf stock (only 1 of 28 was an unrecorded purchase) and retries caused
+  duplicate holds. Now every picker count saves directly to `shelf_stock` so the
+  picker can tap Found immediately. Guardrails: counts of 50+ ask for a quick
+  typo confirmation; Receiving still warns for 48 hours on items a picker counted;
+  and positive jumps still send a non-blocking owner bell notification ("Picker
+  found more than the system expected") and log to `My Activity` / audit history.
+  Removed from Owner To-Do.
 - **Don't count a delivery twice** (found 2026-10-31: 4 of the first 5 picker
   counts included goods from that day's buying trip, which Receiving then added
   again). The count asks pickers to leave out anything not received yet, and
@@ -537,6 +537,16 @@ receipt). One save:
   Personas (+5)"** batch builder). Overdue lay-aways automatically force
   `payment_followup` with zero product pitches, and staff can mark a persona
   **Tama** or **Correct** (`staff_correction_note` feeds into future refreshes).
+- **Phase 2 (built 2026-11-25): automatic continuous updates + full order backfill.**
+  Database triggers on `orders`, `payments`, and incoming customer Messenger
+  messages (`conversation_logs`) automatically mark `customer_profiles.needs_refresh = true`.
+  Profiles stay updated via three paths: (1) **on-view auto-refresh** when staff
+  open a customer in Live Chat or Customer Detail (auto-builds missing POS
+  personas or refreshes stale ones once per session), (2) **daily cron refresh**
+  (`/api/cron/refresh-customer-profiles` and piggybacked onto
+  `/api/cron/recount-reminder`), and (3) **full order-customer backfill**
+  (`scripts/backfill-customer-personas.ts`, 2,705/2,705 order customers profiled: 2,349 Gemini + 356 heuristic fallback after AI Studio credits depleted; `--retry-fallback` ready once topped up). Also `listCustomerProfiles` now paginates past the 1,000-row cap.
+
 - **Fixed in testing (2026-11-25, released 151d8d9):** the SPX rider note that
   Verify Shipping puts on every order ("Kuya wag nyo po sabihin na galing
   Shopee!…") is ours, so it is removed before the AI reads orders (it showed up
@@ -551,6 +561,15 @@ receipt). One save:
   May-Jul 2026 (customer side only, no agent replies), only ~170 a month from
   Aug-Oct, and full two-way messages only from 2026-11-11. The regular sync
   pulls just the 15 latest conversations.
+- **Meta's chatbot answers first, then sales take over (owner, 2026-11-28).**
+  "[System] You took over this chat from your AI agent" and "[System] Your AI
+  agent transferred this…" are Meta's handover notices, not customer messages,
+  even though they are saved as `sender_type = 'customer'` (~345 in the 48 hours
+  to 2026-11-27). Anything that reads customer messages (Messenger AI Copilot,
+  personas) must skip them (`isMetaSystemNotice`).
+  "Your AI agent transferred this…" means the chatbot stopped answering and handed
+  the customer to us: **sales should start answering now**. Useful later for an
+  "unanswered chat" reminder (Copilot backlog).
 - Gamified customer wishlist app: owner raised it again 2026-11-12; parked behind
   the website launch (see the planner below).
 
@@ -724,27 +743,49 @@ How it works (built 2026-11-20):
   **Print list** prints the tab as filtered on screen (e.g. Ready to pack → OK to
   ship only) as a table with a tick box per order, for the warehouse.
 
-## Put back the pieces of a cancelled order (owner, 2026-11-23; built 2026-11-23)
+## Put back the pieces of a cancelled order & cancellation work-chain (owner, 2026-11-23; updated 2026-11-27)
 
 - When sales cancel an order that was **already picked**, the system puts the
   pieces back on the shelf number, but nobody told the warehouse to put the real
   pieces back. Checked 2026-11-23: in 30 days, 23 cancelled orders still had
   picked pieces (93 pieces). Cancelling also never showed in the order's history.
-- Now the cancel creates **one shared task for Jas, Al and Edric** (owner's
-  choice; Tess was left out): it lists each item and how many, and says if the
-  order was already packed ("buksan ang box"). All three get it (pop-up, then
-  "Mga task ko"); **whoever puts the pieces back taps Tapos na, which closes it
-  for everyone**. Due today 6 PM, or tomorrow noon if cancelled after 4 PM.
+- Now the cancel creates **one shared task for Al and Edric** (updated 2026-11-27;
+  owner removed Jas from auto put-back tasks): it lists each item and how many,
+  and says if the order was already packed ("open the box"). Both get it
+  (pop-up, then "My tasks"); **whoever puts the pieces back taps Done, which
+  closes it for everyone**. Due today 6 PM, or tomorrow noon if cancelled after 4 PM.
 - Only for picked orders: an unpicked order has nothing to put back, so no task.
   Courier returns aren't included (the Returns flow has its own put-back step).
-- If the order is un-cancelled, the task closes by itself. "May problema" (e.g.
+- If the order is un-cancelled, the task closes by itself. "Problem" (e.g.
   pieces not found) sends the owners a bell; owners see every put-back task on
   the Tasks page ("Auto (cancelled order)").
-- The order's history now shows **Cancelled**, who cancelled it and from which
+- The order's history now shows **Cancelled**, who cancelled it, why, and from which
   status.
 - The team is set in the database (`put_back_team()` in
-  scripts/migrations/2026-11-23_put_back_tasks.sql); changing who gets it is a
-  one-line change there.
+  `scripts/migrations/2026-11-27_cancel_work_chain.sql`).
+- **Full cancellation work-chain (built 2026-11-27):**
+  - **Paid orders (`amount_paid > 0`):** Sales cannot cancel a paid order directly
+    from any screen (Orders, Packed Orders, Lay-away Review, Ship-Hold pop-up, or
+    Task Answer); requesting cancel alerts the owners to decide **Store Credit**,
+    **Refund**, or **Already handled**. Owners choose the disposition right in
+    `CancelOrderDialog` (`POST /api/orders/cancel`).
+  - **Automatic downstream cleanup (`trg_zz_order_cancel_cleanup`):** Cancelling
+    an order automatically closes open non-put-back `staff_tasks` & order notes,
+    closes open `order_change_alerts`, resolves `order_pick_skips` & open
+    `order_issues`, resets `order_items.is_packed = false`, clears stale
+    `not_for_shipping_reason`, removes `bus_ship_requests`, removes the order's
+    `STAFF_DRAFT` procurement demand. **Pending (unverified) payments stay
+    Pending** (owner, 2026-11-28): the owners gave store credit or a refund for
+    them, so they still get checked against the GCash statement (Payments Log →
+    Pending → Cancelled Orders). Auto-rejecting them (live 2026-11-27, none hit)
+    hid them from that check.
+  - **Ship-together siblings:** When one order in a `Ships with` group is
+    cancelled, remaining siblings' hold text drops the cancelled order; if only
+    one sibling remains, it ungroups and moves `check_on` to today so it pops up
+    immediately for sales to confirm `Ready: ship it` or keep holding.
+  - **Returned -> re-packed orders:** `shelf_order_targets` checks the latest
+    logistics status log instead of any historical `Returned` row, so re-packed
+    RTS orders still restore `shelf_stock` and generate a put-back task if cancelled.
 
 ## Held orders and "Pwede na ipadala" (owner, 2026-11-24; phase 1 built 2026-11-24)
 
@@ -929,9 +970,7 @@ How it works (built 2026-11-20):
 - Lines: **Upload the GCash statement** (payments since the last upload; red after
   7 days), **Check flagged payments** (not sent to our GCash / reference used twice,
   with the list), **Upload the SPX remittance file** (COD orders delivered in the last
-  90 days still owing; red after 7 days), **Picker counted more than the shelf:
-  decide** (all held counts on one page, `/dashboard/owner-todo/held-counts`),
-  **Decide on returns**, **Staff are waiting on you** (task problems, unread
+  90 days still owing; red after 7 days), **Decide on returns**, **Staff are waiting on you** (task problems, unread
   replies), **Supplier returns** (to bring back, suppliers late), **Finish Payment
   Fix**, **Enter costs** (deliveries in the last 30 days with no cost), **Collect
   from shipped orders (bus / no tracking)**.
@@ -943,6 +982,11 @@ How it works (built 2026-11-20):
   at the top of Assign a task). It doesn't pop up (it starts as seen), stays under
   **My tasks** until Done, pops up if it passes the deadline, and isn't counted in
   "Tasks for staff".
+
+- **Payments Log & GCash statement matching (updated 2026-11-25):**
+  - **Ref No. & receipt date/time OCR:** never saves our own GCash phone numbers (`0917 186 9554` / `0923 290 2128`) as a payment reference number, falls back to 13-digit GCash refs typed in `notes`, and extracts `ocr_payment_date` + `ocr_payment_time` from the receipt image (`extract-ocr`).
+  - **Statement PDF 2-pass matching:** Pass 1 verifies exact GCash reference matches (ignoring Cancelled orders, summing across both Pending and already-Verified legs of a split transfer, and surfacing any > ₱5 amount mismatches for review). Pass 2 checks remaining incoming statement credits (Bank Transfers, InstaPay, PESONet, International Remittance) against Pending payments using the **receipt's OCR date & time** first (then `notes` date, then upload date with weekend→Monday grace) + exact amount (±₱1), scoring confidence (`25%–99%`) for one-click owner confirmation—never auto-verified without review.
+  - **Payments Log triage (`/dashboard/accounting/payments`):** Pending filter pills (`Flagged`, `GCash w/ Ref`, `Amount ≠ OCR`, `Missing Ref`, `Bank / Maya / Other`, `Cash / COD`, `Cancelled Orders`), search, date filter, bulk Verify/Reject, inline Ref No. edit, and Re-run OCR.
 
 ## Payments from the testing period (owner, 2026-11-25)
 
@@ -978,6 +1022,71 @@ How it works (built 2026-11-20):
   system compares their count with the receipt and asks for a recount on
   mismatches.
 
+- **Messenger AI Sales Copilot (owner, 2026-11-24; Phase 1 & Phase 2 built 2026-11-27)**:
+  native Next.js + Supabase + Gemini pipeline (zero n8n; Meta Send API is not
+  called while Meta permissions are pending). Reads incoming Messenger bursts
+  (`conversation_logs` after a 60–90s wait), prepares all 9 CRM actions
+  (`order_edit_items` + create new order, `order_hold_or_reschedule`,
+  `order_cancel`, `payment_proof`, `payment_promise`, `bus_shipping_request`,
+  `damage_or_complaint`, `waiting_prompt_reply`, `delivery_or_order_note`) in
+  **Approval First** (`stage_confirm`) mode (with `auto_apply` + 1-tap Undo for
+  safe actions once owners graduate a rule), and generates a Taglish `draft_reply` with 1-tap
+  **Copy Reply** for Meta Business Suite / Messenger. Sales verify via the
+  pop-up (`✓ Tama`, `✎ Edit`, `✗ Mali`) with a 1-tap switcher for customers
+  who have multiple open orders, while every edit/reject saves mistake lessons
+  (`messenger_ai_feedback_lessons`) and variant-level product aliases
+  (`messenger_product_aliases`). `/dashboard/approval-queue` hosts the Owner
+  Dry-Run & Accuracy Dashboard; `show_sales_popup` defaults to `false` so owners
+  can dry-run ("Scan Recent Chats") and tune before enabling the sales pop-up.
+  When enabled (`show_sales_popup = true`), incoming chats auto-scan every 90s
+  **while someone has the dashboard open** (owner, 2026-11-28: no background job;
+  `/api/cron/messenger-ai-scan` exists but isn't scheduled), prioritizing payment
+  screenshots first and archiving receipts permanently to `proof_of_payment` storage.
+  Full plan & status:
+  `docs/handover/2026-11-24_messenger_ai_sales_copilot_plan.md`.
+  - **Fixes after the first check (2026-11-28):**
+    - Scans look at the **last 2 hours only**, newest first (owner): older chats are
+      treated as handled by sales. Meta "[System]" handover notices are skipped.
+    - Each message is claimed before the AI reads it (no duplicate cards from two
+      scans); a message that fails 3 scans is given up (`ai_scan_attempts`).
+    - A card can only be applied once, even if two people tap it.
+    - **AI cancel goes through the normal cancel** (`cancelOrder`): stock, put-back
+      task, cleanup; a paid order from sales goes to the owners. Before, a bad
+      column name left the order open with its stock already put back (no card had
+      been applied yet, so nothing to repair).
+    - Copilot GCash payments get the same **"Not sent to our GCash"** flag and owner
+      bell as Log Payment when the screenshot shows another number or none.
+    - **Customer photos now reach the system**: the Messenger sync used to drop
+      photo-only messages (1 customer photo saved in 10 days); it now fetches each
+      recent one (last 48 h) and saves its image link.
+
+- **Wais na Nanay Buying Assistant & Tier-2 Inquiry Chatbot (owner, 2026-11-28; built 2026-11-28)**:
+  native Next.js + Supabase + Gemini 2.5 Flash inquiry chatbot (`src/lib/services/chatbot/*`)
+  that sits behind Meta's built-in Messenger AI Agent. It stays silent while Meta AI owns the
+  thread (`"Your AI agent will respond."`) and activates only after Meta transfers the chat
+  (`"Your AI agent transferred this chat to you..."`: `ready_to_buy`, `teach_ai`, `payment_completed`,
+  `community_standards`, or general transfer), pausing automatically whenever a human agent replies
+  (`"You took over this chat..."` or any non-system staff message) while pairing the real staff
+  reply for Shadow Accuracy scoring. Speaks in a warm, honest **"Wais na Nanay"** Taglish buying
+  assistant persona with smart hybrid probing (skips questions already answered in `customers` /
+  `customer_profiles`, blocks product pitching on overdue lay-aways, applies the lean-inventory
+  rule where `shelf_stock = 0` is available/pre-order unless flagged in `supplier_stock_flags`,
+  searches products by text, alias, and the 3,024 `product_image_embeddings`, looks up linked
+  orders/tracking, and stages 1-click variant-only Draft Orders). **Meta Send permission is still
+  pending**, so `auto_send_enabled = false` and all 6 topic rules stay in `draft_only` mode
+  (1-tap Copy for Business Suite on `/dashboard/simulator` and Live Chat `/dashboard/chat`),
+  with a 1-switch Auto-Send path ready once Meta approves `pages_messaging`.
+  - **Fixed in testing (2026-11-28):** product search missed exact items ("Magkano po rice
+    barrel 25kg?" got "wala po sa listahan ko" while 10 were on the shelf). It now ranks by
+    how many of the customer's words are in the product name, and knows Taglish words
+    (kaldero → casserole / cookware, wokpan → wok, kawali, bigas → rice). Price questions now
+    get the price first plus one question, as the persona requires.
+  - **Create Order from a chatbot draft follows the Out at Supplier rule** like New Order:
+    stopped items are blocked above what's left, other flags ask "Does the customer know
+    and agree?" first. One draft makes one order, even if tapped twice.
+  Full context, Meta transfer rules, and API usage status:
+  `docs/handover/2026-11-28_wais_na_nanay_inquiry_chatbot_context.md`.
+
 ## Store credit (owner, 2026-11-10)
 
 - **Who can use store credit:** Sales agents and owners (everyone who can log payments). Customers order through Messenger, so sales agents apply it on their behalf.
@@ -990,6 +1099,7 @@ How it works (built 2026-11-20):
   - **The SF is added to the COD at SPX booking, not by our file** (found 2026-11-10: SPX collected more than the balance on 2,284 of 2,502 COD orders; a paid lay-away sent with ₱0 COD was collected ₱410). So for free-shipping orders the SPX file's delivery instruction says "FREE SHIPPING: SF already paid … do not add SF", and Verify Shipping warns. Whoever books in SPX must not add the SF.
   - Add SPX SF works **once, before the order ships** (2026-11-10).
   - The SPX file never asks the courier to collect more than the order still owes, so a payment logged after Verify Shipping lowers the COD (2026-11-10).
+
 
 ## Inventory staff activity history (staff request, built 2026-11-25)
 

@@ -1,0 +1,181 @@
+import type {
+  BuyerNeedsMemory,
+  ChatbotSettings,
+  ChatbotTopic,
+  MetaTransferReason,
+  OrderIntakeDraft,
+} from '@/types';
+import { phtToday } from '@/lib/shipping/ship-hold-rules';
+import type { RetrievedChatbotContext } from './chatbot-retrieval-service';
+
+export interface PromptInput {
+  settings: ChatbotSettings;
+  enabledTopics: ChatbotTopic[];
+  context: RetrievedChatbotContext;
+  buyerNeeds: BuyerNeedsMemory;
+  orderDraft: OrderIntakeDraft | null;
+  transferReason: MetaTransferReason | null;
+  transcriptText: string;
+  latestCustomerText: string;
+  hasImage: boolean;
+}
+
+export function buildChatbotPrompt(input: PromptInput): string {
+  const { settings, enabledTopics, context, buyerNeeds, orderDraft, transferReason } = input;
+  const cust = context.customer;
+
+  const knownClues = [
+    cust?.fullName ? `Name=${cust.fullName}` : null,
+    cust?.preferredHonorific ? `PreferredHonorific=${cust.preferredHonorific}` : null,
+    cust?.sukiTier ? `SukiTier=${cust.sukiTier}` : null,
+    cust?.stoveType || buyerNeeds.stoveType ? `Stove=${buyerNeeds.stoveType || cust?.stoveType}` : null,
+    cust?.familySize || buyerNeeds.householdSize ? `Household=${buyerNeeds.householdSize || cust?.familySize}` : null,
+    cust?.specialtyCuisine ? `Cooking=${cust.specialtyCuisine}` : null,
+    cust?.preferredPayment || buyerNeeds.paymentPreference ? `PaymentPref=${buyerNeeds.paymentPreference || cust?.preferredPayment}` : null,
+    buyerNeeds.useCase ? `UseCase=${buyerNeeds.useCase}` : null,
+    buyerNeeds.budgetRange ? `Budget=${buyerNeeds.budgetRange}` : null,
+    buyerNeeds.recipientType ? `Recipient=${buyerNeeds.recipientType}` : null,
+    cust?.personaLabel ? `Profile=${cust.personaLabel}` : null,
+  ].filter(Boolean);
+
+  const customerBlock = cust
+    ? `LINKED CUSTOMER (DO NOT re-ask anything already listed here!):
+- ${knownClues.join(' | ')}
+- Delivery info on file: ${cust.deliveryAddress || 'None'} | Phone: ${cust.mobileNumber || 'None'} | Store Credit: ₱${cust.storeCredit.toLocaleString()}
+- OVERDUE LAY-AWAY FLAG: ${cust.hasOverdueLayaway ? 'YES — STRICTLY DO NOT PITCH NEW PRODUCTS; assist kindly with their existing order/payment first!' : 'No'}
+- Recent Orders:
+${
+  cust.orders.length
+    ? cust.orders
+        .map(
+          (o) =>
+            `  * ${o.shortId} [${o.status}] ${o.orderDate} | ${o.paymentMethod} | Total ₱${o.totalAmount} | Paid ₱${o.amountPaid} | Bal ₱${o.balanceDue}${o.trackingNumber ? ` | Tracking: ${o.trackingNumber}` : ''}${o.nextDueDate ? ` | NextDue: ${o.nextDueDate}` : ''} | Items: ${o.itemsSummary}`
+        )
+        .join('\n')
+    : '  * None'
+}`
+    : `UNLINKED CUSTOMER:
+- Not yet linked to a CRM account. ${knownClues.length ? `Known session clues: ${knownClues.join(' | ')}` : ''}
+- If they ask about order status/tracking, DO NOT guess — politely ask for their full name and mobile number used when ordering.`;
+
+  const productsBlock = context.matchedProducts.length
+    ? context.matchedProducts
+        .map((p) => {
+          const priceStr = p.isOnSale
+            ? `SALE ₱${p.effectivePrice} (orig ₱${p.sellingPrice})`
+            : `₱${p.effectivePrice}`;
+          const instStr = p.installmentPrice ? ` | Installment ₱${p.installmentPrice}` : '';
+          const altStr = p.altProductNames.length ? ` | Alternatives: ${p.altProductNames.join(', ')}` : '';
+          const flagStr = p.supplierFlagStatus ? ` | SupplierFlag=${p.supplierFlagStatus}${p.supplierFlagNote ? ` (${p.supplierFlagNote})` : ''}` : '';
+          const descStr = p.descriptionSnippet ? ` | Specs: ${p.descriptionSnippet}` : '';
+          return `- id="${p.productId}" | ${p.name} | Cat=${p.category || 'General'} | ${priceStr}${instStr} | Shelf=${p.shelfStock} | Status=${p.availabilityStatus}${altStr}${flagStr}${descStr}`;
+        })
+        .join('\n')
+    : 'No exact product matches retrieved from catalog.';
+
+  const faqsBlock = context.matchedFaqs.length
+    ? context.matchedFaqs.map((f) => `- Q: ${f.question}\n  A: ${f.answer}`).join('\n')
+    : 'No specific FAQ rows matched; rely on Store Policy below.';
+
+  const playbooksBlock = settings.probingPlaybooks
+    .map((pb) => `- ${pb.category}: Ask [${pb.questionsToAsk.join(' / ')}] | Tips: ${pb.matchingTips}`)
+    .join('\n');
+
+  const examplesBlock = settings.exampleDialogues
+    .map((ex) => `[${ex.label}]\nCustomer: ${ex.customer}\nIdeal Reply: ${ex.idealReply}`)
+    .join('\n\n');
+
+  const probingInstruction =
+    settings.probingStyle === 'probe_first'
+      ? `Always ask up to ${settings.maxQuestionsPerTurn} warm, practical probing question(s) before recommending options unless the customer already answered them.`
+      : settings.probingStyle === 'direct_recommend'
+        ? `Recommend 2-3 tailored picks right away and optionally add 1 gentle follow-up question.`
+        : `SMART HYBRID PROBING:
+- If customer asks about a SPECIFIC item/price: answer the price/range FIRST, then ask 1 helpful probing question to help pick the best size/variant (skip what is already known!).
+- If customer asks an OPEN/VAGUE need ("ano magandang kaldero?", "ano pwede sa carinderya?"): if key clues (use case, household size, stove type, or budget) are still missing, ask 1-${settings.maxQuestionsPerTurn} short probing questions FIRST; once enough clues are known, give 2-3 curated picks labeled Best Fit / Wais Budget / Upgrade with honest pros & cons!`;
+
+  return `You are "${settings.personaName}"'s Buying Assistant on Facebook Messenger (default honorific: "${settings.defaultHonorific}", adapt if customer uses Ate/Kuya/Mommy).
+Today (PHT): ${phtToday()}
+Meta Transfer Context: ${transferReason ? `Meta AI transferred this chat (${transferReason}). Read the pre-transfer conversation carefully so you NEVER re-ask details the customer already gave!` : 'Direct inquiry'}
+
+=== WAIS NA NANAY PERSONA & VOICE ===
+${settings.personaVoicePrompt}
+
+=== PROBING & RECOMMENDATION STRATEGY ===
+${probingInstruction}
+
+Category Probing Playbooks:
+${playbooksBlock || 'General helpful probing'}
+
+=== STORE POLICIES ===
+${settings.storePolicyPrompt}
+
+=== STRICT GROUNDING & SAFETY RULES ===
+1. LEAN INVENTORY AVAILABILITY RULE:
+   - Status "available_on_hand" or "available_preorder": treat as AVAILABLE! (If "available_preorder", use this phrasing guide naturally: "${settings.preorderLeadTimeNote}"). NEVER say "out of stock" just because Shelf=0!
+   - Status "waiting_restock": politely explain we are waiting on restock and offer to note/check another option.
+   - Status "only_other_variant": politely mention only the listed alternative variants are available.
+   - Status "unavailable_discontinued": politely say it's currently unavailable and suggest alternatives if matched.
+2. CONFIDENTIALITY HARD WALL: NEVER mention supplier names, Divisoria, Shopee, Pinduoduo, cost prices, or internal notes.
+3. ANTI-HALLUCINATION: Quote ONLY prices, sizes, specs, and tracking numbers present in RETRIEVED CATALOG PRODUCTS, VERIFIED FAQS, or LINKED CUSTOMER ORDERS below. If a price/product isn't in the retrieved list and they're asking for a specific price, set should_escalate=true so sales can confirm.
+4. ESCALATION RULES (set should_escalate=true):
+   - Always escalate: damaged/broken item complaints, refund requests, payment disputes, GCash payment receipt screenshots (handled by Sales Copilot), angry/frustrated customer, Meta Community Standards transfer, or requests outside known facts.
+   - On "ready_to_buy" transfers: extract any variant, qty, payment method, receiver name, phone, and address from the conversation into order_draft_update! If anything is missing (or variant is ambiguous), ask only for the missing pieces warmly.
+5. Allowed topics: ${enabledTopics.join(', ')}
+
+=== STYLE EXAMPLES ===
+${examplesBlock}
+
+=== ${customerBlock} ===
+
+=== CURRENT ORDER INTAKE DRAFT ===
+${orderDraft ? JSON.stringify(orderDraft) : 'None yet'}
+
+=== RETRIEVED VERIFIED FAQS ===
+${faqsBlock}
+
+=== RETRIEVED CATALOG PRODUCTS (VARIANTS) ===
+${productsBlock}
+
+=== CONVERSATION HISTORY (OLDEST -> NEWEST) ===
+${input.transcriptText || '(none)'}
+
+=== LATEST CUSTOMER MESSAGE / BURST ===
+${input.latestCustomerText}${input.hasImage ? '\n[Customer attached an image — inspect if it is a product photo vs payment screenshot]' : ''}
+
+Return ONLY valid JSON:
+{
+  "topic": "${enabledTopics.join('|')}",
+  "confidence": 0.0 to 1.0,
+  "should_escalate": true/false,
+  "escalation_reason": "string or null",
+  "ai_reasoning": "1-2 sentences explaining why you chose this topic, tone, and recommendation",
+  "draft_reply": "Warm, concise Taglish Messenger reply (2-5 lines, easy to read on mobile)",
+  "buyer_needs_update": {
+    "useCase": "home|negosyo|gift|null",
+    "householdSize": "string or null",
+    "stoveType": "Induction|Gas|Electric|Traditional|null",
+    "budgetRange": "string or null",
+    "paymentPreference": "COD|Lay-away|Installment|GCash|null",
+    "recipientType": "self|family_ofw|gift|null",
+    "notes": "string or null"
+  },
+  "recommended_picks": [
+    {
+      "tier": "best_fit|wais_budget|upgrade",
+      "productId": "exact uuid from RETRIEVED CATALOG PRODUCTS or null",
+      "productName": "exact product name",
+      "price": 0,
+      "reasonTaglish": "short honest reason why it fits"
+    }
+  ],
+  "order_draft_update": {
+    "items": [{"productId": "exact variant uuid or null", "productName": "string", "quantity": 1, "unitPrice": 0}],
+    "paymentMethod": "COD|Lay-away|Full Payment|Installment|null",
+    "receiverName": "string or null",
+    "receiverPhone": "string or null",
+    "deliveryAddress": "string or null",
+    "note": "string or null"
+  }
+}`;
+}

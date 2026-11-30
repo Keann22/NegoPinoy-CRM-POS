@@ -4,9 +4,11 @@ import React, { Suspense, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { RefreshCw, MessageSquare } from 'lucide-react';
 import { useChat } from '@/hooks/useChat';
+import { useChatDraft } from '@/hooks/useChatDraft';
 import { ChatSidebar } from '@/components/dashboard/chat/ChatSidebar';
 import { ChatMessageThread } from '@/components/dashboard/chat/ChatMessageThread';
 import { ChatComposer } from '@/components/dashboard/chat/ChatComposer';
+import { ChatbotDraftBanner } from '@/components/dashboard/chat/ChatbotDraftBanner';
 import { CustomerProfilePanel } from '@/components/dashboard/chat/CustomerProfilePanel';
 import { AddOrderDialog } from '@/components/dashboard/order-dialog';
 
@@ -42,6 +44,16 @@ function ChatHistoryContent() {
     reloadDossier,
     sendReply,
   } = useChat(initialPsid);
+
+  const {
+    draft: chatbotDraft,
+    sessionInfo: chatbotSession,
+    generating: generatingDraft,
+    generateDraft,
+    markCopied,
+    dismissDraft,
+    togglePause,
+  } = useChatDraft(selectedPsid);
 
   return (
     <div className="flex flex-col h-[calc(100vh-5.5rem)] max-w-[1600px] mx-auto py-3 px-2 sm:px-4">
@@ -100,6 +112,18 @@ function ChatHistoryContent() {
                 thread={activeThread}
                 messages={activeMessages}
                 customerDetail={customerDetail}
+              />
+              <ChatbotDraftBanner
+                psid={selectedPsid}
+                draft={chatbotDraft}
+                sessionInfo={chatbotSession}
+                generating={generatingDraft}
+                onGenerate={generateDraft}
+                onCopy={markCopied}
+                onInsertIntoChat={(text) => setInjectedDraft({ id: Date.now(), text })}
+                onDismiss={dismissDraft}
+                onTogglePause={togglePause}
+                onOrderCreated={() => reloadDossier()}
               />
               <ChatComposer onSendMessage={sendReply} injectedDraft={injectedDraft} />
             </>

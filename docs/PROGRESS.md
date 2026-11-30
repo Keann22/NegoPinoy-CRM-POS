@@ -84,6 +84,38 @@ Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.m
   stay busy until the list refreshes, Overview / AI Checks tab kept in the URL, pop-up
   hidden on the AI Checks tab, Scan default back to 2 hours (502d9b4 had 72), Copy
   reply on the toast after Tama / Edit.
+- **2026-11-30** Dashboard **AI Checks** tab + filter chips + lightweight pop-up
+  cap: added `GET /api/messenger-ai?view=queue` (management sees all pending checks
+  while dry-running; sales only see rules with `show_sales_popup = true`), quick
+  filter chips (*All*, *Payments*, *Edits*, *Holds*, *Cancels*, *Other*) sorting
+  `payment_proof` first, top **Overview / AI Checks** tab on `/dashboard`, live
+  sidebar `AiChecksNavBadge` right under **Tasks**, and capped the pop-up modal to
+  top 3 cards with a *"View all N in AI Checks tab →"* link. (Antigravity, 502d9b4)
+- **2026-11-30** Messenger AI Copilot independent Auto-Scan ON/OFF toggle
+  (`auto_scan_enabled`): decoupled 90s background scanning from
+  `show_sales_popup` so owners can dry-run and learn on `/dashboard/approval-queue`
+  without interrupting sales with pop-ups yet. Turned `auto_scan_enabled = true`
+  live (`show_sales_popup` stays `false`), added 1-tap `Auto-Scan: ON/OFF` +
+  60s auto-refresh to `/dashboard/approval-queue`, and verified 2-burst live scan
+  creating a `payment_proof` check. (Antigravity, 6674839)
+- **2026-11-28** Inquiry chatbot fixes after testing (Claude, committed with
+  Antigravity's chatbot on 2026-11-30): product search ranked by name matches + Taglish words
+  (`chatbot-product-ranking.ts`; "rice barrel 25kg" had answered "not on my list" with 10 on
+  the shelf); Create Order follows the Out at Supplier rule and makes one order per draft.
+  Still open: `ChatbotSimulatorPanel.tsx` 424 lines; 2 lint errors in banner/useChatbotHub.
+
+- **2026-11-28** Wais na Nanay Buying Assistant & Tier-2 Inquiry Chatbot (Antigravity):
+  native Next.js + Supabase + Gemini 2.5 Flash inquiry chatbot (`src/lib/services/chatbot/*`,
+  `/dashboard/simulator`, Live Chat `ChatbotDraftBanner`, `/api/chatbot/*`,
+  `/api/cron/chatbot-scan`). Activates only after Meta AI transfers a chat,
+  supports text + visual photo search (`product_image_embeddings`) + `supplier_stock_flags`
+  + linked orders/tracking + smart hybrid probing + 1-click variant-only Draft Orders,
+  and pairs real staff replies for Shadow Accuracy. Kept in **Draft & Copy mode**
+  (`auto_send_enabled = false`, all 6 rules `draft_only`) while Meta Send permission is pending;
+  refactored `dashboard/layout.tsx` nav links into `dashboard-nav-links.ts` (< 400 lines) and
+  exposed Live Chat to Sales. (Migration `2026-11-28_inquiry_chatbot.sql` applied; context doc:
+  `docs/handover/2026-11-28_wais_na_nanay_inquiry_chatbot_context.md`.)
+
 - **2026-11-28** Messenger AI Copilot fixes (Claude): AI cancel uses `cancelOrder`
   (was leaving orders open with stock put back), one apply per card, GCash receiver
   flag, skip Meta "[System]" notices, 2-hour newest-first scans with claim + 3-try
