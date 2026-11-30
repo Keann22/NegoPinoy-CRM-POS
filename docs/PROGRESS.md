@@ -79,6 +79,11 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **2026-11-30** AI Checks review fixes (Claude, 9c07840): one shared queue poller per
+  tab (badge + tab count + list polled 3x a minute), parallel superseded checks, cards
+  stay busy until the list refreshes, Overview / AI Checks tab kept in the URL, pop-up
+  hidden on the AI Checks tab, Scan default back to 2 hours (502d9b4 had 72), Copy
+  reply on the toast after Tama / Edit.
 - **2026-11-28** Messenger AI Copilot fixes (Claude): AI cancel uses `cancelOrder`
   (was leaving orders open with stock put back), one apply per card, GCash receiver
   flag, skip Meta "[System]" notices, 2-hour newest-first scans with claim + 3-try
