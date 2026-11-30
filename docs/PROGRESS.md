@@ -96,6 +96,10 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **2026-11-30** Copilot queue check (Claude, 756ddad): 131 of 147 pending cards closed (7-day
+  scan of old chats, ₱0 payment cards); 16 kept (13 payment screenshots not in Payments, 3 fresh).
+  Scans capped at 2 h, cards clear by the customer's message time / GCash ref, no ₱0 payment cards.
+
 - **2026-11-30** Sales helper + chatbot check-up (Claude): Copilot auto-scan had never run
   (RPC UPDATE without WHERE, blocked by safeupdate) — fixed live; 6,244 duplicate chat rows
   (same fb_mid, racing syncs) removed + unique index; payment draft no longer says
