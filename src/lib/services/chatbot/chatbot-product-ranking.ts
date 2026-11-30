@@ -24,6 +24,11 @@ const STOP_WORDS = new Set([
   'the', 'for', 'and', 'with', 'this', 'that', 'you', 'your', 'can', 'have', 'has', 'does',
   'is', 'are', 'will', 'mag', 'regalo', 'gift', 'pa-check', 'kelan', 'kailan', 'araw',
   'days', 'dumating', 'darating', 'cod', 'gcash', 'shipping', 'sf', 'lalaki', 'laki',
+  // Generic words in "Magkano ang presyo nito?" / "Can you check the price of a product?"
+  // (found 2026-12-01: "nito" matched a BP Monitor kit, "product" a dish rack).
+  'nito', 'niyan', 'neto', 'product', 'products', 'item', 'items', 'details', 'detail', 'view',
+  'each', 'per', 'list', 'size', 'sizes', 'halaga', 'how', 'tanong', 'lahat', 'pinakamalaki',
+  'pinakamaliit', 'biggest', 'smallest', 'kuha', 'kukuha', 'reserve',
 ]);
 
 /** Words customers type vs how the catalog names things (kaldero → casserole / cookware). */
@@ -98,7 +103,8 @@ export function extractSearchKeywords(text: string, max = 6): SearchKeyword[] {
       isUnit: false,
       weight: CONTEXT_WORDS.has(w) ? 1 : 3,
       namePatterns: alts.map((a) => `%${a}%`),
-      test: new RegExp(alts.map(escapeRe).join('|'), 'i'),
+      // Start of a word: "wok" still matches "Wokpan", but "nito" no longer matches "Monitor".
+      test: new RegExp(`(^|[^a-z0-9])(${alts.map(escapeRe).join('|')})`, 'i'),
     });
   }
   return out.slice(0, max);

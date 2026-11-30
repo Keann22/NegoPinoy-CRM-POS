@@ -225,11 +225,11 @@ async function searchProductsForInquiry(
   const lowerQuery = queryText.toLowerCase();
   const { data: aliases } = await supabase
     .from('messenger_product_aliases')
-    .select('phrase, product_id')
+    .select('phrase_normalized, product_id') // column is phrase_normalized; 'phrase' never matched (fixed 2026-12-01)
     .order('hit_count', { ascending: false })
     .limit(120);
   const aliasProductIds = (aliases || [])
-    .filter((a) => a.phrase && lowerQuery.includes(String(a.phrase).toLowerCase()))
+    .filter((a) => a.phrase_normalized && lowerQuery.includes(String(a.phrase_normalized).toLowerCase()))
     .map((a) => String(a.product_id))
     .slice(0, 8);
 
@@ -294,7 +294,9 @@ async function searchProductsForInquiry(
     for (const p of (childProds || []) as RawSafeProduct[]) {
       if (rawById.has(p.id)) continue;
       rawById.set(p.id, p);
-      sourceById.set(p.id, { source: 'text' });
+      // A variant of an alias/photo match keeps that boost (aliases point at the main product).
+      const parentSrc = p.parent_id ? sourceById.get(p.parent_id) : undefined;
+      sourceById.set(p.id, parentSrc && parentSrc.source !== 'text' ? parentSrc : { source: 'text' });
       ranked.push({ r: p, score: Math.max(1, scoreOf(p)) });
     }
     ranked.sort((a, b) => b.score - a.score);
@@ -364,15 +366,24 @@ export async function retrieveChatbotContext(
     imageDataUri?: string | null;
     /** Replay test only: hide this customer's own chats from the past-answers library. */
     hideOwnPastAnswers?: boolean;
+    /**
+     * The last few chat lines before the customer's message. Used for the product search only
+     * when the customer's own words find nothing ("Hm po", "Anong size ang pinakamalaki?"):
+     * the product is usually named earlier, by Meta's AI, an ad card or sales.
+     */
+    contextText?: string;
   }
 ): Promise<RetrievedChatbotContext> {
   try {
+    const imageInput = { url: input.attachmentUrl, dataUri: input.imageDataUri };
+    const productSearch = searchProductsForInquiry(supabase, input.searchText, imageInput).then((found) =>
+      found.length || !input.contextText?.trim()
+        ? found
+        : searchProductsForInquiry(supabase, `${input.searchText}\n${input.contextText.slice(-500)}`, imageInput)
+    );
     const [customer, matchedProducts, matchedFaqs, pastAnswers] = await Promise.all([
       loadCustomerContext(supabase, input.psid, input.customerId),
-      searchProductsForInquiry(supabase, input.searchText, {
-        url: input.attachmentUrl,
-        dataUri: input.imageDataUri,
-      }),
+      productSearch,
       searchVerifiedFaqs(supabase, input.searchText, 4),
       searchPastAnswers(supabase, input.searchText, {
         excludePsid: input.hideOwnPastAnswers ? input.psid : null,

@@ -34,6 +34,20 @@ const VALID_TOPICS = new Set<ChatbotTopic>([
 ]);
 
 const RETRYABLE_HTTP = new Set([429, 500, 502, 503, 504]);
+
+/**
+ * Messenger shows markdown as raw characters, so "**₱1,640**" would reach the customer with
+ * the asterisks (28 of 196 replay drafts had them, 2026-12-01). Bold/italic markers are
+ * removed and "* " / "- " bullets become "• ".
+ */
+export function toMessengerText(text: string): string {
+  return text
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/__(.+?)__/g, '$1')
+    .replace(/^[ \t]*[*-][ \t]+/gm, '• ')
+    .replace(/(^|[\s(])\*(\S[^*\n]*?\S|\S)\*(?=[\s).,!?]|$)/g, '$1$2')
+    .trim();
+}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function resolveInlineImage(
@@ -241,7 +255,7 @@ export async function generateChatbotReply(input: {
     input.context.customer
   );
 
-  const draftReply = String(parsed.draft_reply || '').trim() ||
+  const draftReply = toMessengerText(String(parsed.draft_reply || '')) ||
     'Hello po! Pasensya na po, paki-confirm lang ng detalye para ma-check po namin nang tama para sa inyo. Salamat po!';
 
   return {

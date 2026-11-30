@@ -1169,11 +1169,27 @@ How it works (built 2026-11-20):
     Best Fit / Wais Budget / Upgrade picks). Past sales answers only tell it which facts,
     policies and details to give and what sales usually ask next; it must not copy sales'
     templates, greetings or emoji price lists word for word.
+  - **Fewer hand-offs (2026-12-01).** Replay: only "the team will check" 32% -> 13%, OK to send
+    74% -> 83%, "different" 37% -> 24%, good 51% -> 54% (price questions 53% -> 59%). What
+    changed: escalating no longer empties the reply (it answers what it can and hands off only
+    the rest; complaints, refunds and payment disputes stay a warm acknowledgement); catalog
+    prices are today's prices (no "checking the latest price"); it works out installment (half
+    down by COD, the rest over 3 months) and lay-away (20% down) quotes itself; FAQs for
+    warranty ("7 days replacement", what sales say) and shipping fee (system-generated at
+    booking, paid to the rider). Product search: falls back to the last chat lines when the
+    customer names nothing ("Hm po"), matches whole words ("nito" had found a BP Monitor kit),
+    and product aliases work (the lookup read a wrong column and never matched; "Wokpan / Kawa
+    ni Ms. D" now finds "Stainless Steel Wok with Takip"). Drafts lose markdown (Messenger
+    shows ** as-is). Still open: re-asks what the customer already said (43 of 196), misses one
+    of several questions (39), wrong product (11), drafts ~2.5x longer than sales' (median 358
+    vs 136 characters; the 2-5 line rule is only an instruction).
   - **The page's automated messages aren't sales replies** (found 2026-11-30): "Hi X! Please let
     us know how we can help you", "Hi X! We wanted to follow up…" and "…replied to your
     automated welcome message" (~28k since Aug) are now treated as Meta noise. Before, they
     could make the chatbot think sales had taken over (so it stayed quiet), and they counted
-    as replies wherever sales reply speed is measured.
+    as replies wherever sales reply speed is measured. Also "Hi X, Meron po ba kayong
+    additional question?" and a holiday "Get Updates" broadcast (2026-12-01; 1,454 library
+    pairs rebuilt without them).
   Full context, Meta transfer rules, and API usage status:
   `docs/handover/2026-11-28_wais_na_nanay_inquiry_chatbot_context.md`.
 

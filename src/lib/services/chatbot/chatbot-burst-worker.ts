@@ -10,6 +10,7 @@ import { generateChatbotReply } from './chatbot-reply-engine';
 import { retrieveChatbotContext } from './chatbot-retrieval-service';
 import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
 import {
+  chatContextForSearch,
   classifyMetaThread,
   isMetaSystemOrNoise,
   isTransferTriggerMessage,
@@ -293,6 +294,7 @@ export async function scanTransferredInquiries(
         psid,
         searchText: latestCustomerText,
         attachmentUrl,
+        contextText: chatContextForSearch(cls.cleanTranscript, latestCustomerText),
       });
       const prevNeeds = (existingSess?.buyer_needs_json as BuyerNeedsMemory) || {};
       const prevDraft = (existingSess?.order_draft_json as ChatbotSession['orderDraft']) ?? null;

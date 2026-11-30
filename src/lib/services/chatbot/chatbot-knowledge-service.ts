@@ -234,6 +234,15 @@ export const CORE_STORE_FAQS: Array<{ question: string; answer: string }> = [
     question: 'Ano ang requirements kung mag-aapply ng Installment?',
     answer: 'Para sa Installment plan, kailangan lang po i-fill out ang form (Complete Name, Contact Number, Complete Address, FB Account, Birthday, Gmail, plus 2 Character References) at magsend ng photo ng valid ID.',
   },
+  // 2026-12-01, from sales' standard replies in the answer library (shipping fee 256x, warranty).
+  {
+    question: 'Magkano ang shipping fee?',
+    answer: 'System generated po ang shipping fee ng courier, kaya makikita po ang exact amount pagka-book ng order ninyo (depende sa location at laki ng item). COD nationwide po, at sa rider na po babayaran ang shipping fee pagdating ng order.',
+  },
+  {
+    question: 'May warranty po ba ang mga items?',
+    answer: 'Opo, may 7 days replacement warranty po. Kung may sira o depekto pagdating, kunan lang po ng photo o video at i-message agad sa amin para maayos po namin.',
+  },
   // Owner approved 2026-11-30. Matches how sales quote it: since 2026-08, 268 of 280 installment
   // quotes had down = half the installment price, 238 split the rest over 3 months.
   {

@@ -22,6 +22,7 @@ import { retrieveChatbotContext } from '../src/lib/services/chatbot/chatbot-retr
 import { generateChatbotReply } from '../src/lib/services/chatbot/chatbot-reply-engine';
 import { loadChatbotSettingsAndRules } from '../src/lib/services/chatbot/chatbot-settings-service';
 import {
+  chatContextForSearch,
   classifyMetaThread,
   extractTransferReason,
   isMetaSystemOrNoise,
@@ -236,6 +237,7 @@ async function replay(p: Prepared, settings: Settings) {
     searchText: customerText,
     attachmentUrl,
     hideOwnPastAnswers: true, // never show the chatbot the real reply it is graded against
+    contextText: chatContextForSearch(cls.cleanTranscript, customerText),
   });
   // Hide orders the customer made after this chat.
   if (context.customer) {

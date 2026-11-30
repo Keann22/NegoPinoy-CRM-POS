@@ -36,6 +36,9 @@ const META_NOISE_PATTERNS = [
   /replied to your automated welcome message/i,
   /^hi [^!\n]{0,80}! please let us know how we can help you\.?$/i,
   /^hi [^!\n]{0,80}! we wanted to follow up\b/i,
+  // Automated follow-up and a holiday broadcast (found 2026-12-01 in the answer library).
+  /^hi [^,\n]{0,80},\s*meron po ba kayong additional questions?\??$/i,
+  /click "get updates"/i,
 ];
 
 const TRIVIAL_ACK_RE = /^(get started|ok|okay|oki|cge|sige|sge|ty|tysm|tnx|thanks|thank you|salamat|noted|copy|po|opo|kk|👍|🙏|❤️|😊|👌|\.+|!+)$/i;
@@ -71,6 +74,23 @@ export function isTrivialCustomerMessage(text: string | null | undefined): boole
   if (!cleaned) return true;
   if (cleaned === '[Sent a photo]') return false;
   return TRIVIAL_ACK_RE.test(cleaned);
+}
+
+/**
+ * The last few chat lines before the customer's latest burst, for the product search fallback
+ * (the product is often named only earlier: by Meta's AI, an ad card or sales).
+ */
+export function chatContextForSearch(
+  transcript: MetaThreadClassification['cleanTranscript'],
+  latestCustomerText: string
+): string {
+  const burst = new Set(latestCustomerText.split('\n').map((s) => s.trim()));
+  return transcript
+    .filter((t) => !burst.has(t.text.trim()))
+    .slice(-4)
+    .map((t) => t.text)
+    .join('\n')
+    .slice(-500);
 }
 
 /**
