@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
-import { Bot, RefreshCw, Sparkles, CheckCircle2, Info } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Bot, RefreshCw, Sparkles, CheckCircle2, Info, Power } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
 import { useMessengerAiDashboard } from '@/hooks/useMessengerAiActions';
@@ -17,12 +17,38 @@ export default function ApprovalQueuePage() {
   const { toast } = useToast();
   const {
     data, loading, scanning, busyId, error, reload, scanNow,
-    reviewAction, updateRule, toggleLesson, deleteLesson, addAlias, deleteAlias,
+    reviewAction, updateRule, setAutoScan, toggleLesson, deleteLesson, addAlias, deleteAlias,
   } = useMessengerAiDashboard();
 
   const [tab, setTab] = useState<TabKey>('pending');
+  const [togglingScan, setTogglingScan] = useState(false);
   const [editing, setEditing] = useState<{ action: MessengerAiAction; payload: CopilotActionPayload } | null>(null);
   const [rejecting, setRejecting] = useState<MessengerAiAction | null>(null);
+
+  useEffect(() => {
+    if (!data?.autoScanEnabled) return;
+    const t = setInterval(() => void reload(), 60_000);
+    return () => clearInterval(t);
+  }, [data?.autoScanEnabled, reload]);
+
+  const handleToggleAutoScan = async () => {
+    if (!data) return;
+    setTogglingScan(true);
+    try {
+      const next = !data.autoScanEnabled;
+      await setAutoScan(next);
+      toast({
+        title: next ? 'Auto-Scan turned ON (every 90s)' : 'Auto-Scan turned OFF',
+        description: next
+          ? 'Incoming Messenger chats are scanned automatically in the background; Sales Pop-ups stay controlled per rule.'
+          : 'Background auto-scan paused. You can still run manual Scan Recent Chats.',
+      });
+    } catch (err) {
+      toast({ variant: 'destructive', title: 'Could not update Auto-Scan', description: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setTogglingScan(false);
+    }
+  };
 
   const handleScan = async () => {
     try {
@@ -71,7 +97,17 @@ export default function ApprovalQueuePage() {
             Native Gemini + Supabase Copilot (no n8n). Tests chat bursts in Approval First mode, tracks accuracy, and learns from every mistake.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant={data?.autoScanEnabled ? 'default' : 'outline'}
+            size="sm"
+            onClick={() => void handleToggleAutoScan()}
+            disabled={!data || togglingScan}
+            className={data?.autoScanEnabled ? 'bg-emerald-600 hover:bg-emerald-700 text-white' : undefined}
+          >
+            <Power className="w-4 h-4 mr-1.5" />
+            {data?.autoScanEnabled ? 'Auto-Scan: ON (90s)' : 'Auto-Scan: OFF'}
+          </Button>
           <Button variant="outline" size="sm" onClick={() => void reload()} disabled={loading}>
             <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
@@ -83,11 +119,16 @@ export default function ApprovalQueuePage() {
         </div>
       </div>
 
-      {/* Meta Permission Notice */}
+      {/* Meta Permission & Auto-Scan Notice */}
       <div className="flex items-start gap-2 rounded-xl border border-blue-500/25 bg-blue-500/5 px-3.5 py-2.5 text-xs text-blue-800 dark:text-blue-200">
         <Info className="w-4 h-4 shrink-0 mt-0.5" />
         <span>
-          <b>Meta Send permission pending:</b> No messages are sent automatically. Use <b>Copy Reply</b> on any card to paste into Meta Business Suite / Messenger, and turn on <b>Sales Pop-up</b> under Accuracy &amp; Rules once dry-run results look accurate.
+          <b>Auto-Scan {data?.autoScanEnabled ? 'ON' : 'OFF'}</b>
+          {data?.lastAutoScanAt
+            ? ` (last run ${new Date(data.lastAutoScanAt).toLocaleString('en-PH', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })})`
+            : ''}
+          {' • '}
+          <b>Meta Send permission pending:</b> No messages are sent automatically. Use <b>Copy Reply</b> to paste into Meta Business Suite / Messenger, and turn on <b>Sales Pop-up</b> under Accuracy &amp; Rollout Rules when ready for sales.
         </span>
       </div>
 

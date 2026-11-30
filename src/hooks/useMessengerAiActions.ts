@@ -180,6 +180,7 @@ export function useMessengerAiDashboard() {
     reviewAction,
     updateRule: (actionType: MessengerAiActionType, patch: Record<string, unknown>) =>
       patchRules({ kind: 'rule', actionType, ...patch }),
+    setAutoScan: (enabled: boolean) => patchRules({ kind: 'auto_scan', enabled }),
     toggleLesson: (lessonId: string, active: boolean) =>
       patchRules({ kind: 'lesson_toggle', lessonId, active }),
     deleteLesson: (lessonId: string) => patchRules({ kind: 'lesson_delete', lessonId }),

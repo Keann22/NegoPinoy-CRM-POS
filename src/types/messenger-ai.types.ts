@@ -266,6 +266,8 @@ export interface MessengerAiAccuracyRow {
 }
 
 export interface MessengerAiDashboardData {
+  autoScanEnabled: boolean;
+  lastAutoScanAt: string | null;
   rules: MessengerAiRule[];
   accuracyByAction: MessengerAiAccuracyRow[];
   topErrorCategories: Array<{ category: string; count: number }>;

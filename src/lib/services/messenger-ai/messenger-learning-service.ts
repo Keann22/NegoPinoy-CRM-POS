@@ -275,6 +275,22 @@ export async function updateCopilotRule(
   if (error) throw error;
 }
 
+export async function setCopilotAutoScan(
+  supabase: SupabaseClient,
+  enabled: boolean,
+  actorName: string
+) {
+  const { error } = await supabase
+    .from('messenger_ai_action_rules')
+    .update({
+      auto_scan_enabled: enabled,
+      updated_at: new Date().toISOString(),
+      updated_by_name: actorName,
+    })
+    .neq('action_type', '');
+  if (error) throw error;
+}
+
 export async function toggleCopilotLesson(supabase: SupabaseClient, lessonId: string, active: boolean) {
   const { error } = await supabase.from('messenger_ai_feedback_lessons').update({ active }).eq('id', lessonId);
   if (error) throw error;

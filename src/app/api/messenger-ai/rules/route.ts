@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import {
   deleteCopilotAlias,
   deleteCopilotLesson,
+  setCopilotAutoScan,
   toggleCopilotLesson,
   updateCopilotRule,
   upsertManualAlias,
@@ -25,7 +26,7 @@ export async function PATCH(req: Request) {
     }
 
     const body = (await req.json()) as {
-      kind?: 'rule' | 'lesson_toggle' | 'lesson_delete' | 'alias_add' | 'alias_delete';
+      kind?: 'rule' | 'auto_scan' | 'lesson_toggle' | 'lesson_delete' | 'alias_add' | 'alias_delete';
       actionType?: MessengerAiActionType;
       enabled?: boolean;
       mode?: 'stage_confirm' | 'auto_apply';
@@ -39,7 +40,9 @@ export async function PATCH(req: Request) {
       productName?: string;
     };
 
-    if (body.kind === 'lesson_toggle' && body.lessonId) {
+    if (body.kind === 'auto_scan') {
+      await setCopilotAutoScan(supabase, Boolean(body.enabled), caller.name);
+    } else if (body.kind === 'lesson_toggle' && body.lessonId) {
       await toggleCopilotLesson(supabase, body.lessonId, Boolean(body.active));
     } else if (body.kind === 'lesson_delete' && body.lessonId) {
       await deleteCopilotLesson(supabase, body.lessonId);

@@ -98,13 +98,23 @@ export async function getCopilotDashboardData(supabase: SupabaseClient): Promise
   ]);
 
   if (rulesRes.error) throw rulesRes.error;
-  const rules = (rulesRes.data ?? []).map((r) => toRule(r as Record<string, unknown>));
+  const rawRuleRows = (rulesRes.data ?? []) as Array<Record<string, unknown>>;
+  const rules = rawRuleRows.map((r) => toRule(r));
+  const autoScanEnabled = rawRuleRows.some((r) => Boolean(r.auto_scan_enabled));
+  const lastAutoScanAt =
+    rawRuleRows
+      .map((r) => (r.last_auto_scan_at ? String(r.last_auto_scan_at) : null))
+      .filter((x): x is string => Boolean(x))
+      .sort()
+      .pop() ?? null;
   const { accuracyByAction, topErrorCategories } = buildAccuracySummary(
     rules,
     (statsRes.data ?? []) as Array<{ action_type: string; verdict: string | null; error_category: string | null }>
   );
 
   return {
+    autoScanEnabled,
+    lastAutoScanAt,
     rules,
     accuracyByAction,
     topErrorCategories,
