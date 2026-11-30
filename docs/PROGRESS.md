@@ -97,7 +97,8 @@ Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.m
 
 - **2026-12-01** Chatbot knows the ad the customer clicked (Claude): webhook saves Meta's `referral`
   to `messenger_ad_referrals`; chatbot searches by ad title/photo when "Hm po" names nothing.
-  **facebook-webhook not deployed yet** (owner to deploy); then check the table fills.
+  facebook-webhook deployed 2026-12-01 1:15 AM; check the table fills after ad traffic (else enable
+  `messaging_referrals` in the Meta app).
 - **2026-12-01** Chatbot hand-offs cut (Claude): replay 32% -> 13% "team will check", 83% OK to send.
   Prompt (answer what it can, installment math, catalog price = today), warranty + shipping fee FAQs,
   search fixes (chat-context fallback, whole words, alias column bug), markdown stripped. BUSINESS_WORKFLOW.md.

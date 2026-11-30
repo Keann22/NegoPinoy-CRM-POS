@@ -1188,8 +1188,8 @@ How it works (built 2026-11-20):
     ad id) as `referral`, but the webhook dropped it. Now the facebook-webhook function saves
     it in `messenger_ad_referrals`; when the customer names no product, the chatbot searches
     with the ad title and photo (then the earlier chat lines), and the prompt says which ad it
-    was (clicked in the last 7 days). **Needs the webhook function deployed** (code in the
-    repo; the deploy was left to the owners). If no rows appear after ad traffic, Meta isn't
+    was (clicked in the last 7 days). Webhook deployed 2026-12-01 1:15 AM. If no rows appear
+    after ad traffic, Meta isn't
     sending referrals: turn on the `messaging_referrals` webhook field in the Meta app.
   - **The page's automated messages aren't sales replies** (found 2026-11-30): "Hi X! Please let
     us know how we can help you", "Hi X! We wanted to follow up…" and "…replied to your
