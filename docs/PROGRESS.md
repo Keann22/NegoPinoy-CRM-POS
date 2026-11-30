@@ -70,6 +70,13 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 ## Parked / ideas (not started)
 
+- **Send chatbot / Live Chat replies through Pancake** (owner, 2026-11-30, future): Meta hasn't
+  approved `pages_messaging`, so Pancake's API is the only way to send. Nothing built yet (Live
+  Chat's "Pancake Mode" is only a label). Plan: a Pancake send path next to Meta's in
+  `chatbot-burst-worker.ts` (`maybeDispatchAutoReply`) and Live Chat Send, behind the existing
+  safety gates + 24-hour rule; check Pancake's API docs first. Owners: create a Pancake page
+  token (env, never in chat) and decide auto-send vs staff taps Send. Also check whether sales
+  answer in Pancake (then show drafts there). See the chatbot handover doc, section 5.
 - Customer purchase planner on the website (after the website launches).
 - Gamified customer wishlist app (behind the website launch).
 - Blind counting against receipts (staff see names only, recount on mismatch).

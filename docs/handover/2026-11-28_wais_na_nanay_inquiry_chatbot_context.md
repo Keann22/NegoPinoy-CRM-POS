@@ -96,3 +96,17 @@ Do **not** mix chatbot inquiry logic into `src/lib/services/messenger-ai/*` (Sal
 4. **Enable Auto-Send (Only After Meta Approves `pages_messaging`):**
    - Run **Test Send** on the owner's PSID in **Settings & Auto-Send**.
    - Once topics reach ≥ 95% Good accuracy, flip **Master Auto-Send = ON** and switch topics from `draft_only` → `auto_send` one by one (`faq_policy` → `buying_consultation` & `product_inquiry` → `order_status` → `order_intake`).
+
+---
+
+## 5. Future Build: Send Through Pancake (owner, 2026-11-30; not started)
+
+- **Why:** Meta has not approved `pages_messaging`, so `facebook-webhook` `send_reply` fails. The owner's Pancake account can send to the same page, so Pancake's API is the only working send path for now.
+- **Today:** no Pancake code, API calls or keys exist. Live Chat (`/dashboard/chat`) only has a "Pancake Mode" badge and a Pancake-style 3-column layout.
+- **Plan:**
+  1. Read Pancake's current public API docs (send-message endpoint, how a conversation id maps to our `customer_psid`, rate limits). Do not guess the endpoint.
+  2. Add a server-only Pancake sender (token from env, e.g. `PANCAKE_PAGE_ACCESS_TOKEN`; never exposed to the browser) and use it from `maybeDispatchAutoReply` in `chatbot-burst-worker.ts` and from Live Chat Send (`useChat.ts`), keeping every existing gate: master Auto-Send switch, per-topic `auto_send` mode, confidence, escalation, human takeover / bot pause, and Facebook's 24-hour window.
+  3. Save the sent message in `conversation_logs` with `sent_by_bot` + the message id (the unique `fb_mid` index handles the echo the sync saves; see the 23505 handling already in `chatbot-burst-worker.ts`).
+  4. Run **Test Send** on the owner's own PSID before any customer.
+- **Owners decide:** create the Pancake page token and add it to `.env.local` and Vercel themselves; choose whether the bot sends on its own or only when staff tap Send (drafts have not been reviewed on real chats yet; `scripts/chatbot-backtest.ts` shows quality).
+- **Check first:** do sales answer customers inside Pancake? If yes, showing drafts where they already work may matter more than auto-send.
