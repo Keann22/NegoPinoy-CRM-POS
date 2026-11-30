@@ -90,14 +90,23 @@ async function maybeDispatchAutoReply(
   }
 
   const fbMid = (data as { fbData?: { message_id?: string } } | null)?.fbData?.message_id ?? null;
-  await supabase.from('conversation_logs').insert({
+  const botMeta = { sent_by_bot: true, chatbot_reply_id: params.replyId, delivery: 'sent', fb_mid: fbMid };
+  const { error: logErr } = await supabase.from('conversation_logs').insert({
     customer_psid: params.psid,
     customer_name: params.customerName,
     message_text: params.text,
     sender_type: 'agent',
     chatbot_processed_at: new Date().toISOString(),
-    metadata: { sent_by_bot: true, chatbot_reply_id: params.replyId, delivery: 'sent', fb_mid: fbMid },
+    metadata: botMeta,
   });
+  if (logErr?.code === '23505' && fbMid) {
+    // The sync saved Facebook's echo first (unique fb_mid). Mark that row as the bot's,
+    // or the bot would read its own reply as a human takeover and pause itself.
+    await supabase
+      .from('conversation_logs')
+      .update({ metadata: botMeta, chatbot_processed_at: new Date().toISOString() })
+      .eq('metadata->>fb_mid', fbMid);
+  }
   await supabase.from('chatbot_replies').update({ status: 'auto_sent', fb_mid: fbMid }).eq('id', params.replyId);
 }
 

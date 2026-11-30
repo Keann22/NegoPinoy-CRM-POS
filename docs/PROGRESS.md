@@ -37,6 +37,8 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
    `/dashboard/approval-queue`, enable `show_sales_popup` when ready, tune
    `auto_apply` at ≥ 95% accuracy, and wire Meta Send API once Meta approves
    permissions (`docs/handover/2026-11-24_messenger_ai_sales_copilot_plan.md`).
+   Auto-scan only started working 2026-11-30 (had never run); there were 0 reviewed cards then.
+   Chatbot: rerun `scripts/chatbot-backtest.ts` after persona/FAQ changes (reports stay local: real customer data).
 2. **Physical stock breakdown** (On the shelf → Picked → Packed → Total). See
    BUSINESS_WORKFLOW.md "Unallocated stock is kept and counted".
 3. **Customer profile and recommendations, follow-up** (phase 2 released 2e3e586):
@@ -46,6 +48,14 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 ## Waiting on the owners
 
+- **Meta's own chatbot quotes old prices** (found 2026-11-30): rice barrels went up ~Nov 16
+  in the CRM (25kg ₱1,590 → ₱1,640, 5kg ₱650 → ₱750, 55kg ₱2,410 → ₱2,460) and orders charge
+  the new price, but Meta's AI agent still quotes the old ones. Update its product info in
+  Business Suite (only owners can).
+- **Installment terms for the chatbot**: Meta's chatbot says 50% down + 3 months; not in our
+  FAQs until the owners confirm.
+- **Product named "create a description for this product…"** (+ 2 variants, Body only /
+  Body+Cutlery Drainer, ₱650/₱700): needs its real name.
 - **Send staff the notes update**: `docs/staff-guides/2026-11-25_notes-update-inventory.txt`
   and `..._sales.txt` (paste into Messenger). No real tagged note sent yet as of
   2026-11-25 4:45 PM; check use after a few days.
@@ -79,6 +89,13 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **2026-11-30** Sales helper + chatbot check-up (Claude): Copilot auto-scan had never run
+  (RPC UPDATE without WHERE, blocked by safeupdate) — fixed live; 6,244 duplicate chat rows
+  (same fb_mid, racing syncs) removed + unique index; payment draft no longer says
+  "na-receive na"; chatbot prompt: no guessed Ma'am/Sir, no internal terms, no promises;
+  customers.preferred_honorific default 'Ma'am' cleared (all 37,563 rows were the default);
+  FAQ Dismiss button fixed (status check); 167 May test FAQs dismissed, 7 core FAQs added +
+  all 9 embedded; simulator panel split (<400 lines); `scripts/chatbot-backtest.ts`.
 - **2026-11-30** AI Checks review fixes (Claude, 9c07840): one shared queue poller per
   tab (badge + tab count + list polled 3x a minute), parallel superseded checks, cards
   stay busy until the list refreshes, Overview / AI Checks tab kept in the URL, pop-up

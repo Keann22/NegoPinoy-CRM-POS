@@ -50,12 +50,14 @@ export function ChatbotDraftBanner({
 }: Props) {
   const { toast } = useToast();
   const [creatingOrder, setCreatingOrder] = useState(false);
+  // Read the clock once per mount (render must stay pure); the pause lasts hours.
+  const [nowMs] = useState(() => Date.now());
 
   if (!psid) return null;
 
   const isPaused = Boolean(
     sessionInfo?.botPaused ||
-      (sessionInfo?.pausedUntil && new Date(sessionInfo.pausedUntil).getTime() > Date.now())
+      (sessionInfo?.pausedUntil && new Date(sessionInfo.pausedUntil).getTime() > nowMs)
   );
 
   const buyerChips = Object.entries(sessionInfo?.buyerNeeds || {})

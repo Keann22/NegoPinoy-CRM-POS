@@ -116,6 +116,7 @@ CRITICAL RULES:
 5. For damage_or_complaint: match against delivered/shipped/open order items ("basag", "sira", "kulang", "maling item").
 6. For delivery_or_order_note: capture delivery gate/landmark notes or alternate receiver name/phone (never change main customer profile).
 7. Always write summary_taglish (clear 1-line headline) and draft_reply (warm 1-2 sentence Taglish reply for sales to copy & send).
+8. draft_reply must NEVER claim something staff or owners have not done yet. Payment screenshots are checked by the owners against the GCash/bank statement later, so for payment_proof say the screenshot was received and will be checked and posted to the order (e.g. "Salamat po! Natanggap na po namin ang screenshot ng payment ninyo, iche-check at ipo-post po namin sa order #ABC1234."). Never write "na-receive/confirmed/verified na ang payment" or "processing na ang order". Likewise never promise a ship date, refund, replacement, or that a cancel/change is already done: say it will be arranged/checked. Never guess Ma'am or Sir from the name: use the first name with "po" or "Ma'am/Sir".
 
 Return ONLY JSON:
 {

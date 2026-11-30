@@ -338,10 +338,19 @@ export function useChat(initialPsid?: string | null) {
         }
         if (logRow?.id) {
           setChatLogs((prev) => prev.map((l) => (l.id === logRow.id ? { ...l, metadata } : l)));
-          const { error: markErr } = await supabase
+          let { error: markErr } = await supabase
             .from('conversation_logs')
             .update({ metadata })
             .eq('id', logRow.id);
+          if (markErr?.code === '23505') {
+            // The sync already saved Facebook's echo of this reply with the same fb_mid
+            // (unique index): keep the delivery status, drop the duplicate id.
+            const { fb_mid: _dupMid, ...withoutMid } = metadata;
+            ({ error: markErr } = await supabase
+              .from('conversation_logs')
+              .update({ metadata: withoutMid })
+              .eq('id', logRow.id));
+          }
           if (markErr) console.warn('Could not save delivery status:', markErr.message);
         }
       } catch (err) {

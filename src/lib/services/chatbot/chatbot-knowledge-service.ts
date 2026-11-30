@@ -213,14 +213,14 @@ export async function deleteVerifiedFaq(supabase: SupabaseClient, id: string): P
   if (error) throw error;
 }
 
-const CORE_STORE_FAQS: Array<{ question: string; answer: string }> = [
+export const CORE_STORE_FAQS: Array<{ question: string; answer: string }> = [
   {
     question: 'Ano po ang official GCash numbers ninyo?',
     answer: 'Ito lang po ang official GCash accounts ng Negosyanteng Pinoy: 0917 186 9554 (Keneth Ornos) at 0923 290 2128 (Danna Ornos). Huwag po magsend sa ibang number, at pakisend po ng screenshot ng receipt pagkatapos magbayad para ma-verify agad.',
   },
   {
     question: 'Paano po ang Lay-away o Hulugan?',
-    answer: 'Sa Lay-away po, 20% down payment lang ang kailangan para ma-reserve ang item. Pagkatapos, kayo na po ang bahala kung kailan at magkano ang huhulugan — ipapadala po namin ang items kapag fully paid na.',
+    answer: 'Sa Lay-away po, 20% down payment lang ang kailangan para ma-reserve ang item. Pagkatapos, kayo na po ang bahala kung kailan at magkano ang huhulugan, walang interes — ipapadala po namin ang items kapag fully paid na. Paalala po: no cancellation at non-refundable ang lay-away.',
   },
   {
     question: 'Pwede po ba ang Cash on Delivery (COD) at gaano katagal ang delivery?',
@@ -233,6 +233,16 @@ const CORE_STORE_FAQS: Array<{ question: string; answer: string }> = [
   {
     question: 'Ano ang requirements kung mag-aapply ng Installment?',
     answer: 'Para sa Installment plan, kailangan lang po i-fill out ang form (Complete Name, Contact Number, Complete Address, FB Account, Birthday, Gmail, plus 2 Character References) at magsend ng photo ng valid ID.',
+  },
+  // From the staff's own order-confirmation message (2026-11-30): May test FAQs said
+  // "pwede buksan bago bayaran", which is wrong.
+  {
+    question: 'Pwede po bang buksan muna ang parcel bago magbayad?',
+    answer: 'Pasensya na po, hindi po pwede: "Strictly No Payment, No Unboxing" po ang policy ng courier, kaya bayaran muna po ang rider bago buksan. Kung may sira o kulang pagbukas, kunan po ng photo o video at i-message agad sa amin para maayos po namin.',
+  },
+  {
+    question: 'Anong oras po ang office hours ninyo?',
+    answer: 'Monday to Saturday po ang office hours namin, 8am-5pm. Pwede po kayong mag-message anytime; sasagutin po namin pagbalik ng office hours.',
   },
 ];
 

@@ -45,6 +45,7 @@ export function useChatbotHub() {
   }, []);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- loads the dashboard from the API on mount
     void reload();
   }, [reload]);
 

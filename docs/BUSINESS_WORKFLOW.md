@@ -1059,6 +1059,12 @@ How it works (built 2026-11-20):
     - **Customer photos now reach the system**: the Messenger sync used to drop
       photo-only messages (1 customer photo saved in 10 days); it now fetches each
       recent one (last 48 h) and saves its image link.
+    - **Auto-scan never ran until 2026-11-30**: the scan lock's UPDATE had no WHERE, which
+      Supabase blocks for app calls. Fixed; before that only manual scans ran (1 card ever).
+    - **Each Messenger message was saved 2-3 times** (~10% of rows; two syncs racing). 6,244
+      copies removed and a unique index on the Facebook message id added (2026-11-30).
+    - The payment draft reply no longer says "Na-receive na po namin": the owners still check it
+      against the GCash statement, so it says the screenshot was received and will be checked.
 
 - **Wais na Nanay Buying Assistant & Tier-2 Inquiry Chatbot (owner, 2026-11-28; built 2026-11-28)**:
   native Next.js + Supabase + Gemini 2.5 Flash inquiry chatbot (`src/lib/services/chatbot/*`)
@@ -1084,6 +1090,19 @@ How it works (built 2026-11-20):
   - **Create Order from a chatbot draft follows the Out at Supplier rule** like New Order:
     stopped items are blocked above what's left, other flags ask "Does the customer know
     and agree?" first. One draft makes one order, even if tapped twice.
+  - **Checked on real chats (2026-11-30, 40 questions from the past week, `scripts/chatbot-backtest.ts`):**
+    policy answers (lay-away 20%, COD, installment requirements) were right. Fixed: it called
+    every customer "Ma'am", men included, because `customers.preferred_honorific` defaulted to
+    "Ma'am" on all 37,563 customers (cleared; it now uses the first name + "po"); it told
+    customers it would "pass them to our Sales Copilot" (no internal terms now); it promised a
+    refund before pickup (no promises now). The 167 FAQ suggestions from May were AI-made and
+    wrong (open the parcel before paying, 50% lay-away down, walk-in shop), so they were
+    dismissed; FAQs now: the core store policies + "no unboxing before paying" + office hours
+    (from the staff's own order message), lay-away "no cancellation, non-refundable".
+  - **Meta's chatbot quotes old prices (2026-11-30):** rice barrel prices went up ~Nov 16, but
+    Meta's AI agent still quotes the old ones (25kg ₱1,590 vs ₱1,640). Ours reads the CRM price.
+  - **Sales don't use Live Chat** (no reply sent from it in 30 days; they answer in Business
+    Suite), so its "Generate AI Draft" button has never been used.
   Full context, Meta transfer rules, and API usage status:
   `docs/handover/2026-11-28_wais_na_nanay_inquiry_chatbot_context.md`.
 

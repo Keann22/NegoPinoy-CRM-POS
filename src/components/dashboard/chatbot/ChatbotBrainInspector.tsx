@@ -1,0 +1,115 @@
+'use client';
+
+import React from 'react';
+import { ShoppingBag } from 'lucide-react';
+import { Card } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
+import type { BuyerNeedsMemory, ChatbotSimulationResult, OrderIntakeDraft } from '@/types';
+
+interface Props {
+  latestResult: ChatbotSimulationResult | null;
+  sessionNeeds: BuyerNeedsMemory;
+  sessionOrderDraft: OrderIntakeDraft | null;
+}
+
+/** Right side of the Live Simulator: what the bot knew and decided on the last turn. */
+export function ChatbotBrainInspector({ latestResult, sessionNeeds, sessionOrderDraft }: Props) {
+  return (
+    <Card className="p-4 space-y-4 max-h-[700px] overflow-y-auto">
+      <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+        Live Brain Inspector
+      </div>
+
+      {latestResult?.customerSummary && (
+        <div className="p-3 rounded-xl bg-blue-500/5 border border-blue-500/20 text-xs space-y-1">
+          <div className="font-semibold text-blue-700 dark:text-blue-300">Customer Memory Loaded</div>
+          <div>{latestResult.customerSummary}</div>
+          {latestResult.hasOverdueLayaway && (
+            <div className="text-rose-600 font-semibold">Overdue Lay-away active — pitching blocked</div>
+          )}
+        </div>
+      )}
+
+      {/* Captured Buyer Needs */}
+      <div className="space-y-1.5">
+        <div className="text-[11px] font-semibold">Probed Buyer Needs (Session Memory)</div>
+        <div className="flex flex-wrap gap-1.5">
+          {Object.entries(sessionNeeds)
+            .filter(([, v]) => Boolean(v))
+            .map(([k, v]) => (
+              <Badge key={k} variant="secondary" className="text-[10px]">
+                {k}: {String(v)}
+              </Badge>
+            ))}
+          {Object.values(sessionNeeds).every((v) => !v) && (
+            <span className="text-xs text-muted-foreground">No buyer needs captured yet.</span>
+          )}
+        </div>
+      </div>
+
+      {/* Recommended Picks */}
+      {latestResult && latestResult.recommendedPicks.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="text-[11px] font-semibold">Curated Recommendations</div>
+          <div className="space-y-1.5">
+            {latestResult.recommendedPicks.map((p, i) => (
+              <div key={i} className="p-2 rounded-lg border border-border text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold">{p.productName}</span>
+                  <Badge variant="outline" className="text-[10px]">{p.tier}</Badge>
+                </div>
+                <div className="text-emerald-600 font-semibold">₱{p.price.toLocaleString()}</div>
+                <div className="text-[11px] text-muted-foreground">{p.reasonTaglish}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Order Intake Draft */}
+      {sessionOrderDraft && (
+        <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/5 space-y-1.5 text-xs">
+          <div className="font-semibold flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300">
+            <ShoppingBag className="w-3.5 h-3.5" />
+            Order Intake Draft ({sessionOrderDraft.isComplete ? 'Ready' : 'Collecting'})
+          </div>
+          <div>Items: {sessionOrderDraft.items.map((i) => `${i.quantity}x ${i.productName}`).join(', ') || 'None'}</div>
+          <div>Payment: {sessionOrderDraft.paymentMethod || 'Missing'}</div>
+          <div>Receiver: {sessionOrderDraft.receiverName || 'Missing'} ({sessionOrderDraft.receiverPhone || 'No phone'})</div>
+          <div>Address: {sessionOrderDraft.deliveryAddress || 'Missing'}</div>
+          {sessionOrderDraft.missingFields.length > 0 && (
+            <div className="text-[10px] text-amber-600">Missing: {sessionOrderDraft.missingFields.join(', ')}</div>
+          )}
+        </div>
+      )}
+
+      {/* Matched Catalog Products */}
+      <div className="space-y-1.5">
+        <div className="text-[11px] font-semibold">
+          Matched Products ({latestResult?.matchedProducts.length ?? 0})
+        </div>
+        <div className="space-y-1.5 max-h-48 overflow-y-auto">
+          {(latestResult?.matchedProducts || []).slice(0, 8).map((p) => (
+            <div key={p.productId} className="p-2 rounded-lg bg-muted/40 border border-border/60 text-[11px]">
+              <div className="font-medium truncate">{p.name}</div>
+              <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px] text-muted-foreground">
+                <span className="font-semibold text-foreground">₱{p.effectivePrice.toLocaleString()}</span>
+                <span>Shelf: {p.shelfStock}</span>
+                <span>• {p.availabilityStatus}</span>
+                <span>• {p.matchSource}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* AI Reasoning */}
+      {latestResult?.aiReasoning && (
+        <div className="p-2.5 rounded-lg bg-muted/40 text-[11px] text-muted-foreground">
+          <span className="font-semibold text-foreground">Reasoning: </span>
+          {latestResult.aiReasoning}
+        </div>
+      )}
+    </Card>
+  );
+}

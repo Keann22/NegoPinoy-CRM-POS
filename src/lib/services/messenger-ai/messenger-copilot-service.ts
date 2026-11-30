@@ -8,7 +8,7 @@ import type {
   MessengerAiExecutionMode,
   MessengerAiVerdict,
 } from '@/types';
-import { executeCopilotAction, isActionSuperseded, type ExecutorCaller } from './messenger-action-executor';
+import { executeCopilotAction, type ExecutorCaller } from './messenger-action-executor';
 import { analyzeMessengerBurst } from './messenger-ai-analyzer';
 import {
   buildBurstContext,

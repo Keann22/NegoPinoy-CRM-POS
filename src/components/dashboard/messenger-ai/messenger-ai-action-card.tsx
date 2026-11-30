@@ -32,6 +32,7 @@ export function MessengerAiActionCard({
   const [copiedReply, setCopiedReply] = useState(false);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- resets the edits when a different card is shown
     setPayload(action.proposedPayload);
   }, [action.id, action.proposedPayload]);
 

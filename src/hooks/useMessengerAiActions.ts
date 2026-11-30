@@ -72,6 +72,7 @@ export function useMessengerAiPopup() {
   }, []);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- loads the pop-up list from the API on mount
     void reload();
     const timer = setInterval(() => void reload(), POPUP_REFRESH_MS);
     const stop = onUpdateFromOthers('popup', () => void reload());
@@ -228,6 +229,7 @@ export function useMessengerAiDashboard() {
   }, []);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- loads the dashboard from the API on mount
     void reload();
     return onUpdateFromOthers('dashboard', () => void reload());
   }, [reload]);

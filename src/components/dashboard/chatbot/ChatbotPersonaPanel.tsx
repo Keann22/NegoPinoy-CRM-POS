@@ -24,6 +24,7 @@ export function ChatbotPersonaPanel({ settings, busy, onSave }: Props) {
   const [examples, setExamples] = useState<PersonaExampleDialogue[]>(settings.exampleDialogues);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- resets the form when saved settings arrive
     setPersonaName(settings.personaName);
     setDefaultHonorific(settings.defaultHonorific);
     setProbingStyle(settings.probingStyle);

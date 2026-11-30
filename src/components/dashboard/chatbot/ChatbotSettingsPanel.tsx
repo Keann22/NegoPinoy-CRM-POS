@@ -39,6 +39,7 @@ export function ChatbotSettingsPanel({
   const [testingSend, setTestingSend] = useState(false);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- resets the form when saved settings arrive
     setPreorderNote(settings.preorderLeadTimeNote);
     setPolicyPrompt(settings.storePolicyPrompt);
     setMaxCalls(settings.maxDailyAiCalls);

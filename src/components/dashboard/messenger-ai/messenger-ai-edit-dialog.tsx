@@ -35,6 +35,7 @@ export function MessengerAiEditDialog({
   const [searching, setSearching] = useState(false);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- resets the dialog when it opens on another card
     setDraft(initialPayload);
     setVariantQuery('');
     setVariants([]);
