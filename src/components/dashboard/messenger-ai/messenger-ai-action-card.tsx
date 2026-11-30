@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import {
-  Check, Pencil, X, Copy, ExternalLink, AlertTriangle, Sparkles, Image as ImageIcon,
+  Check, Pencil, X, Copy, ExternalLink, AlertTriangle, Sparkles,
 } from 'lucide-react';
 import {
   ACTION_TYPE_META,
@@ -12,6 +12,7 @@ import {
   type MessengerAiAction,
 } from '@/types';
 import { MessengerAiHandledButton } from './messenger-ai-handled-button';
+import { MessengerAiPhotoPreview } from './messenger-ai-photo-preview';
 
 import { MessengerAiPhase2Preview } from './messenger-ai-phase2-preview';
 
@@ -110,16 +111,7 @@ export function MessengerAiActionCard({
         <p className="text-[11px] text-foreground whitespace-pre-wrap leading-relaxed">
           &ldquo;{action.chatExcerpt}&rdquo;
         </p>
-        {action.attachmentUrl && (
-          <a
-            href={action.attachmentUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 text-[11px] text-blue-600 hover:underline font-medium"
-          >
-            <ImageIcon className="w-3.5 h-3.5" /> View Attached Photo / Receipt
-          </a>
-        )}
+        {action.attachmentUrl && <MessengerAiPhotoPreview url={action.attachmentUrl} />}
       </div>
 
       {/* Multi-Order 1-Tap Switcher */}
