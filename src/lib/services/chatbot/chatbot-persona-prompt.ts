@@ -156,6 +156,13 @@ ${orderDraft ? JSON.stringify(orderDraft) : 'None yet'}
 === RETRIEVED VERIFIED FAQS ===
 ${faqsBlock}
 
+=== AD THE CUSTOMER CLICKED ===
+${
+  context.adReferral
+    ? `The customer came from our ad${context.adReferral.adTitle ? `: "${context.adReferral.adTitle}"` : ''} (clicked ${new Date(context.adReferral.clickedAt).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', timeZone: 'Asia/Manila' })}). If they ask "hm / how much / magkano ito / available?" without naming a product, they mean the product in this ad (see RETRIEVED CATALOG PRODUCTS).`
+    : 'None recorded.'
+}
+
 === HOW OUR SALES TEAM ANSWERED SIMILAR QUESTIONS (past chats; prices may be outdated) ===
 ${pastAnswersBlock}
 

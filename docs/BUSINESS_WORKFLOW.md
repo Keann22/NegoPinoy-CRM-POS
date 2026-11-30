@@ -1183,6 +1183,14 @@ How it works (built 2026-11-20):
     shows ** as-is). Still open: re-asks what the customer already said (43 of 196), misses one
     of several questions (39), wrong product (11), drafts ~2.5x longer than sales' (median 358
     vs 136 characters; the 2-5 line rule is only an instruction).
+  - **Which ad the customer clicked (2026-12-01).** Many customers open with "Hm po" or "How
+    much is it?" right after clicking a Click-to-Messenger ad. Meta sends the ad (title, photo,
+    ad id) as `referral`, but the webhook dropped it. Now the facebook-webhook function saves
+    it in `messenger_ad_referrals`; when the customer names no product, the chatbot searches
+    with the ad title and photo (then the earlier chat lines), and the prompt says which ad it
+    was (clicked in the last 7 days). **Needs the webhook function deployed** (code in the
+    repo; the deploy was left to the owners). If no rows appear after ad traffic, Meta isn't
+    sending referrals: turn on the `messaging_referrals` webhook field in the Meta app.
   - **The page's automated messages aren't sales replies** (found 2026-11-30): "Hi X! Please let
     us know how we can help you", "Hi X! We wanted to follow up…" and "…replied to your
     automated welcome message" (~28k since Aug) are now treated as Meta noise. Before, they

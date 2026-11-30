@@ -245,6 +245,13 @@ async function processWebhookBody(body: any) {
     console.log(`Processing entry ${entry.id}, found ${events.length} messaging/standby events.`);
     
     for (const event of events) {
+      // Which ad / m.me link brought the customer (saved before anything else; never blocks).
+      try {
+        await saveAdReferral(event);
+      } catch (refErr) {
+        console.error("Ad referral save warning:", refErr);
+      }
+
       if (!event.message) {
         console.log("Skipping non-message event.");
         continue;
@@ -296,6 +303,36 @@ async function processWebhookBody(body: any) {
   } catch (syncErr) {
     console.error("Background conversation sync warning:", syncErr);
   }
+}
+
+/**
+ * Meta attaches `referral` when a customer comes from a Click-to-Messenger ad or an m.me
+ * link: on the first message, on the Get Started postback, or as its own messaging_referral
+ * event (existing threads). Saved to messenger_ad_referrals so the chatbot knows which
+ * product "Hm po" is about (2026-12-01). Echoes (our own messages) never carry one.
+ */
+async function saveAdReferral(event: any) {
+  const referral = event.referral ?? event.message?.referral ?? event.postback?.referral ?? null;
+  if (!referral || event.message?.is_echo === true) return;
+  const psid: string | undefined = event.sender?.id;
+  if (!psid) return;
+  const ctx = referral.ads_context_data ?? {};
+  const kind = event.message ? "message" : event.postback ? "postback" : "referral";
+  await supabase.from("messenger_ad_referrals").insert({
+    customer_psid: psid,
+    event_kind: kind,
+    source: referral.source ?? null,
+    referral_type: referral.type ?? null,
+    ref: referral.ref ?? null,
+    ad_id: referral.ad_id ?? null,
+    ad_title: ctx.ad_title ?? null,
+    photo_url: ctx.photo_url ?? null,
+    video_url: ctx.video_url ?? null,
+    post_id: ctx.post_id ?? null,
+    ads_product_id: ctx.product_id ?? referral.product?.id ?? null,
+    raw: referral,
+  }).throwOnError();
+  console.log(`Saved ${kind} referral for PSID ${psid} (source ${referral.source ?? "?"}, ad ${referral.ad_id ?? "-"}).`);
 }
 
 /**
