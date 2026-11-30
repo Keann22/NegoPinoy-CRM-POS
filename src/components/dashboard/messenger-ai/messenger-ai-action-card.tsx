@@ -267,7 +267,7 @@ export function MessengerAiActionCard({
           className="flex-1 min-w-[120px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-all disabled:opacity-50"
         >
           <Check className="w-3.5 h-3.5" />
-          <span>{busy ? 'Applying...' : '✓ Tama — Apply'}</span>
+          <span>{busy ? 'Applying...' : 'Tama — Apply'}</span>
         </button>
         <button
           type="button"

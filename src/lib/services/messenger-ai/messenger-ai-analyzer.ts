@@ -111,7 +111,7 @@ ${ctx.burst.attachmentUrl ? '(Customer attached a photo — inspect carefully fo
 CRITICAL RULES:
 1. If the customer is ONLY asking price/availability without confirming an order, change, cancel, hold, payment, complaint, or reply, return action_type="none".
 2. MULTI-ORDER RULE: If customer has 2+ open orders and it's unclear which order they mean, set ambiguous_order=true and still pick your best guess in orderId. For add-ons ("pahabol", "dagdag"): if their only open order is already Packed/For Shipping or an older Lay-away and they want a new COD item, set createNewOrder=true.
-3. For payment_proof: read totalAmount, 13-digit referenceNumber, ocrText snippet (incl. receiver phone), and split shares across open orders if mentioned.
+3. For payment_proof: ONLY return payment_proof if a payment screenshot is attached OR the customer wrote an explicit peso amount/reference number (if they just say "nagbayad na po" with no photo and no amount, return action_type="none"). Read totalAmount, 13-digit referenceNumber, ocrText snippet (incl. receiver phone), and split shares across open orders if mentioned.
 4. For waiting_prompt_reply: ONLY match if OPEN WAITING PROMPTS has an active prompt for this customer/order; reuse its exact promptId and one of its allowedChoices.
 5. For damage_or_complaint: match against delivered/shipped/open order items ("basag", "sira", "kulang", "maling item").
 6. For delivery_or_order_note: capture delivery gate/landmark notes or alternate receiver name/phone (never change main customer profile).

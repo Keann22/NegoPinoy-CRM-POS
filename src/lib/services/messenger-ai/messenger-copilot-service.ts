@@ -80,7 +80,14 @@ export async function scanAndAnalyzeBursts(
     try {
       const ctx = await buildBurstContext(supabase, burst, catalog);
       const result = await analyzeMessengerBurst(ctx, enabledTypes);
-      if (result.actionType === 'none' || !result.proposedPayload) {
+      const emptyPaymentProof =
+        result.actionType === 'payment_proof' &&
+        !burst.attachmentUrl &&
+        result.proposedPayload?.kind === 'payment_proof' &&
+        result.proposedPayload.totalAmount <= 0 &&
+        !result.proposedPayload.referenceNumber;
+
+      if (result.actionType === 'none' || !result.proposedPayload || emptyPaymentProof) {
         noActionCount++;
         continue;
       }
