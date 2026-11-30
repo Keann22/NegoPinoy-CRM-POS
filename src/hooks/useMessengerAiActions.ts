@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useSyncExternalStore } from 'react';
 import type {
   CopilotActionPayload,
   MessengerAiAction,
@@ -14,10 +14,22 @@ const POPUP_REFRESH_MS = 90_000;
 const QUEUE_REFRESH_MS = 60_000;
 const MESSENGER_AI_UPDATED_EVENT = 'messenger-ai-updated';
 
-function broadcastUpdate() {
+type UpdateSource = 'popup' | 'queue' | 'dashboard';
+
+/** Tell the other Messenger AI lists in this tab to refresh (the sender already did). */
+function broadcastUpdate(source: UpdateSource | null = null) {
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new Event(MESSENGER_AI_UPDATED_EVENT));
+    window.dispatchEvent(new CustomEvent(MESSENGER_AI_UPDATED_EVENT, { detail: { source } }));
   }
+}
+
+function onUpdateFromOthers(self: UpdateSource, handler: () => void) {
+  const listener = (e: Event) => {
+    const source = (e as CustomEvent<{ source?: UpdateSource | null }>).detail?.source;
+    if (source !== self) handler();
+  };
+  window.addEventListener(MESSENGER_AI_UPDATED_EVENT, listener);
+  return () => window.removeEventListener(MESSENGER_AI_UPDATED_EVENT, listener);
 }
 
 export interface ReviewActionInput {
@@ -62,11 +74,10 @@ export function useMessengerAiPopup() {
   useEffect(() => {
     void reload();
     const timer = setInterval(() => void reload(), POPUP_REFRESH_MS);
-    const onUpdated = () => void reload();
-    window.addEventListener(MESSENGER_AI_UPDATED_EVENT, onUpdated);
+    const stop = onUpdateFromOthers('popup', () => void reload());
     return () => {
       clearInterval(timer);
-      window.removeEventListener(MESSENGER_AI_UPDATED_EVENT, onUpdated);
+      stop();
     };
   }, [reload]);
 
@@ -74,62 +85,124 @@ export function useMessengerAiPopup() {
     setBusyId(input.actionId);
     try {
       const data = await postReview(input);
-      broadcastUpdate();
+      // Keep the card busy until the list no longer has it, so it can't be tapped twice.
+      await reload();
+      broadcastUpdate('popup');
       return data;
     } finally {
       setBusyId(null);
     }
-  }, []);
+  }, [reload]);
 
   return { actions, busyId, reviewAction, reload };
 }
 
-export function useMessengerAiQueue(enabled = true) {
-  const [actions, setActions] = useState<MessengerAiAction[]>([]);
-  const [loading, setLoading] = useState(enabled);
-  const [busyId, setBusyId] = useState<string | null>(null);
+/*
+ * One shared AI Checks queue per browser tab. The sidebar badge, the Dashboard tab
+ * count and the AI Checks list all read it, so the page polls the server once a
+ * minute instead of once per component (each poll re-checks up to 50 cards).
+ */
+interface QueueSnapshot {
+  actions: MessengerAiAction[];
+  loaded: boolean;
+}
 
-  const reload = useCallback(async () => {
-    if (!enabled) return;
+const EMPTY_QUEUE: QueueSnapshot = { actions: [], loaded: false };
+let queueSnapshot: QueueSnapshot = EMPTY_QUEUE;
+const queueListeners = new Set<() => void>();
+let queueInflight: Promise<void> | null = null;
+let queueRefetchAfterInflight = false;
+let queueStopPolling: (() => void) | null = null;
+
+function setQueueSnapshot(next: QueueSnapshot) {
+  queueSnapshot = next;
+  queueListeners.forEach((l) => l());
+}
+
+function fetchQueue(): Promise<void> {
+  if (queueInflight) {
+    // A review or scan finished while a poll was running: fetch again after it.
+    queueRefetchAfterInflight = true;
+    return queueInflight;
+  }
+  queueInflight = (async () => {
     try {
       const res = await fetch('/api/messenger-ai?view=queue', { cache: 'no-store' });
-      if (!res.ok) return;
-      const data = (await res.json()) as { actions?: MessengerAiAction[] };
-      setActions(data.actions || []);
+      if (res.ok) {
+        const data = (await res.json()) as { actions?: MessengerAiAction[] };
+        if (queueListeners.size > 0) setQueueSnapshot({ actions: data.actions || [], loaded: true });
+      } else if (!queueSnapshot.loaded) {
+        setQueueSnapshot({ ...queueSnapshot, loaded: true });
+      }
     } catch {
-      // Background poll; keep UI calm on transient errors.
+      if (!queueSnapshot.loaded) setQueueSnapshot({ ...queueSnapshot, loaded: true });
     } finally {
-      setLoading(false);
+      queueInflight = null;
     }
-  }, [enabled]);
+    if (queueRefetchAfterInflight) {
+      queueRefetchAfterInflight = false;
+      await fetchQueue();
+    }
+  })();
+  return queueInflight;
+}
 
-  useEffect(() => {
-    if (!enabled) {
-      setLoading(false);
-      return;
-    }
-    void reload();
-    const timer = setInterval(() => void reload(), QUEUE_REFRESH_MS);
-    const onUpdated = () => void reload();
-    window.addEventListener(MESSENGER_AI_UPDATED_EVENT, onUpdated);
-    return () => {
+function subscribeQueue(listener: () => void) {
+  queueListeners.add(listener);
+  if (queueListeners.size === 1) {
+    void fetchQueue();
+    const timer = setInterval(() => void fetchQueue(), QUEUE_REFRESH_MS);
+    const stop = onUpdateFromOthers('queue', () => void fetchQueue());
+    queueStopPolling = () => {
       clearInterval(timer);
-      window.removeEventListener(MESSENGER_AI_UPDATED_EVENT, onUpdated);
+      stop();
     };
-  }, [enabled, reload]);
+  }
+  return () => {
+    queueListeners.delete(listener);
+    if (queueListeners.size === 0) {
+      queueStopPolling?.();
+      queueStopPolling = null;
+      // Forget the list, so another account signing in on this tab never sees it.
+      queueSnapshot = EMPTY_QUEUE;
+    }
+  };
+}
+
+const noopSubscribe = () => () => {};
+const getQueueSnapshot = () => queueSnapshot;
+const getEmptyQueue = () => EMPTY_QUEUE;
+
+export function useMessengerAiQueue(enabled = true) {
+  const snapshot = useSyncExternalStore(
+    enabled ? subscribeQueue : noopSubscribe,
+    enabled ? getQueueSnapshot : getEmptyQueue,
+    getEmptyQueue
+  );
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const reload = useCallback(() => fetchQueue(), []);
 
   const reviewAction = useCallback(async (input: ReviewActionInput) => {
     setBusyId(input.actionId);
     try {
       const data = await postReview(input);
-      broadcastUpdate();
+      // Keep the card busy until the list no longer has it, so it can't be tapped twice.
+      await fetchQueue();
+      broadcastUpdate('queue');
       return data;
     } finally {
       setBusyId(null);
     }
   }, []);
 
-  return { actions, loading, busyId, reviewAction, reload };
+  return {
+    actions: snapshot.actions,
+    loading: enabled && !snapshot.loaded,
+    busyId,
+    reviewAction,
+    reload,
+  };
 }
 
 export function useMessengerAiDashboard() {
@@ -156,9 +229,7 @@ export function useMessengerAiDashboard() {
 
   useEffect(() => {
     void reload();
-    const onUpdated = () => void reload();
-    window.addEventListener(MESSENGER_AI_UPDATED_EVENT, onUpdated);
-    return () => window.removeEventListener(MESSENGER_AI_UPDATED_EVENT, onUpdated);
+    return onUpdateFromOthers('dashboard', () => void reload());
   }, [reload]);
 
   const scanNow = useCallback(
@@ -169,7 +240,8 @@ export function useMessengerAiDashboard() {
         const res = await fetch('/api/messenger-ai', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(opts || { maxBursts: 6, quietSeconds: 0, lookbackHours: 72 }),
+          // No lookbackHours by default: the server scans the last 2 hours (owner, 2026-11-28).
+          body: JSON.stringify(opts || { maxBursts: 6, quietSeconds: 0 }),
         });
         const json = (await res.json()) as {
           scannedBursts: number;
@@ -180,7 +252,8 @@ export function useMessengerAiDashboard() {
           error?: string;
         };
         if (!res.ok) throw new Error(json.error || 'Scan failed');
-        broadcastUpdate();
+        await reload();
+        broadcastUpdate('dashboard');
         return json;
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Scan failed';
@@ -190,19 +263,20 @@ export function useMessengerAiDashboard() {
         setScanning(false);
       }
     },
-    []
+    [reload]
   );
 
   const reviewAction = useCallback(async (input: ReviewActionInput) => {
     setBusyId(input.actionId);
     try {
       const res = await postReview(input);
-      broadcastUpdate();
+      await reload();
+      broadcastUpdate('dashboard');
       return res;
     } finally {
       setBusyId(null);
     }
-  }, []);
+  }, [reload]);
 
   const patchRules = useCallback(
     async (payload: Record<string, unknown>) => {
@@ -214,6 +288,8 @@ export function useMessengerAiDashboard() {
       const json = (await res.json()) as { error?: string };
       if (!res.ok) throw new Error(json.error || 'Update failed');
       await reload();
+      // A rule change (e.g. Sales Pop-up ON) changes what the pop-up and AI Checks show.
+      broadcastUpdate('dashboard');
     },
     [reload]
   );

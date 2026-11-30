@@ -9,6 +9,7 @@ import type {
   MessengerAiErrorCategory,
   MessengerAiVerdict,
 } from '@/types';
+import { copyReplyToastAction } from './copy-reply-toast-action';
 import { MessengerAiActionCard } from './messenger-ai-action-card';
 import { MessengerAiEditDialog } from './messenger-ai-edit-dialog';
 import { MessengerAiRejectDialog } from './messenger-ai-reject-dialog';
@@ -78,9 +79,11 @@ export function MessengerAiQueuePanel({
         verdict: changed ? 'edited' : 'correct',
         finalPayload: payload,
       });
+      const reply = res.draftReply ?? action.draftReply;
       toast({
         title: res.appliedSummary || 'Applied & verified',
-        description: res.draftReply ? 'Use Copy Reply on the card to message the customer.' : undefined,
+        description: reply ? 'Tap Copy reply, then send it in Business Suite / Messenger.' : undefined,
+        action: copyReplyToastAction(reply),
       });
     } catch (err) {
       toast({
@@ -164,8 +167,13 @@ export function MessengerAiQueuePanel({
               verdict: 'edited',
               finalPayload: editedPayload,
             });
+            const reply = res.draftReply ?? editing.action.draftReply;
             setEditing(null);
-            toast({ title: res.appliedSummary || 'Saved & applied correction' });
+            toast({
+              title: res.appliedSummary || 'Saved & applied correction',
+              description: reply ? 'Tap Copy reply, then send it in Business Suite / Messenger.' : undefined,
+              action: copyReplyToastAction(reply),
+            });
           } catch (err) {
             toast({
               variant: 'destructive',
@@ -190,7 +198,7 @@ export function MessengerAiQueuePanel({
               staffNote: note,
             });
             setRejecting(null);
-            toast({ title: 'Marked Mali — lesson saved' });
+            toast({ title: 'Marked wrong — AI saved the lesson' });
           } catch (err) {
             toast({
               variant: 'destructive',

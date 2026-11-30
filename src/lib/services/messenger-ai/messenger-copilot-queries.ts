@@ -179,20 +179,28 @@ async function fetchVisibleOpenActions(
   const popupEnabled = new Set(
     (ruleRows ?? []).filter((r) => Boolean(r.show_sales_popup)).map((r) => String(r.action_type))
   );
-  const actions = (actionRows ?? []).map((r) => toAction(r as Record<string, unknown>));
-  const out: MessengerAiAction[] = [];
+  const candidates = (actionRows ?? [])
+    .map((r) => toAction(r as Record<string, unknown>))
+    .filter((a) => {
+      const allowedByRule = (showAllForManagement && caller.isManagement) || popupEnabled.has(a.actionType);
+      if (!allowedByRule) return false;
+      const isMine = a.assigneeIds.length === 0 || a.assigneeIds.includes(caller.id);
+      return caller.isManagement || isMine;
+    });
 
-  for (const a of actions) {
-    const allowedByRule = (showAllForManagement && caller.isManagement) || popupEnabled.has(a.actionType);
-    if (!allowedByRule) continue;
-    const isMine = a.assigneeIds.length === 0 || a.assigneeIds.includes(caller.id);
-    if (!caller.isManagement && !isMine) continue;
-    if (a.status === 'pending_confirm' && (await isActionSuperseded(supabase, a))) {
-      await supabase.from('messenger_ai_actions').update({ status: 'auto_superseded' }).eq('id', a.id);
-      continue;
-    }
-    out.push(a);
+  // Checked in parallel: the sidebar badge polls this every minute on every open dashboard.
+  const superseded = await Promise.all(
+    candidates.map((a) => (a.status === 'pending_confirm' ? isActionSuperseded(supabase, a) : false))
+  );
+  const supersededIds = candidates.filter((_, i) => superseded[i]).map((a) => a.id);
+  if (supersededIds.length > 0) {
+    await supabase
+      .from('messenger_ai_actions')
+      .update({ status: 'auto_superseded' })
+      .in('id', supersededIds)
+      .eq('status', 'pending_confirm');
   }
+  const out = candidates.filter((_, i) => !superseded[i]);
 
   // Show payment proofs first so sales clear GCash confirmations immediately.
   return out.sort((a, b) => {

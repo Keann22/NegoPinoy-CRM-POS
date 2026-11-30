@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
+import { usePathname, useSearchParams } from 'next/navigation';
 import { ArrowRight, Bot } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -9,6 +10,7 @@ import { usePopupSnooze } from '@/hooks/usePopupSnooze';
 import { useToast } from '@/hooks/use-toast';
 import { useMessengerAiPopup } from '@/hooks/useMessengerAiActions';
 import type { CopilotActionPayload, MessengerAiAction, MessengerAiErrorCategory } from '@/types';
+import { copyReplyToastAction } from './copy-reply-toast-action';
 import { MessengerAiActionCard } from './messenger-ai-action-card';
 import { MessengerAiEditDialog } from './messenger-ai-edit-dialog';
 import { sortQueueActions } from './messenger-ai-queue-panel';
@@ -29,8 +31,13 @@ export function MessengerAiCheckPopup() {
   const [editing, setEditing] = useState<{ action: MessengerAiAction; payload: CopilotActionPayload } | null>(null);
   const [rejecting, setRejecting] = useState<MessengerAiAction | null>(null);
 
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  // The AI Checks tab already lists every card; don't cover it with the pop-up.
+  const onAiChecksTab = pathname === '/dashboard' && searchParams.get('tab') === 'ai-checks';
+
   const sorted = useMemo(() => sortQueueActions(actions), [actions]);
-  if (sorted.length === 0) return null;
+  if (sorted.length === 0 || onAiChecksTab) return null;
   const visibleActions = sorted.slice(0, MAX_POPUP_CARDS);
   const remaining = sorted.length - visibleActions.length;
 
@@ -42,9 +49,11 @@ export function MessengerAiCheckPopup() {
         verdict: changed ? 'edited' : 'correct',
         finalPayload: payload,
       });
+      const reply = res.draftReply ?? action.draftReply;
       toast({
         title: res.appliedSummary || 'Applied & verified',
-        description: res.draftReply ? 'Use Copy Reply in Chat / Business Suite to message the customer.' : undefined,
+        description: reply ? 'Tap Copy reply, then send it in Business Suite / Messenger.' : undefined,
+        action: copyReplyToastAction(reply),
       });
     } catch (err) {
       toast({
@@ -71,8 +80,13 @@ export function MessengerAiCheckPopup() {
               verdict: 'edited',
               finalPayload: editedPayload,
             });
+            const reply = res.draftReply ?? editing.action.draftReply;
             setEditing(null);
-            toast({ title: res.appliedSummary || 'Saved & applied' });
+            toast({
+              title: res.appliedSummary || 'Saved & applied',
+              description: reply ? 'Tap Copy reply, then send it in Business Suite / Messenger.' : undefined,
+              action: copyReplyToastAction(reply),
+            });
           } catch (err) {
             toast({
               variant: 'destructive',

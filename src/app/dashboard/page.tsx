@@ -2,6 +2,7 @@
 
 import { Activity, CreditCard, DollarSign, TrendingUp, CalendarIcon, Filter } from 'lucide-react';
 import { useMemo, useEffect, useState, Suspense } from 'react';
+import { useRouter } from 'next/navigation';
 import { useUser, useSupabase } from '@/lib/supabase/hooks';
 import { DateRange } from 'react-day-picker';
 import { startOfMonth, endOfMonth, format } from 'date-fns';
@@ -40,7 +41,13 @@ export default function DashboardPage() {
     const isManagement = useMemo(() => userProfile?.roles.some(r => ['Admin', 'Owner'].includes(r)), [userProfile]);
     const isSales = useMemo(() => userProfile?.roles.includes('Sales'), [userProfile]);
     const isInventoryOnly = useMemo(() => userProfile?.roles.includes('Inventory') && !userProfile?.roles.includes('Sales') && !userProfile?.roles.includes('Admin') && !userProfile?.roles.includes('Owner'), [userProfile]);
+    const router = useRouter();
     const [activeTab, setActiveTab] = useState<'overview' | 'ai-checks'>('overview');
+    // Keep the tab in the URL, so the pop-up's "View all" link and the sidebar always switch it.
+    const selectTab = (tab: 'overview' | 'ai-checks') => {
+        setActiveTab(tab);
+        router.replace(tab === 'ai-checks' ? '/dashboard?tab=ai-checks' : '/dashboard', { scroll: false });
+    };
     const { actions: queueActions } = useMessengerAiQueue(Boolean(user && (isManagement || isSales)));
 
     const supabase = useSupabase();
@@ -192,7 +199,7 @@ export default function DashboardPage() {
         <div className="flex flex-wrap items-center gap-2 border-b border-border pb-3 mb-6">
           <button
             type="button"
-            onClick={() => setActiveTab('overview')}
+            onClick={() => selectTab('overview')}
             className={cn(
               'px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors',
               activeTab === 'overview' ? 'bg-primary text-primary-foreground' : 'bg-muted/60 hover:bg-muted text-muted-foreground'
@@ -202,7 +209,7 @@ export default function DashboardPage() {
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('ai-checks')}
+            onClick={() => selectTab('ai-checks')}
             className={cn(
               'inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors',
               activeTab === 'ai-checks' ? 'bg-primary text-primary-foreground' : 'bg-muted/60 hover:bg-muted text-muted-foreground'

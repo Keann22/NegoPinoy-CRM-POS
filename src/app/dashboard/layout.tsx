@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { ChevronDown, LogOut, Menu } from 'lucide-react';
 import { useAuth, useUser } from '@/lib/supabase/hooks';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useState, useMemo } from 'react';
+import { Suspense, useEffect, useState, useMemo } from 'react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { cn } from '@/lib/utils';
@@ -197,7 +197,10 @@ export default function DashboardLayout({
       <SupplierStockPopup />
       <ShipHoldPopup />
       <StaffTaskPopup />
-      <MessengerAiCheckPopup />
+      {/* Suspense: the pop-up reads the URL to stay hidden on the AI Checks tab. */}
+      <Suspense fallback={null}>
+        <MessengerAiCheckPopup />
+      </Suspense>
       <InventoryGuardianAlertModal />
       <div className="grid min-h-screen w-full md:grid-cols-[220px_1fr] lg:grid-cols-[280px_1fr] print:block">
         <div className="hidden border-r bg-sidebar md:block print:hidden">
