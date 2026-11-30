@@ -74,7 +74,7 @@ export async function getCopilotDashboardData(supabase: SupabaseClient): Promise
       .select('*')
       .in('status', ['pending_confirm', 'auto_applied_pending_check'])
       .order('created_at', { ascending: false })
-      .limit(50),
+      .limit(250),
     supabase
       .from('messenger_ai_actions')
       .select('*')
@@ -172,7 +172,7 @@ async function fetchVisibleOpenActions(
       .select('*')
       .in('status', ['pending_confirm', 'auto_applied_pending_check'])
       .order('created_at', { ascending: false })
-      .limit(50),
+      .limit(250),
   ]);
   if (error) throw error;
 
