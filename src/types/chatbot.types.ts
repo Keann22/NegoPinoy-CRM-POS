@@ -151,6 +151,17 @@ export interface MatchedFaqItem {
   similarity: number;
 }
 
+/** A past customer question and the reply a human sales agent sent (`chatbot_past_answers`). */
+export interface PastAnswerExample {
+  id: string;
+  question: string;
+  answer: string;
+  answeredAt: string;
+  /** How many times sales sent this exact answer (templates are high). */
+  answerUses: number;
+  similarity: number;
+}
+
 export interface ChatbotSession {
   psid: string;
   customerId: string | null;

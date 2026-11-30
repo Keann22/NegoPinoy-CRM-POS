@@ -39,6 +39,8 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
    permissions (`docs/handover/2026-11-24_messenger_ai_sales_copilot_plan.md`).
    Auto-scan only started working 2026-11-30 (had never run); there were 0 reviewed cards then.
    Chatbot: rerun `scripts/chatbot-backtest.ts` after persona/FAQ changes (reports stay local: real customer data).
+   Chatbot next: cut needless hand-offs (~1/3 of drafts say "the team will check" where sales just answered),
+   then rerun `scripts/chatbot-replay-test.ts` (baseline 54% good). Rerun `scripts/build-chatbot-answer-library.ts` to add new chats.
 2. **Physical stock breakdown** (On the shelf → Picked → Packed → Total). See
    BUSINESS_WORKFLOW.md "Unallocated stock is kept and counted".
 3. **Customer profile and recommendations, follow-up** (phase 2 released 2e3e586):
@@ -52,8 +54,6 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
   in the CRM (25kg ₱1,590 → ₱1,640, 5kg ₱650 → ₱750, 55kg ₱2,410 → ₱2,460) and orders charge
   the new price, but Meta's AI agent still quotes the old ones. Update its product info in
   Business Suite (only owners can).
-- **Installment terms for the chatbot**: Meta's chatbot says 50% down + 3 months; not in our
-  FAQs until the owners confirm.
 - **Product named "create a description for this product…"** (+ 2 variants, Body only /
   Body+Cutlery Drainer, ₱650/₱700): needs its real name.
 - **Send staff the notes update**: `docs/staff-guides/2026-11-25_notes-update-inventory.txt`
@@ -96,6 +96,10 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **2026-12-01** Chatbot replay test + library of past answers (Claude): `scripts/chatbot-replay-test.ts`
+  grades drafts on 200 past Meta handovers vs real sales replies (baseline 51% good); `chatbot_past_answers`
+  (15,669 pairs since Aug, `scripts/build-chatbot-answer-library.ts`) feeds similar past answers into drafts
+  (54% good). Installment terms FAQ added; page automated greetings now ignored as noise. BUSINESS_WORKFLOW.md.
 - **Chatbot shadow mode on** (Claude, 2026-11-30). Open dashboards trigger a scan every 2 min (`/api/chatbot/auto-scan`); drafts for unanswered Meta handovers, paired with sales' reply. 6 drafts from the first runs. `scripts/chatbot-scan-once.ts [--drain]` runs one now.
 - **2026-11-30** Copilot card fixes (Claude): payment Edit finds any order by # or name;
   "Already handled" closes a card with no lesson; new-order cards need clear buying intent,

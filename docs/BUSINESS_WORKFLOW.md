@@ -561,6 +561,9 @@ receipt). One save:
   May-Jul 2026 (customer side only, no agent replies), only ~170 a month from
   Aug-Oct, and full two-way messages only from 2026-11-11. The regular sync
   pulls just the 15 latest conversations.
+  **Update 2026-11-30:** both sides are saved now (backfilled): Aug–Nov 2026 has ~250k page
+  messages and ~77k customer messages. The jump from July to August looks like the backfill
+  start, so May–Jul likely have gaps; use August onward for learning and tests.
 - **Meta's chatbot answers first, then sales take over (owner, 2026-11-28).**
   "[System] You took over this chat from your AI agent" and "[System] Your AI
   agent transferred this…" are Meta's handover notices, not customer messages,
@@ -1137,6 +1140,32 @@ How it works (built 2026-11-20):
     in the 72 hours to 2026-11-30, Meta handed over 52 chats; sales answered after a median
     of **7.7 hours**, and 28 had no reply yet. First drafts (6) were all "the team will check"
     hand-offs for order questions. Turn it off in the chatbot settings (Shadow scan).
+  - **Replay test on past handovers (2026-11-30, `scripts/chatbot-replay-test.ts`).** Replays
+    200 chats Meta handed to sales since Aug (50 a month), lets the chatbot draft the first
+    reply and has a second AI grade it against what sales actually sent. Baseline: **51% good**
+    (same as sales or better), 79% OK to send as-is, 35% only "the team will check". Weakest:
+    price questions (43%): it often finds the product and price, then still hands off. Of the
+    handovers checked, 7-19% a month got no sales reply within 48 h; median reply 5.3 h.
+    Reports contain real chats: they stay local in scripts/reports.
+  - **Installment terms FAQ (owner approved 2026-11-30):** half of the installment price as
+    down payment (COD when the items arrive), the rest monthly over 3 months by GCash. Taken
+    from sales' own replies: 268 of 280 installment quotes since Aug had half down, 238 had
+    3 months.
+  - **Library of past answers (built 2026-12-01).** `chatbot_past_answers`: 15,669 customer
+    question -> sales reply pairs from Messenger since Aug (`scripts/build-chatbot-answer-library.ts`;
+    run it again to add newer chats). Left out: Meta AI's replies, the page's automated
+    greetings, photo/button-only questions, AI-formatted text, and anything with a phone,
+    address, order #, GCash ref, tracking or email; customer names become [name]. Each draft
+    gets the 4 most similar exchanges (one per distinct reply) as examples; their prices are
+    old (catalog prices only) and FAQs/store policy win. Replay with it: **54% good** (price
+    43% -> 54%), OK to send 75%: a small gain, within run-to-run noise (25 better, 19 worse).
+    The bigger problem left is hand-offs: about a third of drafts only say "the team will
+    check" where sales simply answered. No vector index on purpose (database near 500 MB).
+  - **The page's automated messages aren't sales replies** (found 2026-11-30): "Hi X! Please let
+    us know how we can help you", "Hi X! We wanted to follow up…" and "…replied to your
+    automated welcome message" (~28k since Aug) are now treated as Meta noise. Before, they
+    could make the chatbot think sales had taken over (so it stayed quiet), and they counted
+    as replies wherever sales reply speed is measured.
   Full context, Meta transfer rules, and API usage status:
   `docs/handover/2026-11-28_wais_na_nanay_inquiry_chatbot_context.md`.
 

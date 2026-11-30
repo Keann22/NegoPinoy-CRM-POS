@@ -31,9 +31,14 @@ const META_NOISE_PATTERNS = [
   /^messenger automatically created a transfer request\.?$/i,
   /^\[system\]\s*/i,
   /^\[sent an attachment:\s*template\]$/i,
+  // The Page's automated greeting and follow-up (Business Suite), saved as 'agent' but not sales:
+  // ~28k since 2026-08 (found 2026-11-30 by scripts/chatbot-replay-test.ts).
+  /replied to your automated welcome message/i,
+  /^hi [^!\n]{0,80}! please let us know how we can help you\.?$/i,
+  /^hi [^!\n]{0,80}! we wanted to follow up\b/i,
 ];
 
-const TRIVIAL_ACK_RE = /^(ok|okay|oki|cge|sige|sge|ty|tysm|tnx|thanks|thank you|salamat|noted|copy|po|opo|kk|👍|🙏|❤️|😊|👌|\.+|!+)$/i;
+const TRIVIAL_ACK_RE = /^(get started|ok|okay|oki|cge|sige|sge|ty|tysm|tnx|thanks|thank you|salamat|noted|copy|po|opo|kk|👍|🙏|❤️|😊|👌|\.+|!+)$/i;
 
 export function isTransferTriggerMessage(text: string | null | undefined): boolean {
   if (!text) return false;

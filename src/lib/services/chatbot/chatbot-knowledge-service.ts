@@ -234,6 +234,12 @@ export const CORE_STORE_FAQS: Array<{ question: string; answer: string }> = [
     question: 'Ano ang requirements kung mag-aapply ng Installment?',
     answer: 'Para sa Installment plan, kailangan lang po i-fill out ang form (Complete Name, Contact Number, Complete Address, FB Account, Birthday, Gmail, plus 2 Character References) at magsend ng photo ng valid ID.',
   },
+  // Owner approved 2026-11-30. Matches how sales quote it: since 2026-08, 268 of 280 installment
+  // quotes had down = half the installment price, 238 split the rest over 3 months.
+  {
+    question: 'Paano po ang Installment? Magkano ang down payment at ilang buwan?',
+    answer: 'Sa Installment po, makukuha niyo agad ang item. May sariling installment price po ang bawat item (medyo mas mataas sa cash price). Half (50%) ng installment price ang down payment, babayaran po via COD pagdating ng items sa inyo. Ang natitirang balance po ay huhulugan monthly sa loob ng 3 buwan via GCash. Halimbawa: installment price ₱6,500 → ₱3,250 down payment (COD), tapos mga ₱1,085 kada buwan for 3 months. Kailangan lang po munang ipasa ang installment requirements (complete details, 2 character references, valid ID).',
+  },
   // From the staff's own order-confirmation message (2026-11-30): May test FAQs said
   // "pwede buksan bago bayaran", which is wrong.
   {

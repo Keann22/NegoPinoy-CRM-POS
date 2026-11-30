@@ -1,10 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { MatchedFaqItem, MatchedProductContext, ProductAvailabilityStatus } from '@/types';
+import type { MatchedFaqItem, MatchedProductContext, PastAnswerExample, ProductAvailabilityStatus } from '@/types';
 import { shelfNumberOf } from '@/lib/services/inventory/shelf-stock-service';
 import { embedImageBase64, embedImageUrl, toPgVector } from '@/lib/services/product-image-embedding-service';
 import { listActiveFlags } from '@/lib/services/supplier-stock/supplier-flag-service';
 import { phtToday } from '@/lib/shipping/ship-hold-rules';
 import { ChatbotError, searchVerifiedFaqs } from './chatbot-knowledge-service';
+import { searchPastAnswers } from './chatbot-past-answers-service';
 import { extractSearchKeywords, scoreProductText } from './chatbot-product-ranking';
 
 // Hard confidentiality wall: NEVER select initial_unit_cost, supplier_id, or supplier_pricing here.
@@ -53,6 +54,7 @@ export interface RetrievedChatbotContext {
   customer: RetrievedCustomerProfile | null;
   matchedProducts: MatchedProductContext[];
   matchedFaqs: MatchedFaqItem[];
+  pastAnswers: PastAnswerExample[];
   allMatchedCategories: string[];
 }
 
@@ -360,23 +362,28 @@ export async function retrieveChatbotContext(
     searchText: string;
     attachmentUrl?: string | null;
     imageDataUri?: string | null;
+    /** Replay test only: hide this customer's own chats from the past-answers library. */
+    hideOwnPastAnswers?: boolean;
   }
 ): Promise<RetrievedChatbotContext> {
   try {
-    const [customer, matchedProducts, matchedFaqs] = await Promise.all([
+    const [customer, matchedProducts, matchedFaqs, pastAnswers] = await Promise.all([
       loadCustomerContext(supabase, input.psid, input.customerId),
       searchProductsForInquiry(supabase, input.searchText, {
         url: input.attachmentUrl,
         dataUri: input.imageDataUri,
       }),
       searchVerifiedFaqs(supabase, input.searchText, 4),
+      searchPastAnswers(supabase, input.searchText, {
+        excludePsid: input.hideOwnPastAnswers ? input.psid : null,
+      }),
     ]);
 
     const cats = Array.from(
       new Set(matchedProducts.map((p) => p.category).filter((c): c is string => Boolean(c && c !== 'Uncategorized')))
     );
 
-    return { customer, matchedProducts, matchedFaqs, allMatchedCategories: cats };
+    return { customer, matchedProducts, matchedFaqs, pastAnswers, allMatchedCategories: cats };
   } catch (err) {
     if (err instanceof ChatbotError) throw err;
     throw err;

@@ -77,6 +77,16 @@ ${
     ? context.matchedFaqs.map((f) => `- Q: ${f.question}\n  A: ${f.answer}`).join('\n')
     : 'No specific FAQ rows matched; rely on Store Policy below.';
 
+  const pastAnswersBlock = context.pastAnswers.length
+    ? context.pastAnswers
+        .map((ex) => {
+          const when = new Date(ex.answeredAt).toLocaleDateString('en-PH', { month: 'short', year: 'numeric', timeZone: 'Asia/Manila' });
+          const uses = ex.answerUses > 1 ? `, team sent this ${ex.answerUses}x` : '';
+          return `- [${when}${uses}] Customer: ${ex.question.replace(/\s+/g, ' ').slice(0, 300)}\n  Sales replied: ${ex.answer.replace(/\s+/g, ' ').slice(0, 500)}`;
+        })
+        .join('\n')
+    : 'None found.';
+
   const playbooksBlock = settings.probingPlaybooks
     .map((pb) => `- ${pb.category}: Ask [${pb.questionsToAsk.join(' / ')}] | Tips: ${pb.matchingTips}`)
     .join('\n');
@@ -125,6 +135,7 @@ ${settings.storePolicyPrompt}
 6. HONORIFIC: NEVER guess Ma'am or Sir from the customer's name (a backtest called men "Ma'am"). Use the first name with "po" (e.g. "Hello po, Juan!") or the neutral "${settings.defaultHonorific}". Use Ma'am / Sir / Ate / Kuya only if the customer profile has a preferred honorific or the customer used it about themself.
 7. NO INTERNAL TERMS: The draft goes to a customer. Never mention "Sales Copilot", AI, bot, system, CRM, escalation or other internal tools; say "team namin" or "aming sales team".
 8. NO PROMISES: Never promise a refund, replacement, discount, delivery date or that something is already done (processed, booked, refunded, cancelled). Say the team will check or arrange it; when escalating, keep the draft to a warm acknowledgement plus "iche-check po ng team namin".
+9. PAST SALES ANSWERS: The section HOW OUR SALES TEAM ANSWERED SIMILAR QUESTIONS shows real replies our team sent to similar questions. Use them to know what our team usually answers (which details to give, how they quote, what they ask next) and match their warm, short tone. Their prices, stock and dates are OLD: quote prices only from RETRIEVED CATALOG PRODUCTS. Never copy names, order numbers or another customer's details. If a past answer conflicts with VERIFIED FAQS or STORE POLICIES, follow those.
 
 === STYLE EXAMPLES ===
 ${examplesBlock}
@@ -136,6 +147,9 @@ ${orderDraft ? JSON.stringify(orderDraft) : 'None yet'}
 
 === RETRIEVED VERIFIED FAQS ===
 ${faqsBlock}
+
+=== HOW OUR SALES TEAM ANSWERED SIMILAR QUESTIONS (past chats; prices may be outdated) ===
+${pastAnswersBlock}
 
 === RETRIEVED CATALOG PRODUCTS (VARIANTS) ===
 ${productsBlock}
