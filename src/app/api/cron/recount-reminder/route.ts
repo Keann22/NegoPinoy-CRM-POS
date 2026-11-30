@@ -4,6 +4,7 @@ import { remindUnfinishedRecounts } from '@/lib/services/inventory/recount-reque
 import { getTelegramConfig } from '@/lib/services/inventory/inventory-guardian-telegram-service';
 import { wakeDueHeldReturns } from '@/lib/services/customer-returns/customer-return-hold';
 import { refreshStaleCustomerProfiles } from '@/lib/services/customers/customer-profile-refresh';
+import { updateAnswerLibrary } from '@/lib/services/chatbot/chatbot-answer-library-builder';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -27,14 +28,18 @@ export async function GET(req: Request) {
       const result = await remindUnfinishedRecounts(supabase, new Date(), true);
       return NextResponse.json({ telegramConfigured: !!(cfg.botToken && cfg.chatId), ...result });
     }
-    const [recounts, heldReturns, profilesRefreshed] = await Promise.all([
+    const [recounts, heldReturns, profilesRefreshed, answerLibrary] = await Promise.all([
       remindUnfinishedRecounts(supabase),
       wakeDueHeldReturns(supabase),
       refreshStaleCustomerProfiles(supabase, { limit: 12, concurrency: 3 }).catch((err) => ({
         error: err instanceof Error ? err.message : String(err),
       })),
+      // Chatbot: add yesterday's Messenger question -> sales reply pairs to the library.
+      updateAnswerLibrary(supabase, { timeBudgetMs: 40_000 }).catch((err) => ({
+        error: err instanceof Error ? err.message : String(err),
+      })),
     ]);
-    return NextResponse.json({ ...recounts, heldReturnsWoke: heldReturns.woke, profilesRefreshed });
+    return NextResponse.json({ ...recounts, heldReturnsWoke: heldReturns.woke, profilesRefreshed, answerLibrary });
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 500 });
   }

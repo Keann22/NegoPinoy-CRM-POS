@@ -1153,14 +1153,22 @@ How it works (built 2026-11-20):
     3 months.
   - **Library of past answers (built 2026-12-01).** `chatbot_past_answers`: 15,669 customer
     question -> sales reply pairs from Messenger since Aug (`scripts/build-chatbot-answer-library.ts`;
-    run it again to add newer chats). Left out: Meta AI's replies, the page's automated
+    full rebuild with --from). **New chats are added automatically**: the daily cron
+    (/api/cron/recount-reminder, 9:30 AM and 12 PM) adds pairs answered since the newest one,
+    looking back a day for context and for messages the sync saves late. Left out: Meta AI's replies, the page's automated
     greetings, photo/button-only questions, AI-formatted text, and anything with a phone,
     address, order #, GCash ref, tracking or email; customer names become [name]. Each draft
     gets the 4 most similar exchanges (one per distinct reply) as examples; their prices are
     old (catalog prices only) and FAQs/store policy win. Replay with it: **54% good** (price
     43% -> 54%), OK to send 75%: a small gain, within run-to-run noise (25 better, 19 worse).
     The bigger problem left is hand-offs: about a third of drafts only say "the team will
-    check" where sales simply answered. No vector index on purpose (database near 500 MB).
+    check" where sales simply answered. No vector index: an exact search over ~16k rows
+    takes 30-60 ms (Supabase is on a paid plan; add an index past ~100k rows).
+  - **The persona decides how, past answers decide what (owner, 2026-12-01).** The chatbot is
+    the Wais na Nanay buying assistant (warm, honest, sulit-first, 1-2 probing questions,
+    Best Fit / Wais Budget / Upgrade picks). Past sales answers only tell it which facts,
+    policies and details to give and what sales usually ask next; it must not copy sales'
+    templates, greetings or emoji price lists word for word.
   - **The page's automated messages aren't sales replies** (found 2026-11-30): "Hi X! Please let
     us know how we can help you", "Hi X! We wanted to follow up…" and "…replied to your
     automated welcome message" (~28k since Aug) are now treated as Meta noise. Before, they

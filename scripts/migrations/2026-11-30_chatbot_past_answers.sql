@@ -18,8 +18,8 @@ create table if not exists public.chatbot_past_answers (
   created_at timestamptz not null default now()
 );
 
--- No vector index on purpose: an HNSW index was 28 MB with ~15k rows and the database is near
--- 500 MB; an exact scan takes 30-60 ms warm. Add one only if the table grows past ~100k rows.
+-- No vector index on purpose: with ~16k rows an exact scan takes 30-60 ms warm and returns exact
+-- results (an HNSW index was 28 MB). Add one if the table grows past ~100k rows.
 create index if not exists chatbot_past_answers_answered_at_idx on public.chatbot_past_answers (answered_at);
 create index if not exists chatbot_past_answers_answer_hash_idx on public.chatbot_past_answers (answer_hash);
 

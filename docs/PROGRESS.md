@@ -40,7 +40,7 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
    Auto-scan only started working 2026-11-30 (had never run); there were 0 reviewed cards then.
    Chatbot: rerun `scripts/chatbot-backtest.ts` after persona/FAQ changes (reports stay local: real customer data).
    Chatbot next: cut needless hand-offs (~1/3 of drafts say "the team will check" where sales just answered),
-   then rerun `scripts/chatbot-replay-test.ts` (baseline 54% good). Rerun `scripts/build-chatbot-answer-library.ts` to add new chats.
+   then rerun `scripts/chatbot-replay-test.ts` (baseline 54% good). New chats join the library daily (cron).
 2. **Physical stock breakdown** (On the shelf → Picked → Packed → Total). See
    BUSINESS_WORKFLOW.md "Unallocated stock is kept and counted".
 3. **Customer profile and recommendations, follow-up** (phase 2 released 2e3e586):
