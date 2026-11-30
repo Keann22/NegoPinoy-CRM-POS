@@ -1077,7 +1077,20 @@ How it works (built 2026-11-20):
     - **Chats linked to the wrong customer record** (found 2026-11-30): 82 cards had no order
       because the chat's customer record has no open orders while the orders sit on another
       record (often the same name typed twice, or with a middle initial). Link them in Live
-      Chat; not fixed in code yet.
+      Chat; the records themselves aren't merged by code.
+    - **What Tama does (owner asked, 2026-11-30):** on a payment card it logs a **Pending**
+      payment on the order exactly like Log Payment (proof saved, amount paid / balance / status
+      updated, extra to store credit, "Payment Logged" in Activity, reference and receiver checks);
+      owners still verify it against the GCash statement. On a new-order card it **creates a real
+      COD order** at once. Nothing is ever sent to the customer: Copy Reply is manual.
+    - **Card fixes (2026-11-30):** payment **Edit** can now **find any order** by order # or
+      customer name (for chats on the wrong customer record). **Already handled** closes a card
+      done outside Copilot (no order yet / I did it myself / just a question) without saving a
+      mistake lesson or counting against accuracy (Mali still teaches the AI). New orders from
+      Copilot: the AI only proposes one when the customer clearly says they're buying (a product
+      name, photo or "magkano?" isn't an order); Tama refuses when the customer has no phone or
+      address on file; and items **Out at supplier** are sent to New Order / Edit Order (where
+      "customer knows and agrees" is ticked), on new orders and on edits.
 
 - **Wais na Nanay Buying Assistant & Tier-2 Inquiry Chatbot (owner, 2026-11-28; built 2026-11-28)**:
   native Next.js + Supabase + Gemini 2.5 Flash inquiry chatbot (`src/lib/services/chatbot/*`)

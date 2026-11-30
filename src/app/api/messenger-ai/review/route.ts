@@ -1,11 +1,12 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { CopilotError, reviewCopilotAction } from '@/lib/services/messenger-ai/messenger-copilot-service';
+import { closeCardAsHandled } from '@/lib/services/messenger-ai/messenger-card-helpers';
 import { createClient as createSessionClient } from '@/lib/supabase/server';
 import { isStaffUser, staffRoleNames } from '@/lib/auth/staff-roles';
 import { isManagementUser } from '@/lib/services/purchase-summary-service';
 import type { ExecutorCaller } from '@/lib/services/messenger-ai/messenger-action-executor';
-import type { CopilotActionPayload, MessengerAiErrorCategory, MessengerAiVerdict } from '@/types';
+import type { CopilotActionPayload, HandledReason, MessengerAiErrorCategory, MessengerAiVerdict } from '@/types';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -41,7 +42,14 @@ export async function POST(req: Request) {
       finalPayload?: CopilotActionPayload;
       errorCategory?: MessengerAiErrorCategory | null;
       staffNote?: string | null;
+      handledReason?: HandledReason;
     };
+
+    // "Already handled": closes the card with no lesson (staff did it outside Copilot).
+    if (body.actionId && body.handledReason) {
+      await closeCardAsHandled(supabase, body.actionId, body.handledReason, caller);
+      return NextResponse.json({ ok: true });
+    }
 
     if (!body.actionId || !body.verdict) {
       return NextResponse.json({ error: 'actionId and verdict are required.' }, { status: 400 });

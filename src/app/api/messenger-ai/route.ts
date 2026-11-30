@@ -9,6 +9,7 @@ import {
   scanAndAnalyzeBursts,
   searchCatalogVariants,
 } from '@/lib/services/messenger-ai/messenger-copilot-service';
+import { searchOrdersForCopilot } from '@/lib/services/messenger-ai/messenger-card-helpers';
 import { getTaskCaller } from '@/lib/services/staff-tasks/task-caller';
 
 export const dynamic = 'force-dynamic';
@@ -35,6 +36,10 @@ export async function GET(req: Request) {
     if (view === 'variants') {
       const q = params.get('q') || '';
       return NextResponse.json({ variants: await searchCatalogVariants(supabase, q) });
+    }
+
+    if (view === 'orders') {
+      return NextResponse.json({ orders: await searchOrdersForCopilot(supabase, params.get('q') || '') });
     }
 
     if (view === 'dashboard') {

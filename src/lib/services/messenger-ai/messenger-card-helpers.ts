@@ -1,0 +1,139 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { shortOrderId } from '@/lib/shipping/ship-hold-rules';
+import { listActiveFlags } from '@/lib/services/supplier-stock/supplier-flag-service';
+import { checkOrderAgainstFlags } from '@/lib/supplier-stock/order-flag-check';
+import { HANDLED_REASONS, type CopilotOpenOrderOption, type HandledReason } from '@/types';
+import { CopilotError } from './messenger-context-builder';
+
+/**
+ * Orders to post a Copilot payment to, by order # or customer name. Found 2026-11-30: 10 of 13
+ * payment cards had no order because the chat sits on a customer record without orders (the
+ * orders are on a second record), so Edit had nothing to pick. Not limited to open orders:
+ * installments still owing after delivery take payments too.
+ */
+export async function searchOrdersForCopilot(
+  supabase: SupabaseClient,
+  term: string
+): Promise<CopilotOpenOrderOption[]> {
+  const q = term.trim();
+  if (q.length < 2) return [];
+  const select =
+    'id, status, order_date, created_at, payment_method, total_amount, balance_due, is_printed, customers!inner(full_name), order_items(product_id, product_name, quantity, selling_price_at_sale)';
+  const hex = q.replace(/^#/, '').toLowerCase();
+  let rows: Record<string, unknown>[] = [];
+  if (/^[0-9a-f]{3,8}$/.test(hex)) {
+    // uuid range for the prefix (PostgREST can't filter id::text).
+    const { data } = await supabase
+      .from('orders')
+      .select(select)
+      .gte('id', `${hex.padEnd(8, '0')}-0000-0000-0000-000000000000`)
+      .lte('id', `${hex.padEnd(8, 'f')}-ffff-ffff-ffff-ffffffffffff`)
+      .neq('status', 'Cancelled')
+      .order('created_at', { ascending: false })
+      .limit(8);
+    rows = (data ?? []) as Record<string, unknown>[];
+  }
+  if (rows.length === 0) {
+    const { data } = await supabase
+      .from('orders')
+      .select(select)
+      .ilike('customers.full_name', `%${q}%`)
+      .neq('status', 'Cancelled')
+      .order('created_at', { ascending: false })
+      .limit(8);
+    rows = (data ?? []) as Record<string, unknown>[];
+  }
+
+  return rows.map((o) => {
+    const c = (Array.isArray(o.customers) ? o.customers[0] : o.customers) as { full_name?: string } | null;
+    const items = ((o.order_items ?? []) as Array<Record<string, unknown>>)
+      .filter((it) => Boolean(it.product_id))
+      .map((it) => ({
+        productId: String(it.product_id),
+        productName: String(it.product_name || 'Item'),
+        quantity: Number(it.quantity || 1),
+        unitPrice: Number(it.selling_price_at_sale || 0),
+      }));
+    return {
+      id: String(o.id),
+      shortId: shortOrderId(String(o.id)),
+      status: String(o.status || 'Processing'),
+      orderDate: String(o.order_date || o.created_at).slice(0, 10),
+      paymentMethod: String(o.payment_method || 'COD'),
+      totalAmount: Number(o.total_amount || 0),
+      balanceDue: Math.round(Number(o.balance_due || 0) * 100) / 100,
+      isPrinted: Boolean(o.is_printed),
+      itemsSummary: items.map((i) => `${i.quantity}x ${i.productName}`).join(', ') || 'No items',
+      items,
+      customerName: c?.full_name || undefined,
+    };
+  });
+}
+
+/**
+ * Closes a card staff dealt with outside Copilot. Unlike Mali it saves no lesson and doesn't
+ * count against accuracy: the AI wasn't wrong, there was just nothing for Tama to do.
+ */
+export async function closeCardAsHandled(
+  supabase: SupabaseClient,
+  actionId: string,
+  reason: HandledReason,
+  caller: { id: string; name: string }
+): Promise<void> {
+  const label = HANDLED_REASONS[reason];
+  if (!label) throw new CopilotError('Pick why the card is handled.');
+  const { data, error } = await supabase
+    .from('messenger_ai_actions')
+    .update({
+      status: 'auto_superseded',
+      staff_note: `Handled outside Copilot: ${label}`,
+      reviewed_by_id: caller.id,
+      reviewed_by_name: caller.name,
+      reviewed_at: new Date().toISOString(),
+    })
+    .eq('id', actionId)
+    .eq('status', 'pending_confirm')
+    .select('id');
+  if (error) throw error;
+  if (!data || data.length === 0) throw new CopilotError('This check was already handled.', 409);
+}
+
+/**
+ * Out at the supplier, same rule as New Order / Edit Order. Copilot has no "customer knows and
+ * agrees" tick, so any flagged item it would add is sent to Edit Order / New Order instead; a
+ * stopped item over what's left is blocked as usual.
+ */
+export async function assertCopilotItemsNotFlagged(
+  supabase: SupabaseClient,
+  items: Array<{ productId: string; productName: string; quantity: number }>,
+  originals: Array<{ productId: string; quantity: number }>
+): Promise<void> {
+  const ids = Array.from(new Set(items.map((i) => i.productId)));
+  if (ids.length === 0) return;
+  const flags = Object.fromEntries((await listActiveFlags(supabase, ids)).map((f) => [f.productId, f]));
+  if (Object.keys(flags).length === 0) return;
+  const res = checkOrderAgainstFlags(items, originals, flags);
+  // Copilot lines are never ticked, so a needs-agreement flag comes back as an error too.
+  if (res.error) {
+    throw new CopilotError(
+      `${res.error.replace(/: tick "customer knows and agrees" first\./g, '').replace(/\.\s*$/, '')}. Out at supplier: make this change in New Order / Edit Order, where you confirm the customer agrees.`
+    );
+  }
+}
+
+/**
+ * A new order needs somewhere to send it. Found 2026-11-30: all 3 new-order cards were for
+ * customers with no phone or address on file (they had only asked about an item), and Tama
+ * would have made an order with blank shipping details that shows on Ready to Pick and Need to Buy.
+ */
+export function assertCanShipTo(cust: { mobile_number?: string | null; address_line?: string | null } | null) {
+  const missing = [
+    !String(cust?.mobile_number || '').trim() ? 'phone number' : null,
+    !String(cust?.address_line || '').trim() ? 'address' : null,
+  ].filter(Boolean);
+  if (missing.length > 0) {
+    throw new CopilotError(
+      `This customer has no ${missing.join(' or ')} on file. Ask for their details, then create the order in New Order (or tap Already handled).`
+    );
+  }
+}

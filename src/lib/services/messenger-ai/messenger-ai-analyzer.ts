@@ -110,6 +110,7 @@ ${ctx.burst.attachmentUrl ? '(Customer attached a photo — inspect carefully fo
 
 CRITICAL RULES:
 1. If the customer is ONLY asking price/availability without confirming an order, change, cancel, hold, payment, complaint, or reply, return action_type="none".
+1b. NEW ORDER (createNewOrder=true) only when the customer clearly says they are buying ("order ko po", "kukunin ko", "mine", "pa-order", "game", or sends their name + address + number for an order). Naming a product, sending a product photo, asking "magkano / available / pwede installment?", or "how to order?" is NOT an order: return action_type="none" and let sales answer. Never guess a new order from a single product name.
 2. MULTI-ORDER RULE: If customer has 2+ open orders and it's unclear which order they mean, set ambiguous_order=true and still pick your best guess in orderId. For add-ons ("pahabol", "dagdag"): if their only open order is already Packed/For Shipping or an older Lay-away and they want a new COD item, set createNewOrder=true.
 3. For payment_proof: ONLY return payment_proof if a payment screenshot is attached OR the customer wrote an explicit peso amount/reference number (if they just say "nagbayad na po" with no photo and no amount, return action_type="none"). Read totalAmount, 13-digit referenceNumber, ocrText snippet (incl. receiver phone), and split shares across open orders if mentioned.
 4. For waiting_prompt_reply: ONLY match if OPEN WAITING PROMPTS has an active prompt for this customer/order; reuse its exact promptId and one of its allowedChoices.

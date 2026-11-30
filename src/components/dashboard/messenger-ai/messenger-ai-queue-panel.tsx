@@ -5,6 +5,7 @@ import { CheckCircle2 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import type {
   CopilotActionPayload,
+  HandledReason,
   MessengerAiAction,
   MessengerAiErrorCategory,
   MessengerAiVerdict,
@@ -42,6 +43,7 @@ interface MessengerAiQueuePanelProps {
     finalPayload?: CopilotActionPayload;
     errorCategory?: MessengerAiErrorCategory | null;
     staffNote?: string | null;
+    handledReason?: HandledReason;
   }) => Promise<{ appliedSummary?: string | null; draftReply?: string | null }>;
   emptyTitle?: string;
   emptyHint?: string;
@@ -70,6 +72,16 @@ export function MessengerAiQueuePanel({
     () => (filter === 'all' ? sorted : sorted.filter((a) => filterKeyOf(a) === filter)),
     [sorted, filter]
   );
+
+  const handleHandled = async (action: MessengerAiAction, reason: HandledReason) => {
+    try {
+      // verdict is ignored when handledReason is set (no lesson is saved).
+      await onReview({ actionId: action.id, verdict: 'rejected', handledReason: reason });
+      toast({ title: 'Card closed', description: 'Nothing was changed and the AI was not marked wrong.' });
+    } catch (err) {
+      toast({ variant: 'destructive', title: 'Could not close', description: err instanceof Error ? err.message : String(err) });
+    }
+  };
 
   const handleConfirm = async (action: MessengerAiAction, payload: CopilotActionPayload) => {
     try {
@@ -148,6 +160,7 @@ export function MessengerAiQueuePanel({
               onConfirm={(p) => void handleConfirm(a, p)}
               onEdit={(p) => setEditing({ action: a, payload: p })}
               onReject={() => setRejecting(a)}
+              onHandled={(reason) => void handleHandled(a, reason)}
             />
           ))}
         </div>

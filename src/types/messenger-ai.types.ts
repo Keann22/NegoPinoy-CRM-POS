@@ -53,6 +53,8 @@ export interface CopilotOpenOrderOption {
   isPrinted: boolean;
   itemsSummary: string;
   items: CopilotOpenOrderItem[];
+  /** Set on orders found by search (they may belong to another customer record). */
+  customerName?: string;
 }
 
 export interface OrderEditItemChange {
@@ -352,3 +354,11 @@ export const ERROR_CATEGORY_META: Record<MessengerAiErrorCategory, { label: stri
   already_done: { label: 'Nagawa ko na', hint: 'Sales already updated this manually.' },
   other: { label: 'Iba pa', hint: 'Other mistake (explain in note).' },
 };
+
+/** "Already handled" on a Copilot card: closes it with no lesson (done outside Copilot). */
+export const HANDLED_REASONS = {
+  no_order_yet: 'No order yet',
+  done_myself: 'I did it myself',
+  just_a_question: 'Just a question / nothing to do',
+} as const;
+export type HandledReason = keyof typeof HANDLED_REASONS;

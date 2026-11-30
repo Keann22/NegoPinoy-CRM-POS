@@ -96,6 +96,10 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **2026-11-30** Copilot card fixes (Claude): payment Edit finds any order by # or name;
+  "Already handled" closes a card with no lesson; new-order cards need clear buying intent,
+  a phone + address on file, and no Out at supplier items (edits too).
+
 - **2026-11-30** Copilot queue check (Claude, 756ddad): 131 of 147 pending cards closed (7-day
   scan of old chats, ₱0 payment cards); 16 kept (13 payment screenshots not in Payments, 3 fresh).
   Scans capped at 2 h, cards clear by the customer's message time / GCash ref, no ₱0 payment cards.

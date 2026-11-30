@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { usePopupSnooze } from '@/hooks/usePopupSnooze';
 import { useToast } from '@/hooks/use-toast';
 import { useMessengerAiPopup } from '@/hooks/useMessengerAiActions';
-import type { CopilotActionPayload, MessengerAiAction, MessengerAiErrorCategory } from '@/types';
+import type { CopilotActionPayload, HandledReason, MessengerAiAction, MessengerAiErrorCategory } from '@/types';
 import { copyReplyToastAction } from './copy-reply-toast-action';
 import { MessengerAiActionCard } from './messenger-ai-action-card';
 import { MessengerAiEditDialog } from './messenger-ai-edit-dialog';
@@ -40,6 +40,16 @@ export function MessengerAiCheckPopup() {
   if (sorted.length === 0 || onAiChecksTab) return null;
   const visibleActions = sorted.slice(0, MAX_POPUP_CARDS);
   const remaining = sorted.length - visibleActions.length;
+
+  const handleHandled = async (action: MessengerAiAction, reason: HandledReason) => {
+    try {
+      // verdict is ignored when handledReason is set (no lesson is saved).
+      await reviewAction({ actionId: action.id, verdict: 'rejected', handledReason: reason });
+      toast({ title: 'Card closed', description: 'Nothing was changed and the AI was not marked wrong.' });
+    } catch (err) {
+      toast({ variant: 'destructive', title: 'Could not close', description: err instanceof Error ? err.message : String(err) });
+    }
+  };
 
   const handleConfirm = async (action: MessengerAiAction, payload: CopilotActionPayload) => {
     try {
@@ -164,6 +174,7 @@ export function MessengerAiCheckPopup() {
                 onConfirm={(p) => void handleConfirm(a, p)}
                 onEdit={(p) => setEditing({ action: a, payload: p })}
                 onReject={() => setRejecting(a)}
+              onHandled={(reason) => void handleHandled(a, reason)}
               />
             ))}
           </div>

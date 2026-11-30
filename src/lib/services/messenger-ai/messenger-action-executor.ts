@@ -22,6 +22,7 @@ import {
   applyDeliveryOrOrderNote,
   applyWaitingPromptReply,
 } from './messenger-phase2-executor';
+import { assertCanShipTo, assertCopilotItemsNotFlagged } from './messenger-card-helpers';
 
 export interface ExecutorCaller {
   id: string;
@@ -98,6 +99,8 @@ async function applyOrderEditOrCreate(
         };
       });
     if (orderItems.length === 0) throw new CopilotError('Add at least one item to create a new order.');
+    assertCanShipTo(cust);
+    await assertCopilotItemsNotFlagged(supabase, orderItems, []);
     const addr = [cust?.address_line, cust?.city, cust?.province].filter(Boolean).join(', ');
     const values: OrderFormValues = {
       customerId: action.customerId,
@@ -169,6 +172,7 @@ async function applyOrderEditOrCreate(
   }
 
   if (nextItems.length === 0) throw new CopilotError('An order cannot have 0 items. Use Cancel Order instead.');
+  await assertCopilotItemsNotFlagged(supabase, nextItems, originalItems);
   const payType = VALID_PAY_TYPES.has(String(ord.payment_method)) ? (String(ord.payment_method) as OrderFormValues['paymentType']) : 'COD';
 
   await editOrder(

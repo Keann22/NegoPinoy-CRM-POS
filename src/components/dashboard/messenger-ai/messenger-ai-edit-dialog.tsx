@@ -7,9 +7,11 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input';
 import type {
   CopilotActionPayload,
+  CopilotOpenOrderOption,
   MessengerAiAction,
   VariantSearchResult,
 } from '@/types';
+import { MessengerAiOrderSearch } from './messenger-ai-order-search';
 import { MessengerAiPhase2EditFields } from './messenger-ai-phase2-edit-fields';
 
 interface MessengerAiEditDialogProps {
@@ -33,12 +35,14 @@ export function MessengerAiEditDialog({
   const [variantQuery, setVariantQuery] = useState('');
   const [variants, setVariants] = useState<VariantSearchResult[]>([]);
   const [searching, setSearching] = useState(false);
+  const [foundOrders, setFoundOrders] = useState<CopilotOpenOrderOption[]>([]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- resets the dialog when it opens on another card
     setDraft(initialPayload);
     setVariantQuery('');
     setVariants([]);
+    setFoundOrders([]);
   }, [initialPayload, open]);
 
   useEffect(() => {
@@ -60,6 +64,7 @@ export function MessengerAiEditDialog({
 
   if (!action || !draft) return null;
   const orders = action.openOrdersSnapshot || [];
+  const paymentOrders = [...orders, ...foundOrders.filter((f) => !orders.some((o) => o.id === f.id))];
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -284,12 +289,18 @@ export function MessengerAiEditDialog({
               </div>
               <div className="space-y-1.5">
                 <label className="font-semibold block">Order Shares</label>
-                {orders.map((o) => {
+                {paymentOrders.length === 0 && (
+                  <div className="text-[11px] text-amber-700 dark:text-amber-300">
+                    This chat&apos;s customer has no open orders. Find the order below.
+                  </div>
+                )}
+                {paymentOrders.map((o) => {
                   const share = draft.shares.find((s) => s.orderId === o.id)?.amount ?? 0;
                   return (
                     <div key={o.id} className="flex items-center justify-between gap-2 border border-border rounded-lg p-2">
                       <div className="truncate">
                         <strong>{o.shortId}</strong> ({o.paymentMethod} • Bal ₱{o.balanceDue.toLocaleString()})
+                        {o.customerName ? <span className="text-muted-foreground"> • {o.customerName}</span> : null}
                       </div>
                       <Input
                         type="number"
@@ -306,6 +317,16 @@ export function MessengerAiEditDialog({
                     </div>
                   );
                 })}
+                <MessengerAiOrderSearch
+                  excludeIds={paymentOrders.map((o) => o.id)}
+                  onPick={(o) => {
+                    setFoundOrders((prev) => [...prev, o]);
+                    // First order picked takes the whole amount; staff can split it after.
+                    if (draft.shares.length === 0 && draft.totalAmount > 0) {
+                      setDraft({ ...draft, orderId: o.id, shares: [{ orderId: o.id, amount: draft.totalAmount }] });
+                    }
+                  }}
+                />
               </div>
             </div>
           )}

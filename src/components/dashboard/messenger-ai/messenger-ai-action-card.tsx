@@ -8,8 +8,10 @@ import {
 import {
   ACTION_TYPE_META,
   type CopilotActionPayload,
+  type HandledReason,
   type MessengerAiAction,
 } from '@/types';
+import { MessengerAiHandledButton } from './messenger-ai-handled-button';
 
 import { MessengerAiPhase2Preview } from './messenger-ai-phase2-preview';
 
@@ -19,6 +21,7 @@ interface MessengerAiActionCardProps {
   onConfirm: (payload: CopilotActionPayload) => void;
   onEdit: (currentPayload: CopilotActionPayload) => void;
   onReject: () => void;
+  onHandled: (reason: HandledReason) => void;
 }
 
 export function MessengerAiActionCard({
@@ -27,6 +30,7 @@ export function MessengerAiActionCard({
   onConfirm,
   onEdit,
   onReject,
+  onHandled,
 }: MessengerAiActionCardProps) {
   const [payload, setPayload] = useState<CopilotActionPayload>(action.proposedPayload);
   const [copiedReply, setCopiedReply] = useState(false);
@@ -220,6 +224,12 @@ export function MessengerAiActionCard({
                 <AlertTriangle className="w-3 h-3" /> {payload.receiverNote}
               </div>
             )}
+            {payload.shares.length === 0 && (
+              <div className="text-amber-700 dark:text-amber-300 font-semibold flex items-center gap-1">
+                <AlertTriangle className="w-3 h-3" /> No order on this card yet. Tap Edit to find the order,
+                or Already handled if there isn&apos;t one.
+              </div>
+            )}
             {payload.shares.length > 0 && (
               <div className="text-muted-foreground">
                 Applied to {payload.shares.length} order(s):{' '}
@@ -287,6 +297,7 @@ export function MessengerAiActionCard({
           <X className="w-3.5 h-3.5" />
           <span>{action.status === 'auto_applied_pending_check' ? 'Undo / Mali' : 'Mali'}</span>
         </button>
+        {action.status === 'pending_confirm' && <MessengerAiHandledButton busy={busy} onHandled={onHandled} />}
       </div>
     </div>
   );

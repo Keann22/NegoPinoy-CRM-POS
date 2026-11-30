@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useSyncExternalStore } from 'react';
 import type {
   CopilotActionPayload,
+  HandledReason,
   MessengerAiAction,
   MessengerAiActionType,
   MessengerAiDashboardData,
@@ -38,6 +39,8 @@ export interface ReviewActionInput {
   finalPayload?: CopilotActionPayload;
   errorCategory?: MessengerAiErrorCategory | null;
   staffNote?: string | null;
+  /** Set for "Already handled": the card closes with no lesson and verdict is ignored. */
+  handledReason?: HandledReason;
 }
 
 async function postReview(input: ReviewActionInput) {
