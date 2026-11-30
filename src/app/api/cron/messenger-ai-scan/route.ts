@@ -27,7 +27,8 @@ export async function GET(req: Request) {
     const dryRun = params.get('check') === '1';
     const maxBursts = Math.min(20, Math.max(1, Number(params.get('max')) || 6));
     const quietSeconds = Math.max(0, Number(params.get('quiet')) || 60);
-    const lookbackHours = Math.min(168, Math.max(1, Number(params.get('hours')) || 48));
+    // Capped at COPILOT_LOOKBACK_HOURS (2) inside findReadyMessageBursts.
+    const lookbackHours = Math.max(1, Number(params.get('hours')) || 2);
 
     if (dryRun) {
       const { readyBursts, trivialLogIds } = await findReadyMessageBursts(supabase, {

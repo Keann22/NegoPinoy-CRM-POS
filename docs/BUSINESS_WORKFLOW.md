@@ -1065,6 +1065,19 @@ How it works (built 2026-11-20):
       copies removed and a unique index on the Facebook message id added (2026-11-30).
     - The payment draft reply no longer says "Na-receive na po namin": the owners still check it
       against the GCash statement, so it says the screenshot was received and will be checked.
+    - **Queue check (2026-11-30): 147 pending, 131 closed.** One scan on Nov 30 (8:51–8:58 PM)
+      read 7 days of chats, so 140 cards were from chats older than 2 hours (92 already answered
+      by sales); 7 were ₱0 payment cards with nothing to log ("will send", a refund GCash number,
+      a photo that isn't a receipt). Kept: 12 GCash payments to our numbers not in Payments
+      (~₱28k, one of ₱17,792), one sent to another number, and 3 fresh chats. Now: scans can never look back more than 2 hours; a card clears when staff acted
+      after the **customer's message** (not after the card was made) or the GCash reference is
+      already in Payments; no payment card with ₱0 and no reference, and no amount guessed from
+      the order total when nothing was read off the photo. Backup of closed cards (local only):
+      `scripts/reports/2026-11-30-copilot-queue-cleanup-backup.json`.
+    - **Chats linked to the wrong customer record** (found 2026-11-30): 82 cards had no order
+      because the chat's customer record has no open orders while the orders sit on another
+      record (often the same name typed twice, or with a middle initial). Link them in Live
+      Chat; not fixed in code yet.
 
 - **Wais na Nanay Buying Assistant & Tier-2 Inquiry Chatbot (owner, 2026-11-28; built 2026-11-28)**:
   native Next.js + Supabase + Gemini 2.5 Flash inquiry chatbot (`src/lib/services/chatbot/*`)

@@ -277,11 +277,25 @@ export async function executeCopilotAction(
 
 export async function isActionSuperseded(
   supabase: SupabaseClient,
-  action: { orderId: string | null; actionType: string; createdAt: string }
+  action: { orderId: string | null; actionType: string; createdAt: string; proposedPayload?: unknown },
+  // The customer's last message in the card. Staff acting after it handled the request, even if the
+  // card was made later (found 2026-11-30: edits/holds done before the scan never cleared the card).
+  sinceIso?: string | null
 ): Promise<boolean> {
-  if (!action.orderId) return false;
   if (action.actionType === 'payment_proof') {
-    const { data } = await supabase.from('payments').select('id').eq('order_id', action.orderId).gte('created_at', action.createdAt).limit(1);
+    // The same GCash reference already logged (on any order) = this screenshot is already in Payments.
+    const payload = action.proposedPayload as { referenceNumber?: string | null } | undefined;
+    const ref = String(payload?.referenceNumber || '').replace(/\D/g, '');
+    if (ref.length >= 8) {
+      const { data } = await supabase.from('payments').select('id').ilike('reference_number', `%${ref.slice(-9)}%`).limit(1);
+      if (data && data.length > 0) return true;
+    }
+  }
+  if (!action.orderId) return false;
+  const sinceMs = sinceIso ? new Date(sinceIso).getTime() : NaN;
+  const since = Number.isFinite(sinceMs) && sinceMs < new Date(action.createdAt).getTime() ? new Date(sinceMs).toISOString() : action.createdAt;
+  if (action.actionType === 'payment_proof') {
+    const { data } = await supabase.from('payments').select('id').eq('order_id', action.orderId).gte('created_at', since).limit(1);
     return Boolean(data && data.length > 0);
   }
   const statusByType: Record<string, string[]> = {
@@ -292,6 +306,6 @@ export async function isActionSuperseded(
   };
   const targets = statusByType[action.actionType];
   if (!targets) return false;
-  const { data } = await supabase.from('order_logs').select('id').eq('order_id', action.orderId).in('status', targets).gte('created_at', action.createdAt).limit(1);
+  const { data } = await supabase.from('order_logs').select('id').eq('order_id', action.orderId).in('status', targets).gte('created_at', since).limit(1);
   return Boolean(data && data.length > 0);
 }

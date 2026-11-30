@@ -188,9 +188,26 @@ async function fetchVisibleOpenActions(
       return caller.isManagement || isMine;
     });
 
+  // The customer's last message per card, so work staff did before the scan also clears it.
+  const pendingCards = candidates.filter((a) => a.status === 'pending_confirm');
+  const logIds = [...new Set(pendingCards.flatMap((a) => a.sourceLogIds))];
+  const logTime = new Map<string, string>();
+  for (let i = 0; i < logIds.length; i += 200) {
+    const { data: logs } = await supabase
+      .from('conversation_logs')
+      .select('id, created_at')
+      .in('id', logIds.slice(i, i + 200));
+    for (const l of logs ?? []) logTime.set(String(l.id), String(l.created_at));
+  }
+  const lastMessageAt = (a: MessengerAiAction): string | null => {
+    const times = a.sourceLogIds.map((id) => logTime.get(id)).filter((t): t is string => Boolean(t));
+    if (times.length === 0) return null;
+    return new Date(Math.max(...times.map((t) => new Date(t).getTime()))).toISOString();
+  };
+
   // Checked in parallel: the sidebar badge polls this every minute on every open dashboard.
   const superseded = await Promise.all(
-    candidates.map((a) => (a.status === 'pending_confirm' ? isActionSuperseded(supabase, a) : false))
+    candidates.map((a) => (a.status === 'pending_confirm' ? isActionSuperseded(supabase, a, lastMessageAt(a)) : false))
   );
   const supersededIds = candidates.filter((_, i) => superseded[i]).map((a) => a.id);
   if (supersededIds.length > 0) {

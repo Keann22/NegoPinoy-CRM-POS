@@ -114,7 +114,13 @@ export function parseAnalyzedPayload(params: {
   }
 
   if (actionType === 'payment_proof') {
-    const totalAmount = Math.max(0, Number(rawPayload.totalAmount || 0));
+    let totalAmount = Math.max(0, Number(rawPayload.totalAmount || 0));
+    // Found 2026-11-30: the photo wasn't a receipt, so the AI put the order total as
+    // the amount. With nothing read off a receipt, no reference and the amount not written in the
+    // chat, the amount is a guess: drop it (the scan then skips the card).
+    const nothingRead = !String(rawPayload.ocrText || '').trim() && !String(rawPayload.referenceNumber || '').replace(/\D/g, '');
+    const chatDigits = ctx.burst.chatExcerpt.replace(/[,\s]/g, '');
+    if (nothingRead && totalAmount > 0 && !chatDigits.includes(String(Math.round(totalAmount)))) totalAmount = 0;
     const rawShares = Array.isArray(rawPayload.shares) ? rawPayload.shares : [];
     const shares: PaymentSplitShare[] = rawShares
       .map((s) => {

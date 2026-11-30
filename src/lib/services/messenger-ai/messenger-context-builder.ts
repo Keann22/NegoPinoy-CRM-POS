@@ -74,7 +74,9 @@ export async function findReadyMessageBursts(
   const maxBursts = Math.min(20, Math.max(1, opts.maxBursts ?? 6));
   const quietMs = Math.max(0, opts.quietSeconds ?? 75) * 1000;
   // Owner, 2026-11-28: only the last 2 hours. Older chats are treated as handled by sales.
-  const lookbackHours = Math.min(168, Math.max(1, opts.lookbackHours ?? COPILOT_LOOKBACK_HOURS));
+  // A hard cap, whatever the caller asks: on 2026-11-30 a 7-day scan made ~140 cards from chats sales
+  // had already answered.
+  const lookbackHours = Math.min(COPILOT_LOOKBACK_HOURS, Math.max(1, opts.lookbackHours ?? COPILOT_LOOKBACK_HOURS));
   const since = new Date(Date.now() - lookbackHours * 3600 * 1000).toISOString();
 
   // Newest first so a fresh payment isn't stuck behind older chats; regrouped oldest-first below.
