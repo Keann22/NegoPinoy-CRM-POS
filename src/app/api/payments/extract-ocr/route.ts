@@ -39,24 +39,51 @@ function extractReferenceNumber(fullText: string): string | null {
   return null;
 }
 
+const IGNORE_AMOUNT_LINE_RE =
+  /\b(?:available|wallet|new|current|ending|previous|remaining)\s*balance\b|\bbalance\b|(?:convenience|service|transaction|transfer)\s*fee\b/i;
+
+function parseMoneyMatches(text: string, regex: RegExp): number[] {
+  const out: number[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    const val = parseFloat(match[1].replace(/,/g, ''));
+    if (Number.isFinite(val) && val > 0) out.push(val);
+  }
+  return out;
+}
+
 function extractOcrAmount(fullText: string): number | null {
-  const amountRegex = /(?:Amount|PHP|P|₱|Php)\s*([0-9,]+\.\d{2})/ig;
-  let amountMatch;
-  const amounts: number[] = [];
+  const cleanLines = fullText
+    .split(/\r?\n/)
+    .filter((line) => !IGNORE_AMOUNT_LINE_RE.test(line))
+    .join('\n');
 
-  while ((amountMatch = amountRegex.exec(fullText)) !== null) {
-    amounts.push(parseFloat(amountMatch[1].replace(/,/g, '')));
-  }
+  // 1a. Highest priority: explicit "Total Amount Sent" / "Amount Sent" / "Transfer Amount"
+  const sentMatches = parseMoneyMatches(
+    cleanLines,
+    /(?:total\s+amount\s+sent|amount\s+sent|total\s+sent|sent\s+amount|transfer\s+amount|you\s+sent|paid\s+amount)\s*[:\-]?\s*(?:PHP|Php|₱|P|\$)?\s*([0-9,]+\.\d{2})/gi,
+  );
+  if (sentMatches.length > 0) return sentMatches[0];
 
-  // Fallback for any floating point number ending in .00
-  const floatRegex = /([0-9,]+\.\d{2})/g;
-  while ((amountMatch = floatRegex.exec(fullText)) !== null) {
-    amounts.push(parseFloat(amountMatch[1].replace(/,/g, '')));
-  }
+  // 1b. Next: labeled "Total Amount" / "Amount"
+  const labeledMatches = parseMoneyMatches(
+    cleanLines,
+    /(?:total\s+amount|\bamount)\s*[:\-]?\s*(?:PHP|Php|₱|P|\$)?\s*([0-9,]+\.\d{2})/gi,
+  );
+  if (labeledMatches.length > 0) return labeledMatches[0];
 
-  if (amounts.length === 0) return null;
-  // Find the maximum amount found (usually the total)
-  return Math.max(...amounts);
+  // 2. Currency-prefixed numbers on non-balance, non-fee lines
+  const currencyMatches = parseMoneyMatches(
+    cleanLines,
+    /(?:PHP|Php|₱|P)\s*([0-9,]+\.\d{2})/gi,
+  );
+  if (currencyMatches.length > 0) return Math.max(...currencyMatches);
+
+  // 3. Fallback: bare decimal amounts on non-balance, non-fee lines
+  const floatMatches = parseMoneyMatches(cleanLines, /\b([0-9,]+\.\d{2})\b/g);
+  if (floatMatches.length > 0) return Math.max(...floatMatches);
+
+  return null;
 }
 
 async function runTesseract(proofUrl: string): Promise<string> {

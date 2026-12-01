@@ -22,6 +22,7 @@ interface PaymentRow {
   amount: number | string;
   notes: string | null;
   payment_date: string | null;
+  created_at?: string | null;
 }
 
 const shortId = (id: string | null) => (id || '').slice(0, 7).toUpperCase();
@@ -38,7 +39,7 @@ export async function afterReferenceRead(
 ): Promise<void> {
   const { data: payment } = await supabase
     .from('payments')
-    .select('id, order_id, transfer_id, transfer_amount, amount, notes, payment_date')
+    .select('id, order_id, transfer_id, transfer_amount, amount, notes, payment_date, created_at')
     .eq('id', paymentId)
     .single();
   if (!payment) return;
@@ -78,7 +79,7 @@ export async function afterReferenceRead(
   if (!digits) return;
   const { data: matches } = await supabase
     .from('payments')
-    .select('id, order_id, transfer_id, transfer_amount, amount, notes, payment_date, ocr_amount')
+    .select('id, order_id, transfer_id, transfer_amount, amount, notes, payment_date, created_at, ocr_amount')
     .ilike('reference_number', `%${digits}%`)
     .limit(20);
   const earlier = ((matches || []) as PaymentRow[]).filter(
@@ -168,6 +169,7 @@ export async function checkReceiver(
 }
 
 const SPLIT_WINDOW_MS = 3 * 24 * 3600 * 1000;
+const DOUBLE_SAVE_WINDOW_MS = 5 * 60 * 1000;
 
 /**
  * One GCash split by hand over the same customer's orders, without the "also paid
@@ -175,6 +177,8 @@ const SPLIT_WINDOW_MS = 3 * 24 * 3600 * 1000;
  * reuse when: same customer, no cancelled order, within 3 days, and all payments
  * with this reference add up to no more than the screenshot. Found 2026-11-09:
  * ₱1,262 on #C3C41DD + ₱738 downpayment on new #F89542F = the ₱2,000 sent.
+ * Never treats two payments with the exact same amount logged within 5 minutes
+ * as a split — that's almost always a double-submit.
  */
 async function isSplitOfOneTransfer(
   supabase: SupabaseClient,
@@ -183,6 +187,14 @@ async function isSplitOfOneTransfer(
   earlier: (PaymentRow & { ocr_amount?: number | string | null })[],
   ocrAmount: number | null,
 ): Promise<boolean> {
+  const pCreated = new Date(p.created_at || p.payment_date || 0).getTime();
+  const looksLikeDoubleSave = earlier.some((m) => {
+    if (Math.abs(Number(m.amount) - recorded) > 0.01) return false;
+    const mCreated = new Date(m.created_at || m.payment_date || 0).getTime();
+    return Math.abs(pCreated - mCreated) <= DOUBLE_SAVE_WINDOW_MS;
+  });
+  if (looksLikeDoubleSave) return false;
+
   const screenshot = Math.max(ocrAmount ?? 0, ...earlier.map((m) => Number(m.ocr_amount) || 0));
   if (screenshot <= 0 || !p.order_id || earlier.some((m) => !m.order_id)) return false;
 
