@@ -4,16 +4,20 @@ import { useState, useMemo } from 'react';
 import { Search, Loader2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useToast } from '@/hooks/use-toast';
 import { usePaymentDiscrepancies } from '@/hooks/usePaymentDiscrepancies';
 import { DiscrepancyKpis } from '@/components/dashboard/payments/discrepancy-kpis';
 import { DiscrepancyRow } from '@/components/dashboard/payments/discrepancy-row';
+
+type DiscrepancyTab = 'unresolved' | 'resolved';
 
 export default function PaymentDiscrepanciesPage() {
   const { toast } = useToast();
   const { items, currentUser, isLoading, processingId, reconcile } = usePaymentDiscrepancies();
   const [search, setSearch] = useState('');
   const [selectedStaff, setSelectedStaff] = useState('all');
+  const [activeTab, setActiveTab] = useState<DiscrepancyTab>('unresolved');
   const [previewImage, setPreviewImage] = useState<string | null>(null);
 
   const filteredItems = useMemo(() => {
@@ -39,6 +43,34 @@ export default function PaymentDiscrepanciesPage() {
     const varSum = recordedSum - gcashSum;
     return { total, resolved, remaining, gcashSum, recordedSum, varSum };
   }, [filteredItems]);
+
+  const unresolvedItems = useMemo(
+    () => filteredItems.filter(item => !item.isResolved),
+    [filteredItems]
+  );
+  const resolvedItems = useMemo(
+    () => filteredItems.filter(item => item.isResolved),
+    [filteredItems]
+  );
+  const visibleItems = activeTab === 'unresolved' ? unresolvedItems : resolvedItems;
+
+  const emptyMessage = useMemo(() => {
+    const hasSearch = search.trim().length > 0;
+    if (activeTab === 'unresolved') {
+      if (hasSearch && resolvedItems.length > 0) {
+        return 'No unresolved discrepancies match your search. Check the Resolved tab.';
+      }
+      return hasSearch
+        ? 'No unresolved discrepancies match your search.'
+        : 'All payment discrepancies are resolved.';
+    }
+    if (hasSearch && unresolvedItems.length > 0) {
+      return 'No resolved discrepancies match your search. Check the To Resolve tab.';
+    }
+    return hasSearch
+      ? 'No resolved discrepancies match your search.'
+      : 'No resolved payment discrepancies yet.';
+  }, [activeTab, search, resolvedItems.length, unresolvedItems.length]);
 
   const copyRef = (ref: string) => {
     navigator.clipboard.writeText(ref);
@@ -85,14 +117,33 @@ export default function PaymentDiscrepanciesPage() {
 
       <DiscrepancyKpis kpis={kpis} />
 
-      <div className="relative max-w-sm">
-        <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-        <Input
-          placeholder="Search Order #, customer, ref..."
-          className="pl-9 text-sm"
-          value={search}
-          onChange={e => setSearch(e.target.value)}
-        />
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <Tabs value={activeTab} onValueChange={v => setActiveTab(v as DiscrepancyTab)}>
+          <TabsList>
+            <TabsTrigger value="unresolved" className="gap-2">
+              <span>To Resolve</span>
+              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                {unresolvedItems.length}
+              </span>
+            </TabsTrigger>
+            <TabsTrigger value="resolved" className="gap-2">
+              <span>Resolved</span>
+              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                {resolvedItems.length}
+              </span>
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+
+        <div className="relative w-full sm:max-w-sm">
+          <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+          <Input
+            placeholder="Search Order #, customer, ref..."
+            className="pl-9 text-sm"
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+          />
+        </div>
       </div>
 
       <div className="rounded-lg border border-border bg-card overflow-x-auto">
@@ -111,14 +162,14 @@ export default function PaymentDiscrepanciesPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
-            {filteredItems.length === 0 ? (
+            {visibleItems.length === 0 ? (
               <tr>
                 <td colSpan={currentUser?.isManagement ? 9 : 8} className="p-8 text-center text-muted-foreground">
-                  No payment discrepancies found.
+                  {emptyMessage}
                 </td>
               </tr>
             ) : (
-              filteredItems.map(item => (
+              visibleItems.map(item => (
                 <DiscrepancyRow
                   key={item.paymentId}
                   item={item}
