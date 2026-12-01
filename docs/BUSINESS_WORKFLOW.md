@@ -1259,8 +1259,8 @@ How it works (built 2026-12-01):
   hides the pop-up 30 minutes.
 - **Who gets it:** the agent Meta assigned the chat to ("This chat was assigned to X"), matched by
   first and last name: Jessa Dalangin - Vergara -> jessa vergara, Czarina Almondia Suyat -> Czarina
-  Suyat. **"Jhey EM" (~1,500 chats a month) matches no staff name**, so those follow-ups go to all
-  sales agents until the owners say who it is.
+  Suyat, and **"Jhey EM" is Jan Marie Sabado** (owner, 2026-12-01; `META_AGENT_ALIASES` in
+  chat-followup-rules.ts). Chats with no Meta assignee go to all sales agents.
 - Results: replay (198 past handovers) with the playbook: 98% of drafts for customers still
   deciding end with an easy next step, 1 of 198 graded pushy, OK to send 88%. "Good vs sales" went
   63% -> 57%, mostly because the chatbot now offers lay-away where sales let the customer go (by

@@ -83,6 +83,11 @@ export function followupReason(customerMessages: string[], pageMessages: string[
   return null;
 }
 
+/** Meta inbox names that don't share a first + last name with the staff account (owner confirmed). */
+const META_AGENT_ALIASES: Record<string, string> = {
+  'jhey em': 'jan marie sabado', // owner, 2026-12-01
+};
+
 const tokens = (s: string) => s.toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter((w) => w.length >= 2);
 
 /**
@@ -91,6 +96,11 @@ const tokens = (s: string) => s.toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\
  */
 export function matchMetaAgent<T extends { name: string }>(metaName: string | null, people: T[]): T | null {
   if (!metaName) return null;
+  const alias = META_AGENT_ALIASES[metaName.trim().toLowerCase()];
+  if (alias) {
+    const hit = people.filter((p) => p.name.trim().toLowerCase() === alias);
+    if (hit.length === 1) return hit[0];
+  }
   const meta = new Set(tokens(metaName));
   const hits = people.filter((p) => {
     const t = tokens(p.name);

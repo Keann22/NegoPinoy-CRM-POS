@@ -39,8 +39,7 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
    permissions (`docs/handover/2026-11-24_messenger_ai_sales_copilot_plan.md`).
    Auto-scan only started working 2026-11-30 (had never run); there were 0 reviewed cards then.
    Chatbot: rerun `scripts/chatbot-backtest.ts` after persona/FAQ changes (reports stay local: real customer data).
-   Chatbot next: owners to say who "Jhey EM" is (follow-ups go to all sales until then); watch the first
-   follow-up pop-ups; link chats to orders (to measure closing); shorter drafts; rerun `scripts/chatbot-replay-test.ts` after each (now 54% good, 13% hand-offs, 83% OK to send). New chats join the library daily (cron).
+   Chatbot next: watch the first follow-up pop-ups (5 created 2026-12-01 11:07 AM); link chats to orders (to measure closing); shorter drafts; rerun `scripts/chatbot-replay-test.ts` after each (now 54% good, 13% hand-offs, 83% OK to send). New chats join the library daily (cron).
 2. **Physical stock breakdown** (On the shelf → Picked → Packed → Total). See
    BUSINESS_WORKFLOW.md "Unallocated stock is kept and counted".
 3. **Customer profile and recommendations, follow-up** (phase 2 released 2e3e586):
