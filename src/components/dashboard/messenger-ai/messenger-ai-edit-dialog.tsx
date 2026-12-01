@@ -327,6 +327,14 @@ export function MessengerAiEditDialog({
                     }
                   }}
                 />
+                {draft.shares.some((s) => {
+                  const ord = paymentOrders.find((o) => o.id === s.orderId);
+                  return Boolean(ord && ord.balanceDue <= 0);
+                }) && (
+                  <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-800 dark:text-amber-300">
+                    This order already has ₱0 balance. If this payment was already logged earlier, click Cancel and tap &apos;Already handled&apos; instead — saving here will add store credit.
+                  </div>
+                )}
               </div>
             </div>
           )}

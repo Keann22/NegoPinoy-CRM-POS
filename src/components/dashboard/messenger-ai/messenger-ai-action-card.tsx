@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import {
-  Check, Pencil, X, Copy, ExternalLink, AlertTriangle, Sparkles,
+  Check, CheckCircle2, Pencil, X, Copy, ExternalLink, AlertTriangle, Sparkles,
 } from 'lucide-react';
 import {
   ACTION_TYPE_META,
@@ -212,8 +212,19 @@ export function MessengerAiActionCard({
               {payload.referenceNumber ? ` • Ref: ${payload.referenceNumber}` : ''}
             </div>
             {payload.receiverNote && (
-              <div className="text-rose-600 font-semibold flex items-center gap-1">
-                <AlertTriangle className="w-3 h-3" /> {payload.receiverNote}
+              <div
+                className={`font-semibold flex items-center gap-1 ${
+                  payload.receiverVerified === true
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-rose-600'
+                }`}
+              >
+                {payload.receiverVerified === true ? (
+                  <CheckCircle2 className="w-3 h-3 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                )}
+                <span>{payload.receiverNote}</span>
               </div>
             )}
             {payload.shares.length === 0 && (

@@ -8,6 +8,52 @@ import type { MessengerAiAction, PaymentPromisePayload, PaymentProofPayload } fr
 import { CopilotError } from './messenger-context-builder';
 import { persistMessengerProofImage } from './messenger-proof-and-autoscan';
 
+async function assertNotDuplicatePayment(
+  supabase: SupabaseClient,
+  payload: PaymentProofPayload,
+  shares: Array<{ orderId: string; amount: number }>
+) {
+  const digits = String(payload.referenceNumber || '').replace(/\D/g, '');
+  if (digits.length >= 8) {
+    const tail = digits.slice(-9);
+    const orFilter =
+      digits.length >= 13
+        ? `reference_number.ilike.%${tail}%,reference_number.ilike.${digits.slice(0, 11)}%`
+        : `reference_number.ilike.%${tail}%`;
+    const { data: refHits } = await supabase
+      .from('payments')
+      .select('id, order_id')
+      .or(orFilter)
+      .limit(1);
+    if (refHits && refHits.length > 0) {
+      throw new CopilotError(
+        `This payment reference is already logged on ${shortOrderId(String(refHits[0].order_id))}. Close this card with "Already handled" so it will not double-log.`,
+        409
+      );
+    }
+  }
+
+  const cutoffIso = new Date(Date.now() - 7 * 86_400_000).toISOString();
+  const orderIds = Array.from(new Set(shares.map((s) => s.orderId)));
+  const { data: recentPays } = await supabase
+    .from('payments')
+    .select('id, order_id, amount, created_at')
+    .in('order_id', orderIds)
+    .gte('created_at', cutoffIso);
+
+  for (const s of shares) {
+    const match = (recentPays ?? []).find(
+      (p) => String(p.order_id) === s.orderId && Math.abs(Number(p.amount || 0) - s.amount) <= 1
+    );
+    if (match) {
+      throw new CopilotError(
+        `${shortOrderId(s.orderId)} already has a ₱${s.amount.toLocaleString('en-PH')} payment logged recently. Close this card with "Already handled" instead to avoid double-logging or fake store credit.`,
+        409
+      );
+    }
+  }
+}
+
 export async function applyPaymentProof(
   supabase: SupabaseClient,
   action: MessengerAiAction,
@@ -16,6 +62,7 @@ export async function applyPaymentProof(
 ): Promise<string> {
   const shares = (payload.shares || []).filter((s) => s.amount > 0);
   if (shares.length === 0) throw new CopilotError('Enter at least one order and payment amount.');
+  await assertNotDuplicatePayment(supabase, payload, shares);
   const persistedUrl = action.attachmentUrl
     ? await persistMessengerProofImage(supabase, action.attachmentUrl, action.psid)
     : null;

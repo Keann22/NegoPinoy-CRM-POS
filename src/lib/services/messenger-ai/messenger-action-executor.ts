@@ -81,7 +81,7 @@ async function applyOrderEditOrCreate(
     if (!action.customerId) throw new CopilotError('Link this Messenger chat to a customer account before creating an order.');
     const { data: cust } = await supabase
       .from('customers')
-      .select('full_name, mobile_number, address_line, city, province')
+      .select('full_name, mobile_number, address_line, city, province, assigned_agent_id, assigned_agent_name')
       .eq('id', action.customerId)
       .single();
     const orderItems = payload.items
@@ -117,8 +117,9 @@ async function applyOrderEditOrCreate(
     };
     const newId = await createOrder(supabase, values, {
       userId: caller.id,
-      salesPersonId: caller.id,
-      salesPersonName: caller.name,
+      salesPersonId: cust?.assigned_agent_id ? String(cust.assigned_agent_id) : caller.id,
+      salesPersonName: cust?.assigned_agent_name ? String(cust.assigned_agent_name) : caller.name,
+      callerIsManagement: true,
     });
     return `Created new order ${shortOrderId(newId)} (${orderItems.map((i) => `${i.quantity}x ${i.productName}`).join(', ')})`;
   }
@@ -291,7 +292,11 @@ export async function isActionSuperseded(
     const payload = action.proposedPayload as { referenceNumber?: string | null } | undefined;
     const ref = String(payload?.referenceNumber || '').replace(/\D/g, '');
     if (ref.length >= 8) {
-      const { data } = await supabase.from('payments').select('id').ilike('reference_number', `%${ref.slice(-9)}%`).limit(1);
+      const orFilter =
+        ref.length >= 13
+          ? `reference_number.ilike.%${ref.slice(-9)}%,reference_number.ilike.${ref.slice(0, 11)}%`
+          : `reference_number.ilike.%${ref.slice(-9)}%`;
+      const { data } = await supabase.from('payments').select('id').or(orFilter).limit(1);
       if (data && data.length > 0) return true;
     }
   }
