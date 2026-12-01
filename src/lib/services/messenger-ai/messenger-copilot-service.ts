@@ -9,6 +9,7 @@ import type {
   MessengerAiVerdict,
 } from '@/types';
 import { executeCopilotAction, type ExecutorCaller } from './messenger-action-executor';
+import { gradePendingChecksFromSales } from './messenger-sales-grader';
 import { analyzeMessengerBurst } from './messenger-ai-analyzer';
 import {
   buildBurstContext,
@@ -17,6 +18,7 @@ import {
   findReadyMessageBursts,
 } from './messenger-context-builder';
 import {
+  dismissStalePendingActions,
   getCopilotDashboardData,
   listPopupActions,
   listQueueActions,
@@ -39,6 +41,7 @@ import {
 
 export {
   CopilotError,
+  dismissStalePendingActions,
   getCopilotDashboardData,
   listPopupActions,
   listQueueActions,
@@ -57,6 +60,8 @@ export async function scanAndAnalyzeBursts(
   supabase: SupabaseClient,
   opts: { maxBursts?: number; quietSeconds?: number; lookbackHours?: number } = {}
 ): Promise<{ scannedBursts: number; trivialSkipped: number; actionsCreated: number; noActionCount: number; creditError?: string }> {
+  await gradePendingChecksFromSales(supabase, 'Auto-Scan').catch(() => undefined);
+
   const { data: ruleRows, error: ruleErr } = await supabase.from('messenger_ai_action_rules').select('*');
   if (ruleErr) throw ruleErr;
   const rules = (ruleRows ?? []).map((r) => toRule(r as Record<string, unknown>));

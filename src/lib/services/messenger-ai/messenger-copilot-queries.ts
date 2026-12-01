@@ -13,6 +13,7 @@ import type {
   VariantSearchResult,
 } from '@/types';
 import { isActionSuperseded } from './messenger-action-executor';
+import { gradeActionFromSales } from './messenger-sales-grader';
 import { buildAccuracySummary, mapAliasRow, mapLessonRow } from './messenger-learning-service';
 
 export function toRule(r: Record<string, unknown>): MessengerAiRule {
@@ -209,12 +210,17 @@ async function fetchVisibleOpenActions(
   const superseded = await Promise.all(
     candidates.map((a) => (a.status === 'pending_confirm' ? isActionSuperseded(supabase, a, lastMessageAt(a)) : false))
   );
-  const supersededIds = candidates.filter((_, i) => superseded[i]).map((a) => a.id);
-  if (supersededIds.length > 0) {
+  const supersededCandidates = candidates.filter((_, i) => superseded[i]);
+  const ungradedIds: string[] = [];
+  for (const card of supersededCandidates) {
+    const verdict = await gradeActionFromSales(supabase, card, lastMessageAt(card), 'Auto-Scan').catch(() => null);
+    if (!verdict) ungradedIds.push(card.id);
+  }
+  if (ungradedIds.length > 0) {
     await supabase
       .from('messenger_ai_actions')
       .update({ status: 'auto_superseded' })
-      .in('id', supersededIds)
+      .in('id', ungradedIds)
       .eq('status', 'pending_confirm');
   }
   const out = candidates.filter((_, i) => !superseded[i]);
@@ -240,4 +246,24 @@ export async function listQueueActions(
   caller: { id: string; isManagement: boolean }
 ): Promise<MessengerAiAction[]> {
   return fetchVisibleOpenActions(supabase, caller, true);
+}
+
+/**
+ * Dismisses untouched pending_confirm dry-run cards older than `olderThanHours`
+ * as `auto_superseded` without saving a rejection verdict or fake mistake lesson.
+ */
+export async function dismissStalePendingActions(
+  supabase: SupabaseClient,
+  olderThanHours: number = 24
+): Promise<{ dismissedCount: number }> {
+  const hours = Math.max(1, Math.min(720, Math.round(olderThanHours)));
+  const cutoffIso = new Date(Date.now() - hours * 3_600_000).toISOString();
+  const { data, error } = await supabase
+    .from('messenger_ai_actions')
+    .update({ status: 'auto_superseded' })
+    .eq('status', 'pending_confirm')
+    .lt('created_at', cutoffIso)
+    .select('id');
+  if (error) throw error;
+  return { dismissedCount: (data ?? []).length };
 }

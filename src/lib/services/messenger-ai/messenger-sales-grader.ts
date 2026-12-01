@@ -323,6 +323,56 @@ async function evaluateActionAgainstSales(
 }
 
 /**
+ * Grades a single pending_confirm action against Sales activity.
+ * Returns 'correct', 'edited', or null if no matching Sales action was found.
+ */
+export async function gradeActionFromSales(
+  supabase: SupabaseClient,
+  action: MessengerAiAction,
+  msgIso: string | null,
+  actorName: string
+): Promise<'correct' | 'edited' | null> {
+  const sinceIso = msgIso && msgIso < action.createdAt ? msgIso : action.createdAt;
+  const outcome = await evaluateActionAgainstSales(supabase, action, sinceIso).catch(() => null);
+  if (!outcome) return null;
+
+  const diffFields = outcome.verdict === 'edited' ? computePayloadDiff(action.proposedPayload, outcome.finalPayload) : [];
+  const reviewerLabel = `Auto-graded (${actorName})`;
+  const nextStatus = outcome.verdict === 'correct' ? 'confirmed' : 'edited_and_applied';
+
+  const { data: updated, error: updErr } = await supabase
+    .from('messenger_ai_actions')
+    .update({
+      status: nextStatus,
+      verdict: outcome.verdict,
+      final_payload: outcome.finalPayload as unknown as Record<string, unknown>,
+      error_category: outcome.errorCategory,
+      diff_fields: diffFields.length > 0 ? diffFields : null,
+      staff_note: outcome.staffNote,
+      applied_summary: outcome.appliedSummary,
+      reviewed_by_name: reviewerLabel,
+      reviewed_at: new Date().toISOString(),
+    })
+    .eq('id', action.id)
+    .eq('status', 'pending_confirm')
+    .select('id');
+
+  if (updErr || !updated || updated.length === 0) return null;
+
+  await recordReviewLearning(supabase, {
+    action,
+    verdict: outcome.verdict,
+    finalPayload: outcome.finalPayload,
+    diffFields,
+    errorCategory: outcome.errorCategory,
+    staffNote: outcome.staffNote,
+    staffName: reviewerLabel,
+  }).catch(() => undefined);
+
+  return outcome.verdict;
+}
+
+/**
  * Compares pending_confirm Messenger AI checks against actual Sales actions in
  * payments/orders/order_logs/order_ship_holds, grading matches and saving lessons/aliases.
  */
@@ -354,57 +404,14 @@ export async function gradePendingChecksFromSales(
   let matchedCorrect = 0;
   let matchedEdited = 0;
   let skipped = 0;
-  const reviewerLabel = `Auto-graded (${actorName})`;
 
   for (const action of actions) {
     const times = action.sourceLogIds.map((id) => logTime.get(id)).filter((t): t is string => Boolean(t));
     const msgIso = times.length > 0 ? new Date(Math.max(...times.map((t) => new Date(t).getTime()))).toISOString() : null;
-    const sinceIso = msgIso && msgIso < action.createdAt ? msgIso : action.createdAt;
-
-    const outcome = await evaluateActionAgainstSales(supabase, action, sinceIso).catch(() => null);
-    if (!outcome) {
-      skipped++;
-      continue;
-    }
-
-    const diffFields = outcome.verdict === 'edited' ? computePayloadDiff(action.proposedPayload, outcome.finalPayload) : [];
-    const nowIso = new Date().toISOString();
-    const nextStatus = outcome.verdict === 'correct' ? 'confirmed' : 'edited_and_applied';
-
-    const { data: updated, error: updErr } = await supabase
-      .from('messenger_ai_actions')
-      .update({
-        status: nextStatus,
-        verdict: outcome.verdict,
-        final_payload: outcome.finalPayload as unknown as Record<string, unknown>,
-        error_category: outcome.errorCategory,
-        diff_fields: diffFields.length > 0 ? diffFields : null,
-        staff_note: outcome.staffNote,
-        applied_summary: outcome.appliedSummary,
-        reviewed_by_name: reviewerLabel,
-        reviewed_at: nowIso,
-      })
-      .eq('id', action.id)
-      .eq('status', 'pending_confirm')
-      .select('id');
-
-    if (updErr || !updated || updated.length === 0) {
-      skipped++;
-      continue;
-    }
-
-    await recordReviewLearning(supabase, {
-      action,
-      verdict: outcome.verdict,
-      finalPayload: outcome.finalPayload,
-      diffFields,
-      errorCategory: outcome.errorCategory,
-      staffNote: outcome.staffNote,
-      staffName: reviewerLabel,
-    }).catch(() => undefined);
-
-    if (outcome.verdict === 'correct') matchedCorrect++;
-    else matchedEdited++;
+    const verdict = await gradeActionFromSales(supabase, action, msgIso, actorName);
+    if (verdict === 'correct') matchedCorrect++;
+    else if (verdict === 'edited') matchedEdited++;
+    else skipped++;
   }
 
   return { checked: actions.length, matchedCorrect, matchedEdited, skipped };
