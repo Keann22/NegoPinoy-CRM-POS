@@ -36,12 +36,34 @@ const VALID_TOPICS = new Set<ChatbotTopic>([
 const RETRYABLE_HTTP = new Set([429, 500, 502, 503, 504]);
 
 /**
+ * Owner rule (2026-12-01): no urgency of any kind. The prompt forbids it, but 1 of 21 replay
+ * drafts still said "at hindi rin maubusan ng stock". A "so you don't run out" clause is cut;
+ * any other sentence with running-out or deadline words is dropped.
+ */
+const RUN_OUT_CLAUSE_RE = /\s*,?\s*(?:\b(?:at|and)\s+)?(?:para\s+)?(?:po\s+)?hindi\s+(?:rin\s+|na\s+)?(?:po\s+)?(?:kayo\s+)?(?:ma)?u?ubusan(?:\s+(?:po\s+)?ng\s+stock)?/gi;
+const URGENCY_RE = /\b(maubusan|mauubusan|maubos|mauunahan|habang may stock|ilan na lang|\d+\s*(?:pcs?\s*)?na lang (?:po )?(?:ang )?(?:natitira|stock|left)|limited (?:stock|lang)|last stock|ngayon lang|hanggang bukas|bago tumaas)\b/i;
+export function withoutUrgency(text: string): string {
+  // Split into sentences but keep the spacing after each (line breaks before bullets matter).
+  const parts = text.replace(RUN_OUT_CLAUSE_RE, '').split(/(?<=[.!?])(\s+)/);
+  let out = '';
+  for (let i = 0; i < parts.length; i += 2) {
+    let sentence = parts[i];
+    const gap = parts[i + 1] ?? '';
+    if (URGENCY_RE.test(sentence)) continue;
+    // A cut clause can leave "at ma-reserve na..." at the start: drop the connector, capitalize.
+    sentence = sentence.replace(/^(\s*)(?:,\s*)?(?:at|and)\s+(\S)/i, (_m, sp: string, c: string) => sp + c.toUpperCase());
+    out += sentence + gap;
+  }
+  return out.replace(/[ \t]+\n/g, '\n').trim();
+}
+
+/**
  * Messenger shows markdown as raw characters, so "**₱1,640**" would reach the customer with
  * the asterisks (28 of 196 replay drafts had them, 2026-12-01). Bold/italic markers are
  * removed and "* " / "- " bullets become "• ".
  */
 export function toMessengerText(text: string): string {
-  return text
+  return withoutUrgency(text)
     .replace(/\*\*(.+?)\*\*/g, '$1')
     .replace(/__(.+?)__/g, '$1')
     .replace(/^[ \t]*[*-][ \t]+/gm, '• ')

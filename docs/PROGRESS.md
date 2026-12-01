@@ -39,7 +39,8 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
    permissions (`docs/handover/2026-11-24_messenger_ai_sales_copilot_plan.md`).
    Auto-scan only started working 2026-11-30 (had never run); there were 0 reviewed cards then.
    Chatbot: rerun `scripts/chatbot-backtest.ts` after persona/FAQ changes (reports stay local: real customer data).
-   Chatbot next: dropped 2nd/3rd questions, closing playbook + 24-hour follow-ups (owner deciding), shorter drafts; rerun `scripts/chatbot-replay-test.ts` after each (now 54% good, 13% hand-offs, 83% OK to send). New chats join the library daily (cron).
+   Chatbot next: owners to say who "Jhey EM" is (follow-ups go to all sales until then); watch the first
+   follow-up pop-ups; link chats to orders (to measure closing); shorter drafts; rerun `scripts/chatbot-replay-test.ts` after each (now 54% good, 13% hand-offs, 83% OK to send). New chats join the library daily (cron).
 2. **Physical stock breakdown** (On the shelf → Picked → Packed → Total). See
    BUSINESS_WORKFLOW.md "Unallocated stock is kept and counted".
 3. **Customer profile and recommendations, follow-up** (phase 2 released 2e3e586):
@@ -95,6 +96,9 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **2026-12-01** Closing playbook + 24-hour follow-up pop-up (Claude): chatbot rule 12 (Nanay's pick, lay-away,
+  no urgency + code filter), `chat_followups` scan from open dashboards (~3 h / ~21 h, not 9 PM-8 AM), sales
+  pop-up with draft (Sent / Ordered / Not needed). Dropped questions 49 -> 38. BUSINESS_WORKFLOW.md.
 - **2026-12-01** Chatbot re-asking fixed (Claude): only unanswered messages + 30 earlier lines; replay good
   54% -> 61%, "team will check" 7%. Ad clicks: 0 saved (Meta's AI is main receiver; chats come via sync).
 - **2026-12-01** Chatbot knows the ad the customer clicked (Claude): webhook saves Meta's `referral`

@@ -31,6 +31,7 @@ import { RtsDecisionPopup } from '@/components/dashboard/customer-returns/rts-de
 import { BusSfPopup } from '@/components/dashboard/bus-shipping/bus-sf-popup';
 import { SupplierStockPopup } from '@/components/dashboard/supplier-stock/supplier-stock-popup';
 import { ShipHoldPopup } from '@/components/dashboard/ship-holds/ship-hold-popup';
+import { ChatFollowupPopup } from '@/components/dashboard/chatbot/chat-followup-popup';
 import { StaffTaskPopup } from '@/components/dashboard/tasks/staff-task-popup';
 import { MessengerAiCheckPopup } from '@/components/dashboard/messenger-ai/messenger-ai-check-popup';
 import { AiChecksNavBadge } from '@/components/dashboard/messenger-ai/ai-checks-nav-badge';
@@ -197,6 +198,8 @@ export default function DashboardLayout({
       <BusSfPopup />
       <SupplierStockPopup />
       <ShipHoldPopup />
+      {/* Interested customers who went quiet: follow up inside Facebook's 24-hour window. */}
+      <ChatFollowupPopup />
       <StaffTaskPopup />
       {/* Suspense: the pop-up reads the URL to stay hidden on the AI Checks tab. */}
       <Suspense fallback={null}>

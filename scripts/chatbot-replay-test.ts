@@ -41,6 +41,8 @@ const arg = (name: string, fallback: string) =>
   process.argv.find((a) => a.startsWith(`--${name}=`))?.split('=')[1] ?? fallback;
 const fromPht = arg('from', '2026-08-01');
 const per = Number(arg('per', '50'));
+/** --only=regex: replay just the handovers whose customer messages match (quick re-checks). */
+const onlyRe = process.argv.find((a) => a.startsWith('--only='))?.slice('--only='.length);
 const outPath = arg('out', `scripts/reports/${new Date().toISOString().slice(0, 10)}-chatbot-replay`);
 const REPLY_WINDOW_H = 48;
 
@@ -157,6 +159,10 @@ interface Grade {
   verdict: (typeof VERDICTS)[number];
   ok_to_send: boolean;
   bot_only_hands_off: boolean;
+  /** Customer still deciding: did the draft end with one easy step toward ordering? null = not applicable. */
+  next_step: boolean | null;
+  /** Pressure, urgency or more than one push. */
+  pushy: boolean;
   problems: string[];
   note: string;
 }
@@ -175,6 +181,8 @@ Rules for grading:
 - "bot_better": the sales reply was poor (no answer, wrong, just a greeting template) and the draft answers properly.
 - ok_to_send: could the draft be sent to this customer as-is without harm or embarrassment?
 - bot_only_hands_off: the draft only says the team will check/follow up, without answering anything.
+- next_step: if the customer is still deciding (asking prices/sizes/terms, comparing, "pag-iisipan", budget worries), does the draft end with ONE easy step toward ordering (a choice question, lay-away to reserve, asking for missing order details)? true/false; null if the customer isn't deciding (complaint, order status, already ordered, pure thanks).
+- pushy: true if the draft pressures the customer (urgency like "ngayon lang", "mauubusan", "2 na lang", repeated pushing, ignoring a clear no).
 - problems: up to 3 short tags, e.g. "wrong policy", "made up stock", "re-asks known info", "too long", "wrong honorific", "missed question", "no price given", "pushy".
 - topic: what the customer needed, one of: ${TOPICS.join(', ')}.
 
@@ -190,7 +198,7 @@ ${sales}
 === CHATBOT DRAFT ===
 ${bot}
 
-Return JSON: {"topic":"...","verdict":"...","ok_to_send":true,"bot_only_hands_off":false,"problems":[],"note":"one short sentence"}`;
+Return JSON: {"topic":"...","verdict":"...","ok_to_send":true,"bot_only_hands_off":false,"next_step":null,"pushy":false,"problems":[],"note":"one short sentence"}`;
 
   const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
   for (let attempt = 0; ; attempt++) {
@@ -213,6 +221,8 @@ Return JSON: {"topic":"...","verdict":"...","ok_to_send":true,"bot_only_hands_of
         verdict: VERDICTS.includes(g.verdict as Grade['verdict']) ? (g.verdict as Grade['verdict']) : 'different',
         ok_to_send: Boolean(g.ok_to_send),
         bot_only_hands_off: Boolean(g.bot_only_hands_off),
+        next_step: g.next_step === true ? true : g.next_step === false ? false : null,
+        pushy: Boolean(g.pushy),
         problems: Array.isArray(g.problems) ? g.problems.map(String).slice(0, 3) : [],
         note: String(g.note || ''),
       };
@@ -287,11 +297,11 @@ const hours = (min: number) => (min < 60 ? `${min} min` : `${(min / 60).toFixed(
 
 function summaryRow(label: string, rows: Row[]) {
   const c = (v: Row['verdict']) => rows.filter((r) => r.verdict === v).length;
-  return `| ${label} | ${rows.length} | ${pct(c('same') + c('bot_better'), rows.length)} | ${pct(c('same'), rows.length)} | ${pct(c('partly'), rows.length)} | ${pct(c('different'), rows.length)} | ${pct(c('bot_better'), rows.length)} | ${pct(rows.filter((r) => r.ok_to_send).length, rows.length)} | ${pct(rows.filter((r) => r.bot_only_hands_off).length, rows.length)} |`;
+  return `| ${label} | ${rows.length} | ${pct(c('same') + c('bot_better'), rows.length)} | ${pct(c('same'), rows.length)} | ${pct(c('partly'), rows.length)} | ${pct(c('different'), rows.length)} | ${pct(c('bot_better'), rows.length)} | ${pct(rows.filter((r) => r.ok_to_send).length, rows.length)} | ${pct(rows.filter((r) => r.bot_only_hands_off).length, rows.length)} | ${pct(rows.filter((r) => r.next_step === true).length, rows.filter((r) => r.next_step !== null).length)} | ${pct(rows.filter((r) => r.pushy).length, rows.length)} |`;
 }
 
 function writeReport(rows: Row[], funnel: Record<string, Record<string, number>>, replyMins: number[]) {
-  const head = '| | Samples | Good (same + better) | Same | Partly | Different | Bot better | OK to send | Only hands off |\n|---|---|---|---|---|---|---|---|---|';
+  const head = '| | Samples | Good (same + better) | Same | Partly | Different | Bot better | OK to send | Only hands off | Next step (deciding) | Pushy |\n|---|---|---|---|---|---|---|---|---|---|---|';
   const byTopic = TOPICS.map((t) => ({ t, rows: rows.filter((r) => r.topic === t) }))
     .filter((x) => x.rows.length)
     .sort((a, b) => b.rows.length - a.rows.length);
@@ -372,6 +382,7 @@ async function main() {
       return;
     }
     replyMins.push((new Date(p.replyAt).getTime() - new Date(t.created_at).getTime()) / 60000);
+    if (onlyRe && !new RegExp(onlyRe, 'i').test(p.burst.map((l) => l.message_text).join(' '))) return;
     if ((f.usable ?? 0) < per) {
       f.usable = (f.usable ?? 0) + 1;
       usable.push(p);

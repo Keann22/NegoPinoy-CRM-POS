@@ -1204,7 +1204,8 @@ How it works (built 2026-11-20):
     question, don't repeat or re-ask what the chat shows, "hm" = the product discussed last,
     "thanks / pm nalang" gets a short closing. Replay: good 54% -> 61%, OK to send 83% -> 86%,
     "team will check" 13% -> 7%, re-asks 44 -> 31, median draft 358 -> 307 characters. Still
-    open: a 2nd or 3rd question is sometimes dropped (49 of 198).
+    open: a 2nd or 3rd question is sometimes dropped (49 of 198). The chatbot now lists every
+    question it finds before writing the reply: dropped questions 49 -> 38, good 61% -> 63%.
   - **The page's automated messages aren't sales replies** (found 2026-11-30): "Hi X! Please let
     us know how we can help you", "Hi X! We wanted to follow up…" and "…replied to your
     automated welcome message" (~28k since Aug) are now treated as Meta noise. Before, they
@@ -1214,6 +1215,59 @@ How it works (built 2026-11-20):
     pairs rebuilt without them).
   Full context, Meta transfer rules, and API usage status:
   `docs/handover/2026-11-28_wais_na_nanay_inquiry_chatbot_context.md`.
+
+## Closing the sale and follow-ups (owner, 2026-12-01; built 2026-12-01)
+
+- **Why:** closing is where sales are weakest (owner). Since Aug, 308 customer messages said
+  they were undecided ("pag-iisipan ko", "pm nalang", "ipon muna", "tanong ko muna asawa ko");
+  sales' most common answer was "Sige po mam, message ka lang po kapag ready na kayo", which
+  ends the sale. Offering lay-away ("20% down, hulugan kahit kailan") fits these buyers best.
+- **We can't measure yet which chats become orders:** most chat customer records aren't linked
+  to the customer on their orders (name matching found only 57 orders from 11,719 price askers).
+  Linking chats in Live Chat is what will let us measure closing.
+
+Owner decisions (2026-12-01):
+
+- **Nanay's pick:** when a customer is undecided, the chatbot gives ONE clear recommendation with
+  the reason ("Kung ako po sa inyo, yung 34cm kasi...") and one easy next step (reserve with
+  lay-away, a choice question, or the missing order details). One nudge per reply; after a clear
+  no it thanks them and stops. No discounts.
+- **Never urgency**, not even when a supplier flag is real: no "maubusan", "ilan na lang",
+  "ngayon lang", "price going up". The prompt forbids it and a filter in code removes any that
+  slips through (`withoutUrgency` in chatbot-reply-engine.ts).
+- **Two follow-ups inside Facebook's 24-hour window** (promo messages are allowed only within
+  24 h of the customer's last message): ~3 h after the customer went quiet, and a last nudge
+  ~21 h after. Never 9 PM - 8 AM (moved to 8 AM, or the last nudge back to 8:30 PM).
+- **Delivered as a pop-up with a draft** to the sales agent (sales send it in Business Suite;
+  Meta hasn't approved automatic sending).
+
+How it works (built 2026-12-01):
+
+- **Chatbot rule 12** (chatbot-persona-prompt.ts): choosing -> Nanay's pick; budget worry ->
+  lay-away 20% of the cash price / installment / a cheaper fit; "pag-iisipan / tanong ko kay
+  mister" -> a 2-3 line summary to show at home + one easy step; ready -> ask only for the missing
+  details. A plain "thanks po" after being helped still gets just a warm goodbye.
+- **Follow-up pop-up** ("Follow up before the chat window closes"): open dashboards run a scan at
+  most every 5 minutes (`chat_followups`, `chat-followup-scan.ts`). A chat qualifies when our page
+  (sales or Meta's AI) replied last, the customer's last message is 3-24 h old, and the customer
+  asked about price/size/terms or said they're deciding. Skipped (saved once as "skipped"):
+  complaints, customers already ordering or ordered (sent phone/address, ask about delivery, or our
+  page confirmed the order), and overdue lay-aways (Wais na Nanay never pitches to them). The card
+  shows what the customer said, "window closes in 2h 40m", and a Wais na Nanay draft (editable,
+  Copy). Buttons: **Sent**, **Customer ordered**, **Not needed** (the last two also stop the
+  next-day nudge). It closes by itself when the customer replies or the window ends. "Later"
+  hides the pop-up 30 minutes.
+- **Who gets it:** the agent Meta assigned the chat to ("This chat was assigned to X"), matched by
+  first and last name: Jessa Dalangin - Vergara -> jessa vergara, Czarina Almondia Suyat -> Czarina
+  Suyat. **"Jhey EM" (~1,500 chats a month) matches no staff name**, so those follow-ups go to all
+  sales agents until the owners say who it is.
+- Results: replay (198 past handovers) with the playbook: 98% of drafts for customers still
+  deciding end with an easy next step, 1 of 198 graded pushy, OK to send 88%. "Good vs sales" went
+  63% -> 57%, mostly because the chatbot now offers lay-away where sales let the customer go (by
+  design). Dry run on 2026-12-01 morning chats: 8 follow-ups (price questions that went quiet),
+  6 order/delivery chats skipped.
+- Indexes added on `conversation_logs` (created_at; customer_psid + created_at): the candidate
+  query took 4.9 s (over the API limit), now 50 ms.
 
 ## Store credit (owner, 2026-11-10)
 
