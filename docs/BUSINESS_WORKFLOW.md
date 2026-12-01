@@ -1191,6 +1191,20 @@ How it works (built 2026-11-20):
     was (clicked in the last 7 days). Webhook deployed 2026-12-01 1:15 AM. If no rows appear
     after ad traffic, Meta isn't
     sending referrals: turn on the `messaging_referrals` webhook field in the Meta app.
+    **Checked 2026-12-01 10:35 AM: 0 saved.** 155 of 179 customer messages since the deploy came
+    in through the background Graph sync, not the webhook (Meta's AI agent is the main
+    receiver), including all 11 ad openers ("Can you check the price of a product?", "Get
+    offers"...), and the sync has no ad data. Meta's AI usually names the ad's product in its
+    first reply, and the chatbot's search falls back to those chat lines, so this is covered.
+  - **Re-asking fixed (2026-12-01).** The chatbot got the customer's last 6 messages of the day,
+    already-answered ones included, under "latest message", so it re-sent prices and missed
+    that the newest message was only "thanks". Now it gets only what our page hasn't answered
+    (since sales or Meta's AI last really replied; "I've connected you with our team" doesn't
+    count) plus up to 30 earlier lines marked as already handled, and rules: answer every new
+    question, don't repeat or re-ask what the chat shows, "hm" = the product discussed last,
+    "thanks / pm nalang" gets a short closing. Replay: good 54% -> 61%, OK to send 83% -> 86%,
+    "team will check" 13% -> 7%, re-asks 44 -> 31, median draft 358 -> 307 characters. Still
+    open: a 2nd or 3rd question is sometimes dropped (49 of 198).
   - **The page's automated messages aren't sales replies** (found 2026-11-30): "Hi X! Please let
     us know how we can help you", "Hi X! We wanted to follow up…" and "…replied to your
     automated welcome message" (~28k since Aug) are now treated as Meta noise. Before, they

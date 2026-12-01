@@ -76,6 +76,57 @@ export function isTrivialCustomerMessage(text: string | null | undefined): boole
   return TRIVIAL_ACK_RE.test(cleaned);
 }
 
+/** Meta's AI handing the chat over ("I've connected you with our team") answers nothing. */
+const META_HANDOFF_RE =
+  /(connected you with|i'?ve connected|i have connected|na-?connect na (po )?kita|naikonekta|ikinonekta|transferred you|someone from our team|our team will|team will (help|assist|get back|reply)|isang (team member|agent)|sasagutin (po )?kayo ng|ipapasa ko)/i;
+
+/**
+ * The customer messages our page hasn't answered yet: everything the customer wrote since
+ * sales or Meta's AI last really replied (a Meta hand-off line doesn't count as a reply).
+ * Found 2026-12-01: the chatbot got the customer's last 6 messages of the day, already-answered
+ * ones included, so it re-sent prices and missed that the newest message was only "thanks".
+ * If the only new messages are acknowledgements ("Thanks po"), those are returned so the
+ * chatbot can close politely. Logs must be oldest first.
+ */
+export function pickUnansweredCustomerLogs<T extends ThreadLogRow>(logs: T[], max = 6): T[] {
+  const real: T[] = [];
+  const acks: T[] = [];
+  for (let i = logs.length - 1; i >= 0; i--) {
+    const l = logs[i];
+    const text = (l.message_text || '').trim();
+    if (isMetaSystemOrNoise(text)) continue;
+    if (l.sender_type === 'customer') {
+      if (isTrivialCustomerMessage(text)) acks.unshift(l);
+      else real.unshift(l);
+      if (real.length >= max) break;
+      continue;
+    }
+    if (META_HANDOFF_RE.test(text)) continue;
+    break;
+  }
+  return real.length ? real : acks.slice(-2);
+}
+
+/**
+ * The conversation BEFORE the unanswered messages (already handled), newest 30 lines at most
+ * (used to be 14, so sizes/names given earlier dropped out). The unanswered messages go to
+ * the prompt separately.
+ */
+export function earlierTranscriptText(
+  transcript: MetaThreadClassification['cleanTranscript'],
+  firstUnansweredAt: string | null,
+  opts: { maxLines?: number; maxChars?: number } = {}
+): string {
+  const cutoff = firstUnansweredAt ? new Date(firstUnansweredAt).getTime() : Infinity;
+  const lines = transcript
+    .filter((t) => new Date(t.createdAt).getTime() < cutoff)
+    .slice(-(opts.maxLines ?? 30))
+    .map((t) => `[${t.sender === 'customer' ? 'CUSTOMER' : 'OUR PAGE (sales or Meta AI)'}]: ${t.text}`);
+  const maxChars = opts.maxChars ?? 5000;
+  while (lines.length > 1 && lines.join('\n').length > maxChars) lines.shift();
+  return lines.join('\n');
+}
+
 /**
  * The last few chat lines before the customer's latest burst, for the product search fallback
  * (the product is often named only earlier: by Meta's AI, an ad card or sales).

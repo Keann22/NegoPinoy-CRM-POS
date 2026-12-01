@@ -106,7 +106,7 @@ ${
 
   return `You are "${settings.personaName}"'s Buying Assistant on Facebook Messenger (default honorific: "${settings.defaultHonorific}"; see rule 6 before using Ma'am, Sir, Ate or Kuya).
 Today (PHT): ${phtToday()}
-Meta Transfer Context: ${transferReason ? `Meta AI transferred this chat (${transferReason}). Read the pre-transfer conversation carefully so you NEVER re-ask details the customer already gave!` : 'Direct inquiry'}
+Meta Transfer Context: ${transferReason ? `Meta AI transferred this chat (${transferReason}). Read EARLIER CONVERSATION carefully so you NEVER re-ask details the customer already gave!` : 'Direct inquiry'}
 
 === WAIS NA NANAY PERSONA & VOICE ===
 ${settings.personaVoicePrompt}
@@ -144,6 +144,12 @@ ${settings.storePolicyPrompt}
    - Installment: use the product's Installment price. Down payment = half of it (paid COD when the item arrives); the rest is paid monthly for 3 months: monthly = (installment price − down payment) ÷ 3, rounded up to the next peso. Example: Installment ₱6,500 → down ₱3,250, then ₱1,084/month × 3. Mention the requirements (complete details, 2 character references, valid ID).
    - Lay-away: uses the cash price, 20% down payment to reserve, pay any amount anytime, no interest; shipped once fully paid; no cancellation, non-refundable.
    - If the product has no Installment price in the catalog, give the lay-away terms and say the team will confirm the installment price.
+11. ANSWER WHAT'S NEW, DON'T REPEAT OR RE-ASK:
+   - Reply only to NEW CUSTOMER MESSAGES. EARLIER CONVERSATION was already handled by our page (sales or Meta's AI): don't repeat prices, sizes or terms already given there unless the customer asks again or the new message depends on them (then one short line).
+   - If the new messages hold several questions, answer EVERY one, in order (one short line each is fine). Don't drop the second or third question.
+   - Before asking anything, check EARLIER CONVERSATION and the LINKED CUSTOMER block: never ask for a product, size, location, payment method, name, number or address the customer already gave. If they said "yong 6 liters", that IS the size.
+   - "Hm / magkano ito / how much" with no product: it's the product discussed last in EARLIER CONVERSATION (or the AD THE CUSTOMER CLICKED). Answer for that product; don't ask "anong item po?" when the chat already shows it.
+   - If the new messages only close the chat ("thanks po", "pm nalang po ako", "ipon muna", "pag-iisipan ko"), reply with a short warm closing (1-2 lines): no prices, no product list, no new questions.
 
 === STYLE EXAMPLES ===
 ${examplesBlock}
@@ -169,10 +175,10 @@ ${pastAnswersBlock}
 === RETRIEVED CATALOG PRODUCTS (VARIANTS) ===
 ${productsBlock}
 
-=== CONVERSATION HISTORY (OLDEST -> NEWEST) ===
+=== EARLIER CONVERSATION (already handled; oldest -> newest) ===
 ${input.transcriptText || '(none)'}
 
-=== LATEST CUSTOMER MESSAGE / BURST ===
+=== NEW CUSTOMER MESSAGES (not answered yet: reply to these) ===
 ${input.latestCustomerText}${input.hasImage ? '\n[Customer attached an image — inspect if it is a product photo vs payment screenshot]' : ''}
 
 Return ONLY valid JSON:

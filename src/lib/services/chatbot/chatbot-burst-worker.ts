@@ -12,7 +12,9 @@ import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
 import {
   chatContextForSearch,
   classifyMetaThread,
+  earlierTranscriptText,
   isMetaSystemOrNoise,
+  pickUnansweredCustomerLogs,
   isTransferTriggerMessage,
   isTrivialCustomerMessage,
   type ThreadLogRow,
@@ -185,7 +187,7 @@ export async function scanTransferredInquiries(
       .select('id, sender_type, message_text, created_at, metadata, chatbot_processed_at, customer_name')
       .eq('customer_psid', psid)
       .order('created_at', { ascending: false })
-      .limit(28);
+      .limit(45); // room for the 30-line earlier transcript (noise rows are skipped)
 
     const logsChron = ((rawLogs || []) as Array<ThreadLogRow & { customer_name?: string | null }>).reverse();
     if (logsChron.length === 0) continue;
@@ -264,11 +266,15 @@ export async function scanTransferredInquiries(
       if (elapsedSec < quietSec) continue;
     }
 
-    // Determine burst text & attachment (on transfer, look back across pre-transfer customer lines too!)
+    // What to answer: on a transfer, the customer's messages our page hasn't answered yet
+    // (incl. ones before Meta handed over); otherwise the new unprocessed ones.
     const hasTransferInUnproc = unprocLogs.some((l) => isTransferTriggerMessage(l.message_text));
-    const customerLines = (hasTransferInUnproc || opts.targetPsid ? logsChron : unprocLogs)
-      .filter((l) => l.sender_type === 'customer' && !isMetaSystemOrNoise(l.message_text) && !isTrivialCustomerMessage(l.message_text))
-      .slice(-6);
+    const customerLines =
+      hasTransferInUnproc || opts.targetPsid
+        ? pickUnansweredCustomerLogs(logsChron)
+        : unprocLogs
+            .filter((l) => l.sender_type === 'customer' && !isMetaSystemOrNoise(l.message_text) && !isTrivialCustomerMessage(l.message_text))
+            .slice(-6);
 
     if (customerLines.length === 0) {
       await markLogsProcessed(supabase, unprocIds);
@@ -281,10 +287,7 @@ export async function scanTransferredInquiries(
       .map((l) => (l.metadata?.image_url ? String(l.metadata.image_url) : null))
       .find(Boolean) ?? null;
 
-    const transcriptText = cls.cleanTranscript
-      .slice(-14)
-      .map((t) => `[${t.sender === 'customer' ? 'CUSTOMER' : 'STAFF/META'}]: ${t.text}`)
-      .join('\n');
+    const transcriptText = earlierTranscriptText(cls.cleanTranscript, customerLines[0]?.created_at ?? null);
 
     scannedThreads++;
     remainingBudget--;

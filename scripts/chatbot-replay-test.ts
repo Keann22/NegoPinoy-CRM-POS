@@ -24,7 +24,9 @@ import { loadChatbotSettingsAndRules } from '../src/lib/services/chatbot/chatbot
 import {
   chatContextForSearch,
   classifyMetaThread,
+  earlierTranscriptText,
   extractTransferReason,
+  pickUnansweredCustomerLogs,
   isMetaSystemOrNoise,
   isTrivialCustomerMessage,
   type ThreadLogRow,
@@ -103,7 +105,7 @@ async function prepare(t: Transfer): Promise<Prepared | Skip> {
   const cols = 'id, sender_type, message_text, created_at, metadata';
   const [{ data: earlier }, { data: later }] = await Promise.all([
     supabase.from('conversation_logs').select(cols).eq('customer_psid', t.customer_psid)
-      .lte('created_at', t.created_at).order('created_at', { ascending: false }).limit(30),
+      .lte('created_at', t.created_at).order('created_at', { ascending: false }).limit(45),
     supabase.from('conversation_logs').select(cols).eq('customer_psid', t.customer_psid)
       .gt('created_at', t.created_at).lte('created_at', until).order('created_at', { ascending: true }).limit(60),
   ]);
@@ -126,14 +128,17 @@ async function prepare(t: Transfer): Promise<Prepared | Skip> {
 
   const before = [...((earlier ?? []) as ThreadLogRow[]).reverse(), ...after.slice(0, firstHuman)];
 
-  // Same as the live worker on a transfer: the customer's last 6 real messages, even if
-  // Meta's AI replied in between (chatbot-burst-worker.ts).
-  // Only the last 24 h before the handover, so an old conversation isn't treated as the question.
+  // Same as the live worker on a transfer: the messages our page hasn't answered yet
+  // (chatbot-burst-worker.ts), within 24 h of the handover. If there are none, the old pick
+  // (the customer's last 6 real messages) keeps the sample set the same as earlier runs.
   const since = new Date(t.created_at).getTime() - 24 * 3600_000;
-  const burst = before
-    .filter((l) => l.sender_type === 'customer' && !isMetaSystemOrNoise(l.message_text) && !isTrivialCustomerMessage(l.message_text))
-    .filter((l) => new Date(l.created_at).getTime() >= since)
-    .slice(-6);
+  const recent = before.filter((l) => new Date(l.created_at).getTime() >= since);
+  const unanswered = pickUnansweredCustomerLogs(recent);
+  const burst = unanswered.length
+    ? unanswered
+    : recent
+        .filter((l) => l.sender_type === 'customer' && !isMetaSystemOrNoise(l.message_text) && !isTrivialCustomerMessage(l.message_text))
+        .slice(-6);
   if (!burst.length) return 'no_question';
 
   return { transfer: t, before, burst, salesReply: reply.join('\n'), replyAt: after[firstHuman].created_at };
@@ -227,10 +232,7 @@ async function replay(p: Prepared, settings: Settings) {
   const customerText = p.burst.map((l) => l.message_text).join('\n');
   const attachmentUrl =
     [...p.burst].reverse().map((l) => (l.metadata?.image_url ? String(l.metadata.image_url) : null)).find(Boolean) ?? null;
-  const transcript = cls.cleanTranscript
-    .slice(-14)
-    .map((t) => `[${t.sender === 'customer' ? 'CUSTOMER' : 'STAFF/META'}]: ${t.text}`)
-    .join('\n');
+  const transcript = earlierTranscriptText(cls.cleanTranscript, p.burst[0]?.created_at ?? null);
 
   const context = await retrieveChatbotContext(supabase, {
     psid: p.transfer.customer_psid,
