@@ -47,8 +47,18 @@ export async function inventoryTeam(supabase: SupabaseClient): Promise<{ ids: st
 
 async function orderAgent(supabase: SupabaseClient, orderId: string | null, all: Person[]): Promise<Person | null> {
   if (!orderId) return null;
-  const { data } = await supabase.from('orders').select('sales_person_name').eq('id', orderId).maybeSingle();
-  const name = String(data?.sales_person_name || '').trim().toLowerCase();
+  const { data } = await supabase
+    .from('orders')
+    .select('sales_person_name, customers(assigned_agent_id, assigned_agent_name)')
+    .eq('id', orderId)
+    .maybeSingle();
+  const cust = Array.isArray(data?.customers) ? data?.customers[0] : data?.customers;
+  const custId = cust?.assigned_agent_id ? String(cust.assigned_agent_id).trim() : '';
+  if (custId) {
+    const byId = all.find((p) => p.ids.includes(custId));
+    if (byId) return byId;
+  }
+  const name = String(cust?.assigned_agent_name || data?.sales_person_name || '').trim().toLowerCase();
   return name ? all.find((p) => p.name.toLowerCase() === name) || null : null;
 }
 

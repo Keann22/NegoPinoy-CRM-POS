@@ -11,10 +11,11 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Calendar } from '@/components/ui/calendar';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
-import { CalendarIcon, PlusCircle } from 'lucide-react';
+import { CalendarIcon, Lock, PlusCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { format } from 'date-fns';
 import { LiveChatMatchCard } from '@/components/dashboard/customers/LiveChatMatchCard';
+import { useRoleCheck } from '@/hooks/useRoleCheck';
 
 interface OrderLeftPanelProps {
   control: Control<OrderFormValues>;
@@ -46,9 +47,16 @@ export function OrderLeftPanel({
   onCustomerSelect,
   onAddCustomerClick,
 }: OrderLeftPanelProps) {
+  const { isManagement, userProfile } = useRoleCheck();
   const paymentType = watch('paymentType');
   const amountPaid = watch('amountPaid');
   const isDownpaymentCOD = watch('isDownpaymentCOD');
+  const isLockedOtherOwner = Boolean(
+    !isManagement &&
+      selectedCustomer?.assigned_agent_id &&
+      userProfile?.id &&
+      selectedCustomer.assigned_agent_id !== userProfile.id
+  );
 
   return (
     <div className="md:col-span-1 space-y-4">
@@ -62,9 +70,24 @@ export function OrderLeftPanel({
             {selectedCustomer ? (
               <div className="space-y-2">
                 <div className="flex items-center justify-between rounded-md border border-input bg-background p-2 text-sm h-10">
-                  <p>{selectedCustomer.firstName} {selectedCustomer.lastName}</p>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <p className="truncate">{selectedCustomer.firstName} {selectedCustomer.lastName}</p>
+                    {selectedCustomer.assigned_agent_name && (
+                      <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+                        {selectedCustomer.assigned_agent_name}
+                      </span>
+                    )}
+                  </div>
                   <Button type="button" variant="ghost" size="sm" onClick={onClearCustomer}>Change</Button>
                 </div>
+                {isLockedOtherOwner && (
+                  <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-800 dark:text-amber-300">
+                    <Lock className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                    <span>
+                      Assigned to <strong>{selectedCustomer.assigned_agent_name || 'another agent'}</strong>. Sales staff cannot process orders for another agent&apos;s customer. Ask an Admin to reassign if needed.
+                    </span>
+                  </div>
+                )}
                 <LiveChatMatchCard
                   customerId={selectedCustomer.id}
                   fullName={`${selectedCustomer.firstName || ''} ${selectedCustomer.lastName || ''}`.trim()}
@@ -85,15 +108,42 @@ export function OrderLeftPanel({
                     {isSearchingCustomers && <CommandItem disabled>Searching...</CommandItem>}
                     {customerResults.length > 0 && (
                       <CommandGroup>
-                        {customerResults.map((c) => (
-                          <CommandItem
-                            key={c.id}
-                            value={`${c.firstName} ${c.lastName}`.toLowerCase()}
-                            onSelect={() => onCustomerSelect(c)}
-                          >
-                            {c.firstName} {c.lastName}
-                          </CommandItem>
-                        ))}
+                        {customerResults.map((c) => {
+                          const ownedByOther = Boolean(
+                            !isManagement &&
+                              c.assigned_agent_id &&
+                              userProfile?.id &&
+                              c.assigned_agent_id !== userProfile.id
+                          );
+                          return (
+                            <CommandItem
+                              key={c.id}
+                              value={`${c.firstName} ${c.lastName} ${c.id}`.toLowerCase()}
+                              onSelect={() => {
+                                if (!ownedByOther) onCustomerSelect(c);
+                              }}
+                              className={cn(
+                                'flex items-center justify-between gap-2',
+                                ownedByOther && 'opacity-60 cursor-not-allowed'
+                              )}
+                            >
+                              <span className="truncate">{c.firstName} {c.lastName}</span>
+                              {c.assigned_agent_name && (
+                                <span
+                                  className={cn(
+                                    'shrink-0 text-[10px] px-1.5 py-0.5 rounded inline-flex items-center gap-1',
+                                    ownedByOther
+                                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                      : 'bg-muted text-muted-foreground'
+                                  )}
+                                >
+                                  {ownedByOther && <Lock className="h-2.5 w-2.5" />}
+                                  {c.assigned_agent_name}
+                                </span>
+                              )}
+                            </CommandItem>
+                          );
+                        })}
                       </CommandGroup>
                     )}
                     {customerSearch.length > 0 && !isSearchingCustomers && (

@@ -81,7 +81,7 @@ async function applyOrderEditOrCreate(
     if (!action.customerId) throw new CopilotError('Link this Messenger chat to a customer account before creating an order.');
     const { data: cust } = await supabase
       .from('customers')
-      .select('full_name, mobile_number, address_line, city, province, assigned_agent_id, assigned_agent_name')
+      .select('full_name, mobile_number, address_line, city, province')
       .eq('id', action.customerId)
       .single();
     const orderItems = payload.items
@@ -117,9 +117,10 @@ async function applyOrderEditOrCreate(
     };
     const newId = await createOrder(supabase, values, {
       userId: caller.id,
-      salesPersonId: cust?.assigned_agent_id ? String(cust.assigned_agent_id) : caller.id,
-      salesPersonName: cust?.assigned_agent_name ? String(cust.assigned_agent_name) : caller.name,
-      callerIsManagement: true,
+      salesPersonId: caller.id,
+      salesPersonName: caller.name,
+      callerIsManagement: Boolean(caller.isManagement),
+      callerIsSales: !caller.isManagement,
     });
     return `Created new order ${shortOrderId(newId)} (${orderItems.map((i) => `${i.quantity}x ${i.productName}`).join(', ')})`;
   }

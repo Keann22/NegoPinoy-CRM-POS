@@ -60,15 +60,17 @@ export async function saveBusShipment(
   }
 
   let storeCredit = 0;
+  let customerAgentName: string | null = null;
   if (customerId) {
-    const { data: c } = await supabase.from('customers').select('store_credit').eq('id', customerId).single();
+    const { data: c } = await supabase.from('customers').select('store_credit, assigned_agent_name').eq('id', customerId).single();
     storeCredit = num(c?.store_credit);
+    customerAgentName = c?.assigned_agent_name ? String(c.assigned_agent_name) : null;
   }
   const candidates = shares.map((s) => toCandidate(rows.get(s.orderId)!, null));
   const result = busSfResult(candidates, shares, storeCredit, freeShipping);
   const trackingText = busTrackingText(busCompany, destination);
   const now = new Date().toISOString();
-  const agent = candidates.map((c) => c.salesPersonName).find(Boolean) || null;
+  const agent = customerAgentName || candidates.map((c) => c.salesPersonName).find(Boolean) || null;
   const customerName = candidates[0].customerName;
   const orderList = shares.map((s) => `#${shortOrder(s.orderId)}`).join(', ');
 

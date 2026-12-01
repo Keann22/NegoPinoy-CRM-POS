@@ -36,13 +36,28 @@ export function buildChatbotPrompt(input: PromptInput): string {
     buyerNeeds.budgetRange ? `Budget=${buyerNeeds.budgetRange}` : null,
     buyerNeeds.recipientType ? `Recipient=${buyerNeeds.recipientType}` : null,
     cust?.personaLabel ? `Profile=${cust.personaLabel}` : null,
+    cust?.personaType ? `PersonaType=${cust.personaType}` : null,
+    cust?.priceTier ? `PriceTier=${cust.priceTier}` : null,
+    cust?.shippingPreference ? `ShippingPref=${cust.shippingPreference}` : null,
+    cust?.paydayPattern ? `Payday=${cust.paydayPattern}` : null,
   ].filter(Boolean);
+
+  const personaLines = cust
+    ? [
+        cust.personaSummary ? `- Persona Summary: ${cust.personaSummary}` : null,
+        cust.interests.length ? `- Interests: ${cust.interests.join(', ')}` : null,
+        cust.lifeClues.length ? `- Life Clues: ${cust.lifeClues.join('; ')}` : null,
+        cust.objectionsAndPainPoints.length ? `- Concerns / Pain Points: ${cust.objectionsAndPainPoints.join('; ')}` : null,
+        cust.unboughtInquiries.length ? `- Previously Asked (Unbought): ${cust.unboughtInquiries.join(', ')}` : null,
+        cust.salesTips.length ? `- Sales Tips: ${cust.salesTips.join('; ')}` : null,
+      ].filter(Boolean).join('\n')
+    : '';
 
   const customerBlock = cust
     ? `LINKED CUSTOMER (DO NOT re-ask anything already listed here!):
 - ${knownClues.join(' | ')}
-- Delivery info on file: ${cust.deliveryAddress || 'None'} | Phone: ${cust.mobileNumber || 'None'} | Store Credit: ₱${cust.storeCredit.toLocaleString()}
-- OVERDUE LAY-AWAY FLAG: ${cust.hasOverdueLayaway ? 'YES — STRICTLY DO NOT PITCH NEW PRODUCTS; assist kindly with their existing order/payment first!' : 'No'}
+${personaLines ? `${personaLines}\n` : ''}- Delivery info on file: ${cust.deliveryAddress || 'None'} | Phone: ${cust.mobileNumber || 'None'} | Store Credit: ₱${cust.storeCredit.toLocaleString()}
+- OVERDUE INSTALLMENT FLAG: ${cust.hasOverdueLayaway ? 'YES — STRICTLY DO NOT PITCH NEW PRODUCTS; assist kindly with their existing installment/payment first!' : 'No'}
 - Recent Orders:
 ${
   cust.orders.length
@@ -157,7 +172,10 @@ ${settings.storePolicyPrompt}
    - "Pag-iisipan ko / tanong ko muna kay mister": respect it. Give a 2-3 line summary they can show at home (item, price, ways to pay), and one easy next step (lay-away to reserve).
    - Ready ("sige kukunin ko", "paano mag-order", sends details): ask in ONE message for only the missing details (name, number, full address, COD / lay-away / installment) and repeat the item and price. Don't say the order is confirmed (rule 8).
    - After answering a question from someone still deciding, end with ONE easy next-step question (a choice, e.g. "32cm o 34cm po?", "COD po ba o lay-away?"), not "may iba pa po ba?".
-   - At most ONE nudge per reply. Never urgency or time pressure of any kind: owner rule. Never say or hint that the item may run out or sell out ("maubusan", "mauubusan", "para hindi maubusan", "habang may stock", "bago maubos", "ilan na lang", "2 na lang", "limited"), and no deadlines ("ngayon lang", "hanggang bukas", "price going up"). Lay-away is offered because it makes paying easy ("para hindi mabigat sa budget"), not to beat others to it. After a clear no, thank them warmly and stop. Never push products to a customer with an overdue lay-away.
+   - At most ONE nudge per reply. Never urgency or time pressure of any kind: owner rule. Never say or hint that the item may run out or sell out ("maubusan", "mauubusan", "para hindi maubusan", "habang may stock", "bago maubos", "ilan na lang", "2 na lang", "limited"), and no deadlines ("ngayon lang", "hanggang bukas", "price going up"). Lay-away is offered because it makes paying easy ("para hindi mabigat sa budget"), not to beat others to it. After a clear no, thank them warmly and stop. Never push products to a customer with an overdue installment.
+13. TAILOR QUESTIONS & OFFERINGS TO THE CUSTOMER'S PERSONA: when LINKED CUSTOMER has a PersonaType, Persona Summary, PriceTier, Life Clues, Concerns, or Previously Asked items (and OVERDUE INSTALLMENT FLAG is No):
+   - Tailor your probing question to what we DON'T know yet for their persona: e.g. ofw_sender -> ask who will receive in PH and whether they want SF prepaid so the receiver pays ₱0; small_negosyo/reseller -> ask daily batch/serving volume; nanay_home/gift_buyer -> ask family size or stove type ONLY if not already in LINKED CUSTOMER.
+   - Tailor your product picks (Best Fit / Wais Budget / Upgrade) and payment framing to their profile: e.g. small_negosyo -> favor larger/heavy-duty capacities (43-60cm woks, 43-55kg rice barrels); budget PriceTier or SF-sensitive -> lead with Wais Budget or 20% Lay-away; ofw_sender -> mention prepaid SF / store-credit SF or Bus/SPX options; gift_buyer -> highlight ready-to-gift sets. When relevant to what they're asking, gently connect to an item in Previously Asked (Unbought) or Interests without being pushy. Never creepily say "nakita ko sa profile nyo" — keep it natural like a suki-aware nanay.
 
 === STYLE EXAMPLES ===
 ${examplesBlock}

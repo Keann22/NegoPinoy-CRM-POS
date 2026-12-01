@@ -68,11 +68,14 @@ async function latestMetaAssignee(supabase: SupabaseClient, psid: string): Promi
     .from('conversation_logs')
     .select('message_text')
     .eq('customer_psid', psid)
-    .ilike('message_text', 'This chat was assigned to % through an automation%')
+    .or('message_text.ilike.This chat was assigned to % through an automation%,message_text.ilike.% assigned this conversation to %')
     .order('created_at', { ascending: false })
     .limit(1);
-  const m = data?.[0]?.message_text?.match(/assigned to (.+?) through an automation/i);
-  return m ? m[1].trim() : null;
+  const txt = data?.[0]?.message_text || '';
+  const mAuto = txt.match(/This chat was assigned to (.+?) through an automation/i);
+  if (mAuto) return mAuto[1].trim();
+  const mManual = txt.match(/^.+? assigned this conversation to (.+?)\.?$/i);
+  return mManual ? mManual[1].trim() : null;
 }
 
 /** Did this chat's customer place an order since the conversation started? */
@@ -181,10 +184,41 @@ export async function runFollowupScan(
         }
         throw e;
       }
+      // CRM customer owner ALWAYS wins; fall back to Meta assignee only when unassigned.
+      const { data: custOwner } = await supabase
+        .from('customers')
+        .select('id, assigned_agent_id, assigned_agent_name')
+        .eq('psid', c.customer_psid)
+        .maybeSingle();
       const metaAgent = await latestMetaAssignee(supabase, c.customer_psid);
-      const agent = matchMetaAgent(metaAgent, salesPeople);
+      let agent = null as (typeof salesPeople)[number] | null;
+      let assignedIds: string[] = [];
+      let assignedName: string | null = null;
+
+      if (custOwner?.assigned_agent_id) {
+        agent = salesPeople.find((p) => p.ids.includes(String(custOwner.assigned_agent_id))) ?? null;
+        assignedIds = agent ? agent.ids : [String(custOwner.assigned_agent_id)];
+        assignedName = agent?.name ?? (custOwner.assigned_agent_name ? String(custOwner.assigned_agent_name) : null);
+      } else {
+        agent = matchMetaAgent(metaAgent, salesPeople);
+        assignedIds = agent?.ids ?? [];
+        assignedName = agent?.name ?? null;
+        if (!opts.dryRun && custOwner?.id && agent) {
+          await supabase
+            .from('customers')
+            .update({
+              assigned_agent_id: agent.ids[0],
+              assigned_agent_name: agent.name,
+              assigned_source: 'meta_auto',
+              assigned_at: new Date().toISOString(),
+            })
+            .eq('id', custOwner.id)
+            .is('assigned_agent_id', null);
+        }
+      }
+
       if (opts.dryRun) {
-        result.previews.push({ name: c.customer_name, stage: useStage, reason, customerSaid: customerText, draft, metaAgent, assignedTo: agent?.name ?? null });
+        result.previews.push({ name: c.customer_name, stage: useStage, reason, customerSaid: customerText, draft, metaAgent, assignedTo: assignedName });
         result.created++;
         continue;
       }
@@ -195,7 +229,7 @@ export async function runFollowupScan(
         {
           ...base,
           meta_agent_name: metaAgent,
-          assigned_user_ids: agent?.ids ?? [],
+          assigned_user_ids: assignedIds,
           reason,
           customer_said: customerText.slice(0, 600),
           draft,

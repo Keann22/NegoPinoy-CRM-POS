@@ -272,7 +272,7 @@ export async function listRtsPrompts(
 ): Promise<RtsDecisionPrompt[]> {
   const { data, error } = await supabase
     .from('customer_returns')
-    .select('*, customer_return_items(product_name, qty), orders!customer_returns_order_id_fkey(sales_person_name, customers(full_name))')
+    .select('*, customer_return_items(product_name, qty), orders!customer_returns_order_id_fkey(sales_person_name, customers(full_name, assigned_agent_name))')
     .eq('status', 'open').eq('source', 'rts').is('decided_at', null);
   if (error) throw error;
   const now = Date.now();
@@ -281,7 +281,7 @@ export async function listRtsPrompts(
     .filter((r: any) => !isHoldActive(r, now))
     .filter((r: any) => !r.ask_again_at || new Date(r.ask_again_at).getTime() <= now)
     .filter((r: any) => {
-      const agent = String(r.orders?.sales_person_name || '').trim().toLowerCase();
+      const agent = String(r.orders?.customers?.assigned_agent_name || r.orders?.sales_person_name || '').trim().toLowerCase();
       // Clock runs from when sales was first asked (the case opening), not from a later "parcel here".
       const askedAt = new Date(r.created_at).getTime();
       if (agent && agent === me) return true;
@@ -293,7 +293,7 @@ export async function listRtsPrompts(
       caseNo: Number(r.case_no),
       orderId: r.order_id,
       customerName: r.orders?.customers?.full_name || 'Customer',
-      salesPersonName: r.orders?.sales_person_name || null,
+      salesPersonName: r.orders?.customers?.assigned_agent_name || r.orders?.sales_person_name || null,
       items: (r.customer_return_items || []).map((i: any) => `${i.qty}× ${i.product_name}`).join(', '),
       loggedAt: r.arrived_at || r.created_at,
       waitingCustomerAt: r.waiting_customer_at,

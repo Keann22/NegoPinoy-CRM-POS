@@ -114,7 +114,7 @@ export async function listActiveFlags(supabase: SupabaseClient, productIds?: str
  */
 export async function getWaitingLines(supabase: SupabaseClient, productIds: string[]): Promise<WaitingLine[]> {
   if (productIds.length === 0) return [];
-  const orderCols = 'id, status, order_date, sales_person_name, customer_id, amount_paid, total_amount, customers(full_name)';
+  const orderCols = 'id, status, order_date, sales_person_name, customer_id, amount_paid, total_amount, customers(full_name, assigned_agent_name)';
   const [lines, issues] = await Promise.all([
     supabase.from('order_items')
       .select(`product_id, quantity, is_packed, orders!inner(${orderCols})`)
@@ -132,7 +132,7 @@ export async function getWaitingLines(supabase: SupabaseClient, productIds: stri
     if (prev) { prev.qty += qty; return; }
     out.set(key, {
       orderId: o.id, productId, qty, orderStatus: o.status, orderDate: o.order_date,
-      agent: o.sales_person_name || null, customerName: o.customers?.full_name || 'Customer',
+      agent: o.customers?.assigned_agent_name || o.sales_person_name || null, customerName: o.customers?.full_name || 'Customer',
       customerId: o.customer_id || null, paid: Number(o.amount_paid) || 0, total: Number(o.total_amount) || 0, fromOs,
     });
   };

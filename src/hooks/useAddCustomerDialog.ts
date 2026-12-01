@@ -5,6 +5,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
 import { useToast } from "@/hooks/use-toast";
+import { useUserProfile } from "@/hooks/useUserProfile";
 import { createClient } from "@/lib/supabase/client";
 import { useAddressData } from '@/lib/address-data';
 
@@ -35,6 +36,7 @@ export interface UseAddCustomerDialogProps {
 export function useAddCustomerDialog(props: UseAddCustomerDialogProps) {
   const [internalOpen, setInternalOpen] = useState(false);
   const { toast } = useToast();
+  const { userProfile } = useUserProfile();
 
   const isControlled = props.open !== undefined && props.onOpenChange !== undefined;
   const open = isControlled ? props.open : internalOpen;
@@ -218,10 +220,26 @@ export function useAddCustomerDialog(props: UseAddCustomerDialogProps) {
           data = result.data;
           error = result.error;
         } else {
+          const isManagement = userProfile?.roles.some((r: string) => ['Admin', 'Owner'].includes(r));
+          const isSales = userProfile?.roles.some((r: string) => r === 'Sales');
+          const agentName = userProfile
+            ? (`${userProfile.firstName} ${userProfile.lastName}`.trim() || userProfile.email)
+            : null;
+          const assignmentFields =
+            userProfile && isSales && !isManagement
+              ? {
+                  assigned_agent_id: userProfile.id,
+                  assigned_agent_name: agentName,
+                  assigned_source: 'first_order',
+                  assigned_at: new Date().toISOString(),
+                  assigned_by_name: agentName,
+                }
+              : {};
           const result = await supabase
             .from('customers')
             .insert({
               ...customerPayload,
+              ...assignmentFields,
               suki_tier: 'NEWBIE',
             })
             .select()

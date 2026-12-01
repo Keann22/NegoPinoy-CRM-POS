@@ -60,7 +60,15 @@ export const orderSchema = z.object({
 
 export type OrderFormValues = z.infer<typeof orderSchema>;
 
-export type Customer = { id: string; firstName: string; lastName: string; [key: string]: any; };
+export type Customer = {
+  id: string;
+  firstName: string;
+  lastName: string;
+  assigned_agent_id?: string | null;
+  assigned_agent_name?: string | null;
+  assigned_source?: string | null;
+  [key: string]: any;
+};
 
 export type StockBatch = {
   batchId: string;

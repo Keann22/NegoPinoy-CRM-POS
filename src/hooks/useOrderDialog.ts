@@ -150,7 +150,9 @@ export function useOrderDialog(props: UseOrderDialogProps) {
                     setSelectedCustomer({
                         id: data.id,
                         firstName: data.full_name?.split(' ')[0] || '',
-                        lastName: data.full_name?.split(' ').slice(1).join(' ') || ''
+                        lastName: data.full_name?.split(' ').slice(1).join(' ') || '',
+                        assigned_agent_id: data.assigned_agent_id ?? null,
+                        assigned_agent_name: data.assigned_agent_name ?? null,
                     });
                 }
             };
@@ -301,6 +303,8 @@ export function useOrderDialog(props: UseOrderDialogProps) {
                 userId: user?.uid ?? '',
                 salesPersonId: userProfile.id,
                 salesPersonName: `${userProfile.firstName} ${userProfile.lastName}`.trim() || userProfile.email,
+                callerIsManagement: isManagement,
+                callerIsSales: userProfile.roles.some((r: string) => r === 'Sales'),
                 selectedCustomerStoreCredit: selectedCustomer?.store_credit,
                 selectedCustomerId: selectedCustomer?.id,
             });
@@ -342,6 +346,15 @@ export function useOrderDialog(props: UseOrderDialogProps) {
     async function handleEditSubmit(values: OrderFormValues) {
         if (!userProfile || !supabase || !isEditing) {
             toast({ variant: "destructive", title: "Authentication or Database error", description: "Could not update order." });
+            return;
+        }
+        const ownerId = selectedCustomer?.assigned_agent_id;
+        if (!isManagement && ownerId && ownerId !== userProfile.id) {
+            toast({
+                variant: "destructive",
+                title: "Customer assigned to another agent",
+                description: `This customer is assigned to ${selectedCustomer?.assigned_agent_name || 'another sales agent'}. Ask an Admin to reassign if needed.`,
+            });
             return;
         }
 

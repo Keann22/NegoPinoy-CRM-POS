@@ -26,11 +26,11 @@ interface ShipmentRow {
   sf_extra: number | string;
   balance_after: number | string | null;
   ask_again_at: string | null;
-  customers: { full_name: string | null; store_credit?: number | string | null } | null;
+  customers: { full_name: string | null; store_credit?: number | string | null; assigned_agent_name?: string | null } | null;
   bus_shipment_orders: { order_id: string }[] | null;
 }
 
-const SELECT = '*, customers(full_name, store_credit), bus_shipment_orders(order_id)';
+const SELECT = '*, customers(full_name, store_credit, assigned_agent_name), bus_shipment_orders(order_id)';
 const numOrNull = (v: unknown) => (v == null || v === '' ? null : Number(v));
 
 /** Every recorded trip, newest first (a few a week, so all of them fit). */
@@ -87,7 +87,7 @@ export async function listBusSfPrompts(
     .filter((r) => !settled.has(r.id))
     .filter((r) => !r.ask_again_at || new Date(r.ask_again_at).getTime() <= now)
     .filter((r) => {
-      const agent = String(r.sales_person_name || '').trim().toLowerCase();
+      const agent = String(r.customers?.assigned_agent_name || r.sales_person_name || '').trim().toLowerCase();
       return agent ? agent === me : caller.isManagement;
     })
     .map((r) => {
@@ -104,7 +104,7 @@ export async function listBusSfPrompts(
         destination: r.destination,
         fee: Number(r.fee),
         shippedAt: r.shipped_at,
-        salesPersonName: r.sales_person_name,
+        salesPersonName: r.customers?.assigned_agent_name || r.sales_person_name,
       };
     });
 }

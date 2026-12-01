@@ -36,6 +36,13 @@ export interface RetrievedCustomerProfile {
   personaLabel: string | null;
   personaSummary: string | null;
   interests: string[];
+  priceTier: string | null;
+  shippingPreference: string | null;
+  paydayPattern: string | null;
+  lifeClues: string[];
+  objectionsAndPainPoints: string[];
+  unboughtInquiries: string[];
+  salesTips: string[];
   hasOverdueLayaway: boolean;
   orders: CustomerOrderContextItem[];
 }
@@ -68,7 +75,7 @@ export async function loadCustomerContext(
   const [profileRes, ordersRes] = await Promise.all([
     supabase
       .from('customer_profiles')
-      .select('persona_type, persona_label, summary, interests, next_action_type')
+      .select('persona_type, persona_label, summary, interests, buying_style, life_clues, objections_and_pain_points, unbought_inquiries, sales_tips, next_action_type')
       .eq('customer_id', customerId)
       .maybeSingle(),
     supabase
@@ -106,21 +113,42 @@ export async function loadCustomerContext(
     };
   });
 
-  const hasOverdueLayaway =
-    profileRes.data?.next_action_type === 'payment_followup' ||
-    orders.some(
-      (o) =>
-        o.paymentMethod === 'Lay-away' &&
-        o.balanceDue > 0 &&
-        o.nextDueDate !== null &&
-        o.nextDueDate < today &&
-        !['Shipped', 'Completed', 'Delivered', 'Returned'].includes(o.status)
-    );
+  // Owner 2026-12-01: Lay-away is flexible and okay to pitch; only overdue Installments block pitching.
+  const hasOverdueLayaway = orders.some(
+    (o) =>
+      o.paymentMethod === 'Installment' &&
+      o.balanceDue > 0 &&
+      o.nextDueDate !== null &&
+      o.nextDueDate < today &&
+      !['Shipped', 'Completed', 'Delivered', 'Returned'].includes(o.status)
+  );
 
   // Strip internal SPX rider reminder if address/note ever references it.
   const addressParts = [custRow.address_line, custRow.city, custRow.province]
     .filter((v) => v && !SPX_DEFAULT_RIDER_RE.test(String(v)))
     .map(String);
+
+  const buyingStyle = (profileRes.data?.buying_style && typeof profileRes.data.buying_style === 'object'
+    ? profileRes.data.buying_style
+    : {}) as Record<string, unknown>;
+  const rawClues = Array.isArray(profileRes.data?.life_clues) ? profileRes.data.life_clues : [];
+  const lifeClues = rawClues
+    .map((c) => (c && typeof c === 'object' ? String((c as Record<string, unknown>).clue || '').trim() : String(c || '').trim()))
+    .filter(Boolean)
+    .slice(0, 4);
+  const rawUnbought = Array.isArray(profileRes.data?.unbought_inquiries) ? profileRes.data.unbought_inquiries : [];
+  const unboughtInquiries = rawUnbought
+    .map((u) => (u && typeof u === 'object' ? String((u as Record<string, unknown>).item || '').trim() : String(u || '').trim()))
+    .filter(Boolean)
+    .slice(0, 4);
+  // buying_style is saved camelCase (customer-profile-service writes CustomerBuyingStyle);
+  // snake_case is only the AI's raw JSON shape, kept as a fallback.
+  const styleStr = (camel: string, snake: string): string | null => {
+    const v = buyingStyle[camel] ?? buyingStyle[snake];
+    return typeof v === 'string' && v.trim() ? v.trim() : null;
+  };
+  const toList = (v: unknown, max: number) =>
+    Array.isArray(v) ? v.map((x) => String(x || '').trim()).filter(Boolean).slice(0, max) : [];
 
   return {
     id: customerId,
@@ -137,7 +165,14 @@ export async function loadCustomerContext(
     personaType: profileRes.data?.persona_type ? String(profileRes.data.persona_type) : null,
     personaLabel: profileRes.data?.persona_label ? String(profileRes.data.persona_label) : null,
     personaSummary: profileRes.data?.summary ? String(profileRes.data.summary) : null,
-    interests: Array.isArray(profileRes.data?.interests) ? profileRes.data.interests.map(String) : [],
+    interests: toList(profileRes.data?.interests, 5),
+    priceTier: styleStr('priceTier', 'price_tier'),
+    shippingPreference: styleStr('shippingPreference', 'shipping_preference'),
+    paydayPattern: styleStr('paydayPattern', 'payday_pattern'),
+    lifeClues,
+    objectionsAndPainPoints: toList(profileRes.data?.objections_and_pain_points, 4),
+    unboughtInquiries,
+    salesTips: toList(profileRes.data?.sales_tips, 3),
     hasOverdueLayaway,
     orders,
   };

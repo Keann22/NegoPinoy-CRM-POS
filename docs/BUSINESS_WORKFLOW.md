@@ -537,15 +537,15 @@ receipt). One save:
   Personas (+5)"** batch builder). Overdue lay-aways automatically force
   `payment_followup` with zero product pitches, and staff can mark a persona
   **Tama** or **Correct** (`staff_correction_note` feeds into future refreshes).
-- **Phase 2 (built 2026-11-25): automatic continuous updates + full order backfill.**
+- **Phase 2 (built 2026-11-25; tuned 2026-12-01): automatic continuous updates + full order backfill.**
   Database triggers on `orders`, `payments`, and incoming customer Messenger
   messages (`conversation_logs`) automatically mark `customer_profiles.needs_refresh = true`.
   Profiles stay updated via three paths: (1) **on-view auto-refresh** when staff
   open a customer in Live Chat or Customer Detail (auto-builds missing POS
-  personas or refreshes stale ones once per session), (2) **daily cron refresh**
+  personas or refreshes stale ones once per session), (2) **twice-daily cron refresh**
   (`/api/cron/refresh-customer-profiles` and piggybacked onto
-  `/api/cron/recount-reminder`), and (3) **full order-customer backfill**
-  (`scripts/backfill-customer-personas.ts`, 2,705/2,705 order customers profiled: 2,349 Gemini + 356 heuristic fallback after AI Studio credits depleted; `--retry-fallback` ready once topped up). Also `listCustomerProfiles` now paginates past the 1,000-row cap.
+  `/api/cron/recount-reminder` at 35/run = up to 70/day, reserving 40% for new buyers & auto-healing fallbacks; `orders` trigger narrowed 2026-12-01), and (3) **full order-customer backfill**
+  (`scripts/backfill-customer-personas.ts`, including `--retry-fallback` and `--dirty`; all 352 fallback personas & 320 dirty profiles cleared 2026-12-01 -> 2,775 profiles on `gemini-2.5-flash`). Also `listCustomerProfiles` now paginates past the 1,000-row cap.
 
 - **Fixed in testing (2026-11-25, released 151d8d9):** the SPX rider note that
   Verify Shipping puts on every order ("Kuya wag nyo po sabihin na galing
@@ -745,6 +745,14 @@ How it works (built 2026-11-20):
   2026-11-26).
   **Print list** prints the tab as filtered on screen (e.g. Ready to pack → OK to
   ship only) as a table with a tick box per order, for the warehouse.
+- **Auto-complete when the order is booked or shipped (owner, 2026-11-30).**
+  When an order moves to `For Pick-up`, `Shipped`, `Delivered`, `Completed`,
+  `Payment Received (COD)`, or `Returned`, open non-`put_back` tasks and notes
+  on that order (like "Please pick and book") are automatically marked **Done**
+  by `System` (`trg_zz_order_auto_complete_tasks` in
+  `scripts/migrations/2026-11-30_auto_complete_fulfilled_order_tasks.sql`) so
+  staff don't leave already-booked/shipped tasks open. (Cancelled orders are
+  already closed by `trg_zz_order_cancel_cleanup`.)
 
 ## Put back the pieces of a cancelled order & cancellation work-chain (owner, 2026-11-23; updated 2026-11-27)
 
@@ -1289,3 +1297,21 @@ How it works (built 2026-12-01):
 - **Staff see only their own activity**, automatically combined across all accounts belonging to the same person (e.g. Jas's three accounts, Tess's two, Edric's two). **Owners/Admins** can view **All Inventory Staff** (default), **My Activity**, or any individual staff member.
 - Covers existing warehouse actions retroactively: picking (`Picked`, `Picked (with issue)`, OS items, borrowed stock, resolved issues), Second Check (`Photo`), packing (`Packed`, `For Shipping`, `Shipped`), receiving and stock adjustments, shelf counts (Guardian, Recount/Pabilang, Picker, Procurement Sheet) with shelf-match scoring, manual `3C ⇄ 4A` transfers, customer & supplier return events, tasks & notes done/replied, and bus shipments.
 - **Confidentiality:** supplier names, unit costs, refund amounts, and receipt photos are excluded server-side (`GET /api/inventory/activity`).
+
+## Sales AI Transition & Silent Baseline Scorecard (owner, 2026-11-30; phase 1 built)
+
+- **Why:** As Meta AI, the Wais na Nanay inquiry chatbot, and the Messenger AI Copilot absorb routine Q&A and CRM encoding, sales agents shift from chat clerks to **Suki Account Managers** (2–4 full-cycle agents, shared Business Suite inbox with Meta auto-assignment + agent-owned orders).
+- **Copilot Queue Is Not Graded:** `/dashboard/approval-queue` and AI Checks are strictly time-savers and AI training tools — sales are **never** graded on clicking `✓ Tama / ✎ Edit / ✗ Mali` so they never rubber-stamp live orders or corrupt AI accuracy. Owners can use **Clear Stale (> 24h)** to clear untouched dry-run cards cleanly without affecting accuracy or mistake lessons.
+- **Owner-Only Silent Baseline (Reports → Sales Scorecard, `GET /api/reports/sales-performance`):** Hidden from Sales & Inventory (`403`) during the 2–4 week calibration baseline before exposing self-service metrics or adjusting incentives. Tracks:
+  1. **Volume & Current Incentive Reference:** shipped sales (`salesAmount()` excl. SF), AOV, Big Items (`₱1,600+` excl. Gold/Jewelry category — never excluding `"Gold"` color variants), Perfume Kits (`₱100/kit`), and current ladderized estimate (`0.4% ≥ ₱310k` + Big Items `₱130k / +₱65k @ 2%/3%/3.5%`). Incentive rules stay unchanged until AI auto-send and Copilot pop-ups actively reduce workload.
+  2. **Receivables & *Hulugan* Health (3-Band):** **Unshipped Lay-away AR** and **Delivered Installment AR** are shown in separate columns so stale historical balances don't distort lay-away health. Bands: **Green** (not past `next_due_date`, or paid ≤ 30 days), **Amber / Needs Nudge** (1–14 days past due or 31–45 days silent), **Red / Stalled** (15+ days past due or 46+ days silent). Also tracks period collections, lay-away completion rate (30–180d cohort), and drill-down rows.
+  3. **Customer Retention (Suki):** repeat-buyer order share, 90-day post-layaway re-order rate, cancel/RTS rate, and **Finished Lay-aways Ready to Re-Pitch** (completed last 60d with no new order yet).
+  4. **Chat Handover & Task Responsiveness:** reply speed after Meta AI transfers (`"Your AI agent transferred this chat to you…"`) measured strictly during shifting hours (**8:00 AM – 9:00 PM PH**), open `< 24h` vs. missed `> 24h` unanswered transfers (with **Open Chat** links for owner spot-checks), and internal `staff_tasks` turnaround.
+
+## Customer-account sales assignment (owner, 2026-12-01; built 2026-12-01)
+
+- **Assigned for life on the customer account:** Every customer belongs to one assigned Sales Agent (`customers.assigned_agent_id` / `assigned_agent_name`). Sales staff do not touch or process orders for customers assigned to another sales agent (blocked in New Order, Edit Order, Customer Detail, and Layaway Review).
+- **Auto-assigned by Meta (sticky):** When Meta Business Suite logs `"This chat was assigned to <Name> through an automation."` or `"<Who> assigned this conversation to <Name>."`, the database trigger (`trg_auto_assign_customer_from_meta`) maps the Meta alias (`meta_agent_aliases`) and stamps `customers.assigned_agent_id` **only when `assigned_agent_id IS NULL`**. Once a customer has a CRM owner, Meta never overwrites it.
+- **Past sales agents (owner, 2026-12-01):** Joan Marquina Acosta, Paula Hernandez Andal, Lyzel Marquez (also "Lyzel M. Hernandez", "Lyzel Marquez-Hernandez"), "mh dv", Chael Bean-Sta Ana and Reynaldo Magbitang Jr no longer work here. They are left out of `meta_agent_aliases` on purpose, so customers Meta last gave them stay unassigned until a current agent is assigned by Meta, makes their first order, or an owner assigns them.
+- **Admin/Owner-only reassignment:** Only Admins/Owners can assign or reassign a customer (`PATCH /api/customers/assignment`, Customer CRM, Customer Detail, and Live Chat dossier). Reassigning writes an audit row (`customer_assignment_logs`) and optionally transfers **open/unshipped** orders and pending Copilot/follow-up cards to the new owner; historical shipped, completed, cancelled, and returned orders are **never** altered so past commissions never shift.
+- **CRM customer owner wins all routing:** Messenger AI Copilot checks, 24-hour chat follow-ups, ship holds, pick-skips, RTS returns, Out at Supplier prompts, Bus SF prompts, order notes to `"Sales agent"`, and new orders all route to the customer's CRM owner first (falling back to the order's `sales_person_name` or Meta assignee only when unassigned).

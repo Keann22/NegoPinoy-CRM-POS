@@ -98,7 +98,7 @@ export async function buildAllPrompts(supabase: SupabaseClient): Promise<Supplie
   const orderIds = Array.from(new Set(left.map((x) => x.orderId)));
   const { data: orders, error } = await supabase
     .from('orders')
-    .select('id, status, order_date, sales_person_name, customer_id, amount_paid, total_amount, customers(full_name), order_items(product_id, quantity)')
+    .select('id, status, order_date, sales_person_name, customer_id, amount_paid, total_amount, customers(full_name, assigned_agent_name), order_items(product_id, quantity)')
     .in('id', orderIds);
   if (error) throw error;
   const orderById = new Map((orders || []).map((o: any) => [o.id, o]));
@@ -113,7 +113,7 @@ export async function buildAllPrompts(supabase: SupabaseClient): Promise<Supplie
     const stillOnOrder = (o.order_items || []).some((i: any) => i.product_id === f.productId);
     const line: WaitingLine = {
       orderId, productId: f.productId, qty: 0, orderStatus: o.status, orderDate: o.order_date,
-      agent: o.sales_person_name || null, customerName: o.customers?.full_name || 'Customer',
+      agent: o.customers?.assigned_agent_name || o.sales_person_name || null, customerName: o.customers?.full_name || 'Customer',
       customerId: o.customer_id || null, paid, total, fromOs: false,
     };
     if (o.status === 'Cancelled' && paid > 0.009) {

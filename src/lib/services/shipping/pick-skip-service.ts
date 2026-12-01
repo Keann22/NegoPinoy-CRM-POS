@@ -27,7 +27,7 @@ interface SkipRow {
 }
 interface OrderRow {
   id: string; status: string; sales_person_name: string | null;
-  customers?: { full_name: string | null } | { full_name: string | null }[] | null;
+  customers?: { full_name: string | null; assigned_agent_name?: string | null } | { full_name: string | null; assigned_agent_name?: string | null }[] | null;
 }
 
 const one = <T,>(v: T | T[] | null | undefined): T | null => (Array.isArray(v) ? v[0] ?? null : v ?? null);
@@ -128,7 +128,7 @@ export async function listPickQuestions(
   const ids = rows.map((r) => r.order_id);
   for (let i = 0; i < ids.length; i += 150) {
     const { data: o, error: e2 } = await supabase.from('orders')
-      .select('id, status, sales_person_name, customers(full_name)').in('id', ids.slice(i, i + 150));
+      .select('id, status, sales_person_name, customers(full_name, assigned_agent_name)').in('id', ids.slice(i, i + 150));
     if (e2) throw e2;
     ((o || []) as unknown as OrderRow[]).forEach((x) => orders.set(x.id, x));
   }
@@ -139,7 +139,7 @@ export async function listPickQuestions(
   for (const r of rows) {
     const o = orders.get(r.order_id);
     if (!o || !NOT_PICKED_STATUSES.includes(o.status)) continue;
-    const agent = (o.sales_person_name || '').trim();
+    const agent = (one(o.customers)?.assigned_agent_name || o.sales_person_name || '').trim();
     const mine = !!agent && agent.toLowerCase() === me;
     const overdue = r.created_at <= ownerCutoff;
     if (!mine && !(caller.isManagement && (!agent || overdue))) continue;

@@ -21,6 +21,10 @@ export interface CustomerProfileData {
   sukiTier?: string;
   facebookProfileLink?: string;
   storeCredit?: number;
+  assignedAgentId?: string | null;
+  assignedAgentName?: string | null;
+  assignedSource?: string | null;
+  assignedAt?: string | null;
 }
 
 export interface CustomerPaymentRecord {
@@ -76,6 +80,10 @@ export function useCustomerDetail(customerId: string) {
             sukiTier: custData.suki_tier,
             facebookProfileLink: custData.facebook_profile_link,
             storeCredit: custData.store_credit,
+            assignedAgentId: custData.assigned_agent_id ?? null,
+            assignedAgentName: custData.assigned_agent_name ?? null,
+            assignedSource: custData.assigned_source ?? null,
+            assignedAt: custData.assigned_at ?? null,
           });
         }
 

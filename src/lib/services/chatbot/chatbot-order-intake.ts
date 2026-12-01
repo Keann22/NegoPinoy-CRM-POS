@@ -84,7 +84,7 @@ export function mergeOrderIntakeDraft(
 export async function createPosOrderFromChatbotReply(
   supabase: SupabaseClient,
   replyId: string,
-  caller: { id: string; name: string },
+  caller: { id: string; name: string; isManagement?: boolean },
   opts: { ackSupplierFlags?: boolean } = {}
 ): Promise<{ orderId: string; shortId: string }> {
   const { data: reply, error } = await supabase
@@ -184,6 +184,8 @@ export async function createPosOrderFromChatbotReply(
     userId: caller.id,
     salesPersonId: caller.id,
     salesPersonName: caller.name,
+    callerIsManagement: Boolean(caller.isManagement),
+    callerIsSales: !caller.isManagement,
   });
   if (withAck.agreedProductIds.length > 0) {
     await recordAgreedOnOrder(supabase, orderId, withAck.agreedProductIds, caller.name);

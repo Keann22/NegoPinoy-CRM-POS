@@ -22,6 +22,7 @@ import { DiscrepancyReport } from '@/components/dashboard/reports/discrepancy-re
 import { ComplianceReport } from '@/components/dashboard/reports/compliance-report';
 import { PurchasesReport } from '@/components/dashboard/reports/purchases-report';
 import { MissingTrackingReport } from '@/components/dashboard/reports/missing-tracking-report';
+import { SalesPerformanceReport } from '@/components/dashboard/reports/sales-performance-report';
 import { parseDateParam, formatDateParam } from '@/lib/services/report-orders-service';
 
 function ReportsContent() {
@@ -100,6 +101,7 @@ function ReportsContent() {
           <TabsList className="flex-wrap h-auto">
             {isManagement && <TabsTrigger value="pnl-statement">P&L Statement</TabsTrigger>}
             {isManagement && <TabsTrigger value="sales">Sales by Person</TabsTrigger>}
+            {isManagement && <TabsTrigger value="sales-scorecard">Sales Scorecard</TabsTrigger>}
             {(isManagement || isSales) && <TabsTrigger value="commissions">Commissions</TabsTrigger>}
 
             {(isManagement || isSales || isInventory) && (
@@ -153,6 +155,12 @@ function ReportsContent() {
         {isManagement && (
           <TabsContent value="sales">
             <SalesReport date={date} setDate={handleDateChange} />
+          </TabsContent>
+        )}
+
+        {isManagement && (
+          <TabsContent value="sales-scorecard">
+            <SalesPerformanceReport date={date} setDate={handleDateChange} />
           </TabsContent>
         )}
 

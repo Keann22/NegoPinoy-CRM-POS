@@ -179,7 +179,7 @@ export async function buildBurstContext(
     await Promise.all([
       supabase
         .from('customers')
-        .select('id, full_name, mobile_number, address_line, city, province, store_credit')
+        .select('id, full_name, mobile_number, address_line, city, province, store_credit, assigned_agent_id, assigned_agent_name')
         .eq('psid', burst.psid)
         .maybeSingle(),
       supabase
@@ -290,15 +290,31 @@ export async function buildBurstContext(
     .slice(0, 25)
     .map(({ id, name, sellingPrice, shelfStock }) => ({ id, name, sellingPrice, shelfStock }));
 
+  // CRM customer owner ALWAYS wins over order fallback.
+  const crmAgentId = custRow?.assigned_agent_id ? String(custRow.assigned_agent_id).trim() : '';
+  const crmAgentName = custRow?.assigned_agent_name ? String(custRow.assigned_agent_name).trim().toLowerCase() : '';
+  const crmPerson = crmAgentId
+    ? staffPeople.find((p) => p.key.split(',').includes(crmAgentId))
+    : crmAgentName
+    ? staffPeople.find((p) => p.name.trim().toLowerCase() === crmAgentName)
+    : undefined;
+
   const targetAgent = salesNames[0]?.trim().toLowerCase() || '';
-  const matchedPerson = targetAgent
+  const orderPerson = !crmPerson && targetAgent
     ? staffPeople.find((p) => p.name.trim().toLowerCase() === targetAgent)
     : undefined;
+  const matchedPerson = crmPerson || orderPerson;
   const salesPeople = staffPeople.filter((p) => p.roles.some((r) => r.toLowerCase() === 'sales'));
   const assigneeIds = matchedPerson
     ? matchedPerson.key.split(',').filter(Boolean)
+    : crmAgentId
+    ? [crmAgentId]
     : Array.from(new Set(salesPeople.flatMap((p) => p.key.split(',').filter(Boolean))));
-  const assigneeName = matchedPerson ? matchedPerson.name : salesNames[0] || (salesPeople.length ? 'Sales Team' : null);
+  const assigneeName = matchedPerson
+    ? matchedPerson.name
+    : custRow?.assigned_agent_name
+    ? String(custRow.assigned_agent_name)
+    : salesNames[0] || (salesPeople.length ? 'Sales Team' : null);
 
   const lessons: MessengerAiLesson[] = ((lessonRows ?? []) as Array<Record<string, unknown>>).map((r) => ({
     id: String(r.id),

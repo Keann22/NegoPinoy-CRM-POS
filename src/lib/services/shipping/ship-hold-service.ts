@@ -24,7 +24,7 @@ export class ShipHoldError extends Error {}
 
 const TABLE = 'order_ship_holds';
 const HOLD_COLS = 'id, order_id, group_id, kind, ship_via, note, check_on, ask_again_at, created_by_name, created_at';
-const ORDER_COLS = 'id, status, balance_due, amount_paid, payment_method, sales_person_name, customer_id, not_for_shipping_reason, customers(full_name)';
+const ORDER_COLS = 'id, status, balance_due, amount_paid, payment_method, sales_person_name, customer_id, not_for_shipping_reason, customers(full_name, assigned_agent_id, assigned_agent_name)';
 
 interface HoldRow {
   id: string; order_id: string; group_id: string | null; kind: ShipHoldKind; ship_via: ShipVia;
@@ -33,7 +33,7 @@ interface HoldRow {
 interface OrderRow {
   id: string; status: string; balance_due: number | string | null; amount_paid?: number | string | null; payment_method: string | null;
   sales_person_name: string | null; customer_id: string | null; not_for_shipping_reason: string | null;
-  customers?: { full_name: string | null } | { full_name: string | null }[] | null;
+  customers?: { full_name: string | null; assigned_agent_id?: string | null; assigned_agent_name?: string | null } | { full_name: string | null; assigned_agent_id?: string | null; assigned_agent_name?: string | null }[] | null;
 }
 
 const one = <T,>(v: T | T[] | null | undefined): T | null => (Array.isArray(v) ? v[0] ?? null : v ?? null);
@@ -257,7 +257,7 @@ export async function listShipHoldPrompts(
     if (!reason) continue;
 
     const groupOrders = groupHolds.map((x) => orders.get(x.order_id)).filter((o): o is OrderRow => !!o);
-    const agents = Array.from(new Set(groupOrders.map((o) => (o.sales_person_name || '').trim()).filter(Boolean)));
+    const agents = Array.from(new Set(groupOrders.map((o) => (one(o.customers)?.assigned_agent_name || o.sales_person_name || '').trim()).filter(Boolean)));
     const mine = agents.some((a) => a.toLowerCase() === me);
     const overdue = detail.checkOn <= ownerCutoff;
     if (!mine && !(caller.isManagement && (agents.length === 0 || overdue))) continue;

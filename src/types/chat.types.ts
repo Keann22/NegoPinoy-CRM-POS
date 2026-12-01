@@ -59,6 +59,10 @@ export interface CustomerDossier {
   total_lifetime_spend?: number | null;
   ai_summary_notes?: string | null;
   pain_points?: string | Record<string, unknown> | null;
+  assigned_agent_id?: string | null;
+  assigned_agent_name?: string | null;
+  assigned_source?: string | null;
+  assigned_at?: string | null;
 }
 
 export interface CustomerOrderItem {

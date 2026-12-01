@@ -17,6 +17,7 @@ import { CustomerMatchBanner, LinkCustomerAccountDialog } from './CustomerMatchB
 import { CustomerInfoTab } from './CustomerInfoTab';
 import { CustomerOrdersTab } from './CustomerOrdersTab';
 import { AddCustomerDialog } from '@/components/dashboard/add-customer-dialog';
+import { CustomerOwnerBadge } from '@/components/dashboard/customers/CustomerOwnerControls';
 import type {
   CustomerDossier,
   CustomerOrderSummary,
@@ -189,6 +190,19 @@ export function CustomerProfilePanel({
               {isFullPosAccount ? '✓ Account Linked' : 'Chat Lead Only'}
             </span>
           </div>
+          {customerDetail?.id && (
+            <div className="mt-1.5 flex justify-center">
+              <CustomerOwnerBadge
+                customerId={customerDetail.id}
+                customerName={name}
+                assignedAgentId={customerDetail.assigned_agent_id}
+                assignedAgentName={customerDetail.assigned_agent_name}
+                assignedSource={customerDetail.assigned_source}
+                compact
+                onReassigned={() => onReloadDossier?.()}
+              />
+            </div>
+          )}
         </div>
 
         {/* Account Connection Action Buttons */}

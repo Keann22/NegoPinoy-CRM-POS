@@ -1,7 +1,7 @@
 import { SupabaseClient } from '@supabase/supabase-js';
 import type { StaffTaskMessage } from '@/types/staff-tasks.types';
 import { addOrderNote } from '@/lib/services/order-trail-service';
-import { TaskError, TASKS_PAGE, type TaskCaller } from './staff-task-service';
+import { closeGroupedNoteSiblings, TaskError, TASKS_PAGE, type TaskCaller } from './staff-task-service';
 
 /*
  * Replies on a task (owner, 2026-11-23): staff ask a question or reply, owners
@@ -21,12 +21,13 @@ interface TaskRef {
   needs_answer: boolean | null;
   sender_ids: string[] | null;
   assignee_name: string;
+  group_id: string | null;
 }
 
 async function taskFor(supabase: SupabaseClient, taskId: string, caller: TaskCaller): Promise<{ task: TaskRef; isAssignee: boolean }> {
   const { data, error } = await supabase
     .from('staff_tasks')
-    .select('id, message, status, seen_at, order_id, assignee_ids, assigned_by_name, kind, needs_answer, sender_ids, assignee_name')
+    .select('id, message, status, seen_at, order_id, assignee_ids, assigned_by_name, kind, needs_answer, sender_ids, assignee_name, group_id')
     .eq('id', taskId)
     .maybeSingle();
   if (error) throw error;
@@ -118,6 +119,7 @@ export async function postTaskMessage(
   if (upErr) throw upErr;
 
   if (isNote) {
+    if (closesTask) await closeGroupedNoteSiblings(supabase, task, caller, now);
     // Keep the conversation in the order's Activity & Notes too. The sender gets a pop-up, not a bell.
     if (task.order_id && body) {
       const label = fromOwner ? `Reply to ${task.assignee_name}` : `Answer to ${task.assigned_by_name}`;

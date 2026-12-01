@@ -12,11 +12,13 @@ import { type Order } from '@/app/dashboard/orders/page';
 import { Badge } from '@/components/ui/badge';
 import Link from 'next/link';
 import { AddCustomerDialog } from '@/components/dashboard/add-customer-dialog';
-import { Pencil, Mail, MessageSquare } from 'lucide-react';
+import { Pencil, Mail, MessageSquare, Lock } from 'lucide-react';
 import { StoreCreditLedgerTable } from '@/components/dashboard/customers/StoreCreditLedgerTable';
 import { LiveChatMatchCard } from '@/components/dashboard/customers/LiveChatMatchCard';
 import { CustomerPersonaCard } from '@/components/dashboard/customers/CustomerPersonaCard';
+import { CustomerOwnerBadge } from '@/components/dashboard/customers/CustomerOwnerControls';
 import { useCustomerDetail, type CustomerProfileData } from '@/hooks/useCustomerDetail';
+import { useRoleCheck } from '@/hooks/useRoleCheck';
 
 const getStatusVariant = (status: Order['orderStatus']) => {
   if (['Shipped', 'Completed', 'Waiting for Stock'].includes(status)) return 'outline';
@@ -32,6 +34,7 @@ export default function CustomerDetailPage() {
 
   const [logPaymentOrder, setLogPaymentOrder] = useState<Order | null>(null);
   const [editingCustomer, setEditingCustomer] = useState<CustomerProfileData | null>(null);
+  const { isManagement, userProfile } = useRoleCheck();
 
   const {
     customer,
@@ -43,6 +46,13 @@ export default function CustomerDetailPage() {
     outstandingOrders,
     refresh,
   } = useCustomerDetail(customerId);
+
+  const isLockedOtherOwner = Boolean(
+    !isManagement &&
+      customer?.assignedAgentId &&
+      userProfile?.id &&
+      customer.assignedAgentId !== userProfile.id
+  );
 
   if (isLoading) {
     return null; // Handled by loading.tsx
@@ -81,6 +91,16 @@ export default function CustomerDetailPage() {
               <CardTitle className="text-3xl font-headline">
                 {customer.fullName || 'Unnamed Customer'}
               </CardTitle>
+              <div className="mt-2">
+                <CustomerOwnerBadge
+                  customerId={customer.id}
+                  customerName={customer.fullName}
+                  assignedAgentId={customer.assignedAgentId}
+                  assignedAgentName={customer.assignedAgentName}
+                  assignedSource={customer.assignedSource}
+                  onReassigned={refresh}
+                />
+              </div>
               <div className="flex flex-col gap-1 mt-2 mb-4 text-sm text-muted-foreground">
                 {customer.email && (
                   <div className="flex items-center gap-2">
@@ -171,12 +191,23 @@ export default function CustomerDetailPage() {
                   <Mail className="h-4 w-4 mr-2 text-primary" /> Email Suki
                 </Link>
               </Button>
-              <Button variant="outline" size="sm" onClick={() => setEditingCustomer(customer)}>
-                <Pencil className="h-4 w-4 mr-2" /> Edit
-              </Button>
+              {!isLockedOtherOwner && (
+                <Button variant="outline" size="sm" onClick={() => setEditingCustomer(customer)}>
+                  <Pencil className="h-4 w-4 mr-2" /> Edit
+                </Button>
+              )}
             </div>
           </CardHeader>
         </Card>
+
+        {isLockedOtherOwner && (
+          <div className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300">
+            <Lock className="h-4 w-4 shrink-0" />
+            <span>
+              This customer is assigned to <strong>{customer.assignedAgentName || 'another sales agent'}</strong>. Sales staff cannot edit or process orders for another agent&apos;s customer.
+            </span>
+          </div>
+        )}
 
         {/* Live Chat Match Prompt OR Connected Messenger Preview */}
         <LiveChatMatchCard
@@ -232,9 +263,11 @@ export default function CustomerDetailPage() {
                         ₱{Number(order.balanceDue || 0).toFixed(2)}
                       </TableCell>
                       <TableCell className="text-right">
-                        <Button size="sm" onClick={() => setLogPaymentOrder(order)}>
-                          Log Payment
-                        </Button>
+                        {!isLockedOtherOwner && (
+                          <Button size="sm" onClick={() => setLogPaymentOrder(order)}>
+                            Log Payment
+                          </Button>
+                        )}
                       </TableCell>
                     </TableRow>
                   ))

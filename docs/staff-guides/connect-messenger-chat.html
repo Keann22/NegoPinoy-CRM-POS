@@ -1,0 +1,106 @@
+<title>Pag-connect ng Messenger Chat</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap">
+<style>
+/* Layout: one narrow column, phone first; numbered steps because the order matters. */
+:root {
+  --bg: #f6f7fb;
+  --surface: #ffffff;
+  --fg: #1b1f2a;
+  --muted: #5b6275;
+  --line: #e1e4ee;
+  --amber-bg: #fff6df;
+  --amber-line: #f0c860;
+  --amber-fg: #7a5200;
+  --green: #0f8a5f;
+  --green-fg: #ffffff;
+  --green-soft: #e3f5ec;
+  --red: #c23a3a;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-head: "Space Grotesk", "Inter", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11141b; --surface: #191d27; --fg: #e9ecf3; --muted: #9aa2b6; --line: #2a3040;
+    --amber-bg: #2e260f; --amber-line: #8a6a1c; --amber-fg: #f2cf73;
+    --green: #2fae7f; --green-fg: #08140f; --green-soft: #12291f;
+    --red: #ef7a7a;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11141b; --surface: #191d27; --fg: #e9ecf3; --muted: #9aa2b6; --line: #2a3040;
+  --amber-bg: #2e260f; --amber-line: #8a6a1c; --amber-fg: #f2cf73;
+  --green: #2fae7f; --green-fg: #08140f; --green-soft: #12291f;
+  --red: #ef7a7a;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg);
+  font-family: var(--font-body); font-size: 16px; line-height: 1.55;
+}
+.wrap {
+  max-width: 640px; margin: 0 auto;
+  padding-block: 28px 48px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 18px;
+}
+h1, h2 { font-family: var(--font-head); text-wrap: balance; margin: 0; line-height: 1.2; }
+h1 { font-size: 1.6rem; }
+h2 { font-size: 1.05rem; }
+p { margin: 0; }
+.card {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+  padding: 18px; display: grid; gap: 12px; min-width: 0;
+}
+ol.steps { margin: 0; padding: 0; list-style: none; counter-reset: s; display: grid; gap: 10px; }
+ol.steps > li { counter-increment: s; display: grid; grid-template-columns: 26px 1fr; gap: 10px; align-items: start; }
+ol.steps > li::before {
+  content: counter(s); width: 26px; height: 26px; border-radius: 50%;
+  background: var(--fg); color: var(--bg); font-weight: 700; font-size: .8rem;
+  display: grid; place-items: center;
+}
+ol.steps > li > p { min-width: 0; }
+/* Labels drawn like the real buttons and boxes in the app */
+.btn {
+  display: inline-block; font-size: .82rem; font-weight: 600; padding: 1px 8px; border-radius: 7px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--fg); white-space: nowrap;
+}
+.btn-green { background: var(--green); border-color: var(--green); color: var(--green-fg); }
+.btn-red { color: var(--red); }
+.box-amber {
+  display: inline-block; font-size: .82rem; font-weight: 700; padding: 1px 8px; border-radius: 7px;
+  background: var(--amber-bg); border: 1.5px solid var(--amber-line); color: var(--amber-fg);
+}
+.small { font-size: .9rem; color: var(--muted); }
+ul.notes { margin: 0; padding-left: 1.1em; display: grid; gap: 6px; }
+</style>
+
+<div class="wrap">
+  <h1>Pag-connect ng FB chat sa customer</h1>
+
+  <section class="card">
+    <h2>Lumang customer</h2>
+    <ol class="steps">
+      <li><p>Sa New Order, piliin ang lumang account niya (<b>tunay na pangalan</b>), hindi ang FB name.</p></li>
+      <li><p>Sa dilaw na box <span class="box-amber">Same customer from Live Chat?</span>, i-check kung siya nga.</p></li>
+      <li><p>I-tap ang <span class="btn btn-green">Yes, Same — Connect</span>. Kapag may pop-up na "MERGE", i-tap ang OK.</p></li>
+    </ol>
+    <p class="small">Walang dilaw na box? Customer page → <span class="btn">Connect Messenger Chat</span> → i-type ang FB name → Connect.</p>
+  </section>
+
+  <section class="card">
+    <h2>Bagong customer</h2>
+    <p>Sa Live Chat, i-tap ang <span class="btn">Complete Account</span> at ilagay ang tunay na pangalan, number at address.</p>
+  </section>
+
+  <ul class="notes">
+    <li>Huwag gumawa ng bagong customer sa FB name kung may lumang record na siya.</li>
+    <li><span class="btn">Not Same</span> lang kung sigurado kayong ibang tao.</li>
+    <li>Maling na-connect? I-tap ang <span class="btn btn-red">Disconnect chat</span>.</li>
+    <li>Hindi sigurado? Message niyo muna ako.</li>
+  </ul>
+</div>

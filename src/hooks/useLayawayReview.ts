@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { differenceInDays, parseISO, format } from 'date-fns';
 import { useSupabase } from '@/lib/supabase/hooks';
+import { useUserProfile } from '@/hooks/useUserProfile';
 import { useToast } from '@/hooks/use-toast';
 import type { LayawayReviewOrder } from '@/types/accounting.types';
 
@@ -24,6 +25,8 @@ interface RawCustomerRow {
   id: string;
   full_name: string | null;
   mobile_number: string | null;
+  assigned_agent_id: string | null;
+  assigned_agent_name: string | null;
 }
 
 interface RawOrderItemRow {
@@ -42,6 +45,7 @@ interface RawPaymentRow {
 
 export function useLayawayReview() {
   const supabase = useSupabase();
+  const { userProfile } = useUserProfile();
   const { toast } = useToast();
 
   const [orders, setOrders] = useState<LayawayReviewOrder[]>([]);
@@ -88,14 +92,14 @@ export function useLayawayReview() {
         new Set(rawOrders.map((o: RawOrderRow) => o.customer_id).filter((id): id is string => Boolean(id)))
       );
 
-      // 2. Fetch customer names and phones
-      const customerMap = new Map<string, { name: string; phone: string }>();
+      // 2. Fetch customer names, phones, and assigned CRM owner
+      const customerMap = new Map<string, { name: string; phone: string; agentId: string | null; agentName: string | null }>();
       if (customerIds.length > 0) {
         for (let i = 0; i < customerIds.length; i += 200) {
           const chunk = customerIds.slice(i, i + 200);
           const { data: customersData } = await supabase
             .from('customers')
-            .select('id, full_name, mobile_number')
+            .select('id, full_name, mobile_number, assigned_agent_id, assigned_agent_name')
             .in('id', chunk);
 
           const typedCustomers = (customersData || []) as RawCustomerRow[];
@@ -103,6 +107,8 @@ export function useLayawayReview() {
             customerMap.set(c.id, {
               name: c.full_name || 'No Name',
               phone: c.mobile_number || '-',
+              agentId: c.assigned_agent_id || null,
+              agentName: c.assigned_agent_name || null,
             });
           });
         }
@@ -185,7 +191,7 @@ export function useLayawayReview() {
           customerId: o.customer_id || undefined,
           customerName: custName,
           customerPhone: custPhone,
-          salesPersonName: o.sales_person_name || 'Unassigned',
+          salesPersonName: custInfo?.agentName || o.sales_person_name || 'Unassigned',
           totalAmount: o.total_amount || 0,
           amountPaid: o.amount_paid || 0,
           balanceDue: o.balance_due || 0,
@@ -202,7 +208,22 @@ export function useLayawayReview() {
         };
       });
 
-      setOrders(mapped);
+      const isSalesOnly = Boolean(
+        userProfile &&
+          !userProfile.roles.some((r: string) => ['Admin', 'Owner', 'Inventory'].includes(r))
+      );
+      const myName = userProfile
+        ? `${userProfile.firstName} ${userProfile.lastName}`.trim().toLowerCase()
+        : '';
+      const visible = isSalesOnly && userProfile
+        ? mapped.filter((o) => {
+            const cust = o.customerId ? customerMap.get(o.customerId) : undefined;
+            if (cust?.agentId) return cust.agentId === userProfile.id;
+            return o.salesPersonName.trim().toLowerCase() === myName;
+          })
+        : mapped;
+
+      setOrders(visible);
     } catch (err: unknown) {
       console.error('Error fetching layaways:', err);
       toast({

@@ -7,6 +7,8 @@ export interface CreateOrderContext {
   userId: string;
   salesPersonId: string;
   salesPersonName: string;
+  callerIsManagement?: boolean;
+  callerIsSales?: boolean;
   selectedCustomerStoreCredit?: number;
   selectedCustomerId?: string;
 }
@@ -20,6 +22,25 @@ export async function createOrder(
   values: OrderFormValues,
   context: CreateOrderContext
 ): Promise<string> {
+  // Enforce customer-account ownership: sales staff cannot create orders for another agent's customer.
+  const { data: custOwner } = await supabase
+    .from('customers')
+    .select('assigned_agent_id, assigned_agent_name')
+    .eq('id', values.customerId)
+    .maybeSingle();
+
+  const existingAgentId = custOwner?.assigned_agent_id ? String(custOwner.assigned_agent_id) : null;
+  const existingAgentName = custOwner?.assigned_agent_name ? String(custOwner.assigned_agent_name) : null;
+
+  if (existingAgentId && existingAgentId !== context.salesPersonId && !context.callerIsManagement) {
+    throw new Error(
+      `This customer is assigned to ${existingAgentName || 'another sales agent'}. Only ${existingAgentName || 'their assigned agent'} or an Admin can process orders for them.`
+    );
+  }
+
+  const effectiveSalesPersonId = existingAgentId || context.salesPersonId;
+  const effectiveSalesPersonName = existingAgentName || context.salesPersonName;
+
   const { subtotal, totalDiscount, insuranceFee } = computeOrderTotals(
     values.orderItems,
     values.includeInsurance ?? true
@@ -55,8 +76,8 @@ export async function createOrder(
     totalDiscount,
     insuranceFee,
     balanceDue,
-    salesPersonId: context.salesPersonId,
-    salesPersonName: context.salesPersonName,
+    salesPersonId: effectiveSalesPersonId,
+    salesPersonName: effectiveSalesPersonName,
     platformFees: values.platformFees,
     trackingNumber: values.trackingNumber,
     amountPaid: actualAmountPaid,
@@ -69,6 +90,21 @@ export async function createOrder(
   if (error) throw error;
 
   await saveOrderItemPriceTypes(supabase, orderId, values.orderItems);
+
+  // If the customer was unassigned and a Sales agent created this order, claim the customer for life.
+  if (!existingAgentId && context.callerIsSales && !context.callerIsManagement && effectiveSalesPersonId) {
+    await supabase
+      .from('customers')
+      .update({
+        assigned_agent_id: effectiveSalesPersonId,
+        assigned_agent_name: effectiveSalesPersonName,
+        assigned_source: 'first_order',
+        assigned_at: new Date().toISOString(),
+        assigned_by_name: effectiveSalesPersonName,
+      })
+      .eq('id', values.customerId)
+      .is('assigned_agent_id', null);
+  }
 
   // If customer asked to apply store credit, apply it as a Store Credit payment
   const storeCreditAvailable = Number(context.selectedCustomerStoreCredit || 0);

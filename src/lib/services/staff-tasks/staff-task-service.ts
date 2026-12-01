@@ -216,6 +216,43 @@ export async function getRow(supabase: SupabaseClient, id: string) {
 
 export interface TaskCaller { id: string; name: string; isManagement: boolean }
 
+/**
+ * When one copy of a grouped order note (`kind = 'note'`, same `group_id`) is
+ * resolved, close any other open copies so they don't linger in "Not seen yet".
+ */
+export async function closeGroupedNoteSiblings(
+  supabase: SupabaseClient,
+  note: { id: string; kind: string | null; group_id: string | null },
+  caller: TaskCaller,
+  now: string,
+  extra?: { doneNote?: string | null; donePhotoUrl?: string | null },
+): Promise<void> {
+  if (note.kind !== 'note' || !note.group_id) return;
+  const { error } = await supabase
+    .from('staff_tasks')
+    .update({
+      status: 'done',
+      done_at: now,
+      done_by_name: caller.name,
+      ...(extra?.doneNote !== undefined ? { done_note: extra.doneNote } : {}),
+      ...(extra?.donePhotoUrl !== undefined ? { done_photo_url: extra.donePhotoUrl } : {}),
+    })
+    .eq('group_id', note.group_id)
+    .eq('kind', 'note')
+    .eq('status', 'open')
+    .neq('id', note.id);
+  if (error) throw error;
+
+  const { error: seenErr } = await supabase
+    .from('staff_tasks')
+    .update({ seen_at: now, seen_by_name: caller.name })
+    .eq('group_id', note.group_id)
+    .eq('kind', 'note')
+    .is('seen_at', null)
+    .neq('id', note.id);
+  if (seenErr) throw seenErr;
+}
+
 /** "Got it": the assignee saw the task. */
 export async function markSeen(supabase: SupabaseClient, id: string, caller: TaskCaller): Promise<void> {
   const row = await getRow(supabase, id);
@@ -233,6 +270,7 @@ export async function markSeen(supabase: SupabaseClient, id: string, caller: Tas
     })
     .eq('id', id);
   if (error) throw error;
+  if (closes) await closeGroupedNoteSiblings(supabase, row, caller, now);
 }
 
 type BellRow = { id: string; message: string; order_id: string | null; assigned_by_name: string; kind?: string | null };
@@ -324,6 +362,10 @@ export async function markDone(
     .eq('status', 'open');
   if (error) throw error;
 
+  await closeGroupedNoteSiblings(supabase, row, caller, now, {
+    doneNote: note,
+    donePhotoUrl: extra.photoUrl || null,
+  });
   await bellOwner(supabase, row, caller, 'Task done', note);
 }
 
