@@ -94,6 +94,8 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **2026-12-01** Chatbot: vague product words use the chat's product (Claude): replay good 56% -> 63%,
+  product questions 25% -> 38%, wrong product 13 -> 9. Specs (dimensions) missing from descriptions.
 - **2026-12-01** Customer persona trigger, cron throughput & backlog/fallback clear (Antigravity): narrowed `mark_customer_profile_refresh_on_order` (`scripts/migrations/2026-12-01_tune_customer_profile_refresh_trigger.sql`, applied) to skip routine fulfillment status steps, updated `refreshStaleCustomerProfiles` (`customer-profile-refresh.ts`, `recount-reminder/route.ts` 35/run = 70/day, `refresh-customer-profiles/route.ts` 40/run) to reserve 40% capacity for new buyers and auto-heal `heuristic-fallback` rows with a time-budget guard, added `--dirty` + 1,000-row pagination to `scripts/backfill-customer-personas.ts`, and cleared 682/682 queued customers (`gemini=682, fallback=0, failed=0` — 2,775 total profiles on `gemini-2.5-flash`).
 
 - **2026-12-01** Messenger AI Copilot — Duplicate-payment guard & green verified note (Antigravity): cleaned up duplicate `₱1,680` payment & restored `₱0.70` store credit on `#9E2518FD`, added `assertNotDuplicatePayment` (reference tail/prefix + same-order/amount 7-day check) in `messenger-payment-executor.ts`, 11-digit prefix matching in `isActionSuperseded` (`messenger-action-executor.ts`), `₱0` balance warning in `messenger-ai-edit-dialog.tsx`, and green `CheckCircle2` styling when `receiverVerified === true` in `messenger-ai-action-card.tsx`.

@@ -29,6 +29,9 @@ const STOP_WORDS = new Set([
   'nito', 'niyan', 'neto', 'product', 'products', 'item', 'items', 'details', 'detail', 'view',
   'each', 'per', 'list', 'size', 'sizes', 'halaga', 'how', 'tanong', 'lahat', 'pinakamalaki',
   'pinakamaliit', 'biggest', 'smallest', 'kuha', 'kukuha', 'reserve',
+  // Filler that crowded the product name out of the 6 keywords (2026-12-01).
+  'bawat', 'free', 'delivery', 'deliver', 'nak', 'pong', 'alin', 'malaman', 'gusto', 'ninyong', 'niyong',
+  'kayong', 'ating', 'aming', 'namin', 'natin', 'available', 'mayroon', 'meron', 'ganito', 'ganyan',
 ]);
 
 /** Words customers type vs how the catalog names things (kaldero → casserole / cookware). */
@@ -57,6 +60,34 @@ function unitAlternatives(unit: string): string[] {
 }
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Words that don't say WHICH product: "magkano bawat set", "tong 38cm", "yung malaki", "may takip?",
+ * "makapal ba". Found 2026-12-01 (replay): these matched random sets / any 38cm item / table sets
+ * while the chat was about the Ms. D wokpan.
+ */
+const VAGUE_WORDS = new Set([
+  'set', 'sets', 'piece', 'pieces', 'malaki', 'maliit', 'pinakamalaki', 'pinakamaliit', 'big', 'small',
+  'biggest', 'largest', 'smallest', 'takip', 'cover', 'lid', 'kulay', 'color', 'colour', 'video',
+  'box', 'kahon', 'stainless', 'steel', 'makapal', 'thick', 'thickness', 'grade', 'height', 'taas',
+  'diameter', 'haba', 'lapad', 'inches', 'compatible', 'sticky', 'nonstick', 'promo', 'sale', 'tong',
+  'isa', 'one', 'gold', 'silver', 'black', 'white', 'quality', 'original', 'legit', 'brand',
+]);
+
+/** True when the text names an actual product (not just a size, color, "set" or a quality question). */
+export function namesAProduct(text: string): boolean {
+  return extractSearchKeywords(text, 12).some((k) => !k.isUnit && !VAGUE_WORDS.has(k.label) && !CONTEXT_WORDS.has(k.label));
+}
+
+/** Removes sizes ("38cm", "25kg") so a price list in the chat doesn't crowd out the product words. */
+export function stripSizes(text: string): string {
+  return text.replace(UNIT_RE, ' ');
+}
+
+/** Just the sizes the customer typed ("38cm", "25 kilos"). */
+export function sizesIn(text: string): string {
+  return Array.from(text.toLowerCase().matchAll(UNIT_RE), (m) => m[0]).join(' ');
+}
 
 export interface SearchKeyword {
   label: string;

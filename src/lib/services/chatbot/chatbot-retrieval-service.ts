@@ -7,7 +7,7 @@ import { ChatbotError, searchVerifiedFaqs } from './chatbot-knowledge-service';
 import { getRecentAdReferral, type AdReferralContext } from './chatbot-ad-referral-service';
 import { loadCustomerContext, type RetrievedCustomerProfile } from './chatbot-customer-context';
 import { searchPastAnswers } from './chatbot-past-answers-service';
-import { extractSearchKeywords, scoreProductText } from './chatbot-product-ranking';
+import { extractSearchKeywords, namesAProduct, scoreProductText, sizesIn, stripSizes } from './chatbot-product-ranking';
 
 // Hard confidentiality wall: NEVER select initial_unit_cost, supplier_id, or supplier_pricing here.
 const SAFE_PRODUCT_COLUMNS =
@@ -45,7 +45,8 @@ interface RawSafeProduct {
 async function searchProductsForInquiry(
   supabase: SupabaseClient,
   queryText: string,
-  imageInput?: { url?: string | null; dataUri?: string | null }
+  imageInput?: { url?: string | null; dataUri?: string | null },
+  maxKeywords = 6
 ): Promise<MatchedProductContext[]> {
   const sourceById = new Map<string, { source: 'text' | 'alias' | 'image'; similarity?: number }>();
   const rawById = new Map<string, RawSafeProduct>();
@@ -114,7 +115,7 @@ async function searchProductsForInquiry(
 
   // 3. Keyword search: each keyword on product names on its own (so one common
   //    word can't crowd out the rest), plus one category/description pass; then rank.
-  const keywords = extractSearchKeywords(queryText);
+  const keywords = extractSearchKeywords(queryText, maxKeywords);
   const activeOnly = <T extends { not: (c: string, o: string, v: string) => T }>(q: T) =>
     q.not('name', 'ilike', '[DELETED]%').not('name', 'ilike', '[ARCHIVED]%');
   if (keywords.length > 0) {
@@ -247,7 +248,19 @@ export async function retrieveChatbotContext(
     // then the last chat lines.
     const productSearch = (async () => {
       const own = await searchProductsForInquiry(supabase, input.searchText, imageInput);
-      if (own.length) return own;
+      // "Magkano bawat set / tong 38cm / yung malaki": the product is the one the chat was about.
+      const vague = !namesAProduct(input.searchText);
+      if (own.length && !vague) return own;
+      const merge = (first: MatchedProductContext[]) => {
+        const seen = new Set(first.map((p) => p.productId));
+        return [...first, ...own.filter((p) => !seen.has(p.productId))].slice(0, 15);
+      };
+      if (input.contextText?.trim()) {
+        // Newest chat lines first, sizes only from the customer, so the product words fit the search.
+        const newestFirst = input.contextText.slice(-500).split('\n').reverse().join('\n');
+        const viaChat = await searchProductsForInquiry(supabase, `${sizesIn(input.searchText)}\n${stripSizes(newestFirst)}`, imageInput, 10);
+        if (viaChat.length) return merge(viaChat);
+      }
       const ad = await adPromise;
       if (ad) {
         const ownImage = Boolean(input.attachmentUrl || input.imageDataUri);
@@ -256,10 +269,9 @@ export async function retrieveChatbotContext(
           `${input.searchText}\n${ad.adTitle ?? ''}`,
           ownImage ? imageInput : { url: ad.photoUrl }
         );
-        if (viaAd.length) return viaAd;
+        if (viaAd.length) return merge(viaAd);
       }
-      if (!input.contextText?.trim()) return own;
-      return searchProductsForInquiry(supabase, `${input.searchText}\n${input.contextText.slice(-500)}`, imageInput);
+      return own;
     })();
     const [customer, matchedProducts, matchedFaqs, pastAnswers, adReferral] = await Promise.all([
       loadCustomerContext(supabase, input.psid, input.customerId),

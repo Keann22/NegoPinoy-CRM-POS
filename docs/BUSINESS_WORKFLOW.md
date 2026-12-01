@@ -1214,6 +1214,16 @@ How it works (built 2026-11-20):
     "team will check" 13% -> 7%, re-asks 44 -> 31, median draft 358 -> 307 characters. Still
     open: a 2nd or 3rd question is sometimes dropped (49 of 198). The chatbot now lists every
     question it finds before writing the reply: dropped questions 49 -> 38, good 61% -> 63%.
+  - **Vague product words use the product the chat was about (2026-12-01).** "Magkano bawat set",
+    "tong 38cm", "yung malaki", "may takip?" name no product, but they matched random sets, any
+    38cm item or table sets. Now, when the customer's words name no product (`namesAProduct`), the
+    search uses the customer's sizes plus the newest chat lines first (sizes from price lists
+    stripped, up to 10 keywords), so "tong 38cm" after a Ha121 wok list finds the 38cm Ha121 wok.
+    Replay (199): good 56% -> 63%, product questions 25% -> 38%, price 55% -> 62%, wrong product
+    13 -> 9, missed questions 43 -> 33, OK to send 91%. **Specs are a data gap:** height,
+    diameter, thickness and steel grade aren't in the product descriptions, and sales rarely
+    answered them in chats either, so the chatbot says the team will confirm. Adding dimensions
+    to the descriptions of the most-asked items (rice barrels, woks, steamers) would fix this.
   - **The page's automated messages aren't sales replies** (found 2026-11-30): "Hi X! Please let
     us know how we can help you", "Hi X! We wanted to follow up…" and "…replied to your
     automated welcome message" (~28k since Aug) are now treated as Meta noise. Before, they
