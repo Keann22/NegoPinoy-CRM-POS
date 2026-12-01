@@ -299,6 +299,46 @@ export function useMessengerAiDashboard() {
     [reload]
   );
 
+  const dismissStale = useCallback(
+    async (olderThanHours: number = 24) => {
+      const res = await fetch('/api/messenger-ai', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'dismiss_stale', olderThanHours }),
+      });
+      const json = (await res.json()) as { dismissedCount?: number; error?: string };
+      if (!res.ok) throw new Error(json.error || 'Failed to clear stale checks');
+      await reload();
+      broadcastUpdate('dashboard');
+      return json.dismissedCount ?? 0;
+    },
+    [reload]
+  );
+
+  const gradeFromSales = useCallback(async () => {
+    const res = await fetch('/api/messenger-ai', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'grade_from_sales' }),
+    });
+    const json = (await res.json()) as {
+      checked?: number;
+      matchedCorrect?: number;
+      matchedEdited?: number;
+      skipped?: number;
+      error?: string;
+    };
+    if (!res.ok) throw new Error(json.error || 'Failed to grade from Sales activity');
+    await reload();
+    broadcastUpdate('dashboard');
+    return {
+      checked: json.checked ?? 0,
+      matchedCorrect: json.matchedCorrect ?? 0,
+      matchedEdited: json.matchedEdited ?? 0,
+      skipped: json.skipped ?? 0,
+    };
+  }, [reload]);
+
   return {
     data,
     loading,
@@ -307,6 +347,8 @@ export function useMessengerAiDashboard() {
     error,
     reload,
     scanNow,
+    dismissStale,
+    gradeFromSales,
     reviewAction,
     updateRule: (actionType: MessengerAiActionType, patch: Record<string, unknown>) =>
       patchRules({ kind: 'rule', actionType, ...patch }),

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Bot, RefreshCw, Sparkles, Info, Power } from 'lucide-react';
+import { Bot, CheckCheck, RefreshCw, Sparkles, Info, Power, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
 import { useMessengerAiDashboard } from '@/hooks/useMessengerAiActions';
@@ -13,12 +13,14 @@ type TabKey = 'pending' | 'rules' | 'lessons';
 export default function ApprovalQueuePage() {
   const { toast } = useToast();
   const {
-    data, loading, scanning, busyId, error, reload, scanNow,
+    data, loading, scanning, busyId, error, reload, scanNow, dismissStale, gradeFromSales,
     reviewAction, updateRule, setAutoScan, toggleLesson, deleteLesson, addAlias, deleteAlias,
   } = useMessengerAiDashboard();
 
   const [tab, setTab] = useState<TabKey>('pending');
   const [togglingScan, setTogglingScan] = useState(false);
+  const [clearingStale, setClearingStale] = useState(false);
+  const [gradingSales, setGradingSales] = useState(false);
 
   useEffect(() => {
     if (!data?.autoScanEnabled) return;
@@ -61,6 +63,55 @@ export default function ApprovalQueuePage() {
     }
   };
 
+  const handleClearStale = async () => {
+    if (
+      !window.confirm(
+        'Clear untouched pending checks older than 24 hours? They are marked superseded only — Accuracy % and Mistake Lessons are not affected.'
+      )
+    ) {
+      return;
+    }
+    setClearingStale(true);
+    try {
+      const count = await dismissStale(24);
+      toast({
+        title: count > 0 ? `Cleared ${count} stale pending check(s)` : 'No stale pending checks (> 24h)',
+        description:
+          count > 0 ? 'Accuracy % and mistake lessons were kept untouched.' : undefined,
+      });
+    } catch (err) {
+      toast({
+        variant: 'destructive',
+        title: 'Could not clear stale checks',
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setClearingStale(false);
+    }
+  };
+
+  const handleGradeFromSales = async () => {
+    setGradingSales(true);
+    try {
+      const res = await gradeFromSales();
+      const totalGraded = res.matchedCorrect + res.matchedEdited;
+      toast({
+        title: totalGraded > 0
+          ? `Graded ${totalGraded} check(s) from Sales activity`
+          : 'No matching Sales actions found yet',
+        description: `Checked ${res.checked}: ${res.matchedCorrect} correct, ${res.matchedEdited} corrected (lessons saved), ${res.skipped} still pending.`,
+      });
+    } catch (err) {
+      toast({
+        variant: 'destructive',
+        title: 'Could not grade from Sales activity',
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setGradingSales(false);
+    }
+  };
+
   const totalReviewed = data?.accuracyByAction.reduce((s, r) => s + r.totalReviewed, 0) ?? 0;
   const totalCorrect = data?.accuracyByAction.reduce((s, r) => s + r.correctCount, 0) ?? 0;
   const overallPct = totalReviewed > 0 ? `${Math.round((totalCorrect / totalReviewed) * 100)}%` : '—';
@@ -93,6 +144,18 @@ export default function ApprovalQueuePage() {
             <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </Button>
+          {(data?.pendingActions.length ?? 0) > 0 && (
+            <>
+              <Button variant="outline" size="sm" onClick={() => void handleGradeFromSales()} disabled={gradingSales}>
+                <CheckCheck className={`w-4 h-4 mr-1.5 ${gradingSales ? 'animate-pulse' : ''}`} />
+                {gradingSales ? 'Grading...' : 'Grade from Sales'}
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => void handleClearStale()} disabled={clearingStale}>
+                <Trash2 className="w-4 h-4 mr-1.5" />
+                {clearingStale ? 'Clearing...' : 'Clear Stale (> 24h)'}
+              </Button>
+            </>
+          )}
           <Button size="sm" onClick={() => void handleScan()} disabled={scanning}>
             <Sparkles className={`w-4 h-4 mr-1.5 ${scanning ? 'animate-spin' : ''}`} />
             {scanning ? 'Scanning Chats...' : 'Scan Recent Chats'}

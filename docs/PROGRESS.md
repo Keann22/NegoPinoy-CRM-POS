@@ -95,6 +95,19 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **2026-12-01** Messenger AI Copilot — **Grade from Sales** auto-grader (Antigravity, uncommitted): added `gradePendingChecksFromSales` in `src/lib/services/messenger-ai/messenger-sales-grader.ts`, wired `POST /api/messenger-ai` (`grade_from_sales`), `useMessengerAiDashboard().gradeFromSales`, and a **Grade from Sales** button on `/dashboard/approval-queue` to compare `pending_confirm` checks (`payment_proof`, `order_edit_items`, `order_cancel`, `order_hold_or_reschedule`, `bus_shipping_request`) against actual Sales updates in `payments`, `orders`, `order_items`, `order_logs`, and `order_ship_holds`, recording accuracy, mistake lessons, and product aliases automatically.
+
+- **2026-12-01** Bell card & 5-minute escalation pop-up: direct replies (notifying staff via bell + `thread_participants`), **Request Recount**, **Assign Task**, **Mark resolved**, and auto-resolving fixed PO short-delivery escalations (Antigravity, uncommitted). `notification-details-dialog.tsx`, `escalation-modal.tsx`, `thread-action-bar.tsx`, `purchase-discrepancy-service.ts`, `/api/messages/escalations`, `/api/notifications/context`, `/api/inventory/recount-requests`.
+  Review fixes (Claude Code): **Mark resolved** shows for owners/admins only (staff still clear a tag by replying);
+  **Request Recount** on a main product with variants recounts each variant instead (stock never sits on the main
+  product), and `createRecountBatch` refuses main products. A short-delivery alert closes only when no line of that
+  purchase still waits for the product (one check, `resolveFixedDiscrepancyIssues`, used by the escalations route
+  and every receive path), and cancelling a PO line now closes its alert too.
+
+- **2026-12-01** Auto-resolve sibling copies of grouped order notes (Antigravity): added `closeGroupedNoteSiblings` in
+  `src/lib/services/staff-tasks/staff-task-service.ts` and wired it into `markSeen` (for no-answer notes), `markDone`,
+  and `postTaskMessage` (`staff-task-messages-service.ts`) so resolving one copy of a `group_id` note closes all
+  open sibling copies and stamps `seen_at`. Backfilled 15 already-handled open duplicate note rows in Supabase.
 - **2026-12-01** Closing playbook + 24-hour follow-up pop-up (Claude): chatbot rule 12 (Nanay's pick, lay-away,
   no urgency + code filter), `chat_followups` scan from open dashboards (~3 h / ~21 h, not 9 PM-8 AM), sales
   pop-up with draft (Sent / Ordered / Not needed). Dropped questions 49 -> 38. BUSINESS_WORKFLOW.md.
@@ -111,6 +124,20 @@ Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.m
   grades drafts on 200 past Meta handovers vs real sales replies (baseline 51% good); `chatbot_past_answers`
   (15,669 pairs since Aug, `scripts/build-chatbot-answer-library.ts`) feeds similar past answers into drafts
   (54% good). Installment terms FAQ added; page automated greetings now ignored as noise. BUSINESS_WORKFLOW.md.
+- **2026-11-30** Auto-complete fulfilled order tasks (Antigravity):
+  audited Jas's 80 open "Please pick and book" tasks (38 already `For Pick-up` / `Shipped` / `Completed`;
+  42 still pre-booking: `Photo` 18, `Picked` 13, `Packed` 5, `Picked (with issue)` 4, `Processing` 2 — 18 on active ship hold, 3 bus requests).
+  Added and applied live `scripts/migrations/2026-11-30_auto_complete_fulfilled_order_tasks.sql` (`trg_zz_order_auto_complete_tasks` + backfill)
+  to auto-mark open non-`put_back` tasks `done` by `System` when an order moves to `For Pick-up` / `Shipped` / `Delivered` / `Completed` / `Payment Received (COD)` / `Returned`.
+  Verified live: 40 tasks auto-completed (38 regular + 2 notes); Jas's open regular tasks dropped from 80 to 42.
+
+- **2026-11-30** Sales AI Transition Phase 1 — Owner-Only Silent Baseline Scorecard & Copilot Stale Cleanup (Antigravity):
+  added `Reports → Sales Scorecard` (Owner/Admin-only via `GET /api/reports/sales-performance`, 403 for staff)
+  tracking shipped sales & Big Items (`₱1,600+` excl. Gold category) + current incentive estimate, 3-band Receivables Health
+  (Green/Amber/Red) splitting Unshipped Lay-aways vs. Delivered Installments, Suki retention & finished lay-aways ready to re-pitch,
+  and Meta handover reply speed (8 AM–9 PM PH); plus owner-only **Clear Stale (> 24h)** on `/dashboard/approval-queue`
+  (`auto_superseded` without affecting Accuracy % or lessons). Verified `npm run typecheck`, `npm run build`, and < 400 lines.
+
 - **Chatbot shadow mode on** (Claude, 2026-11-30). Open dashboards trigger a scan every 2 min (`/api/chatbot/auto-scan`); drafts for unanswered Meta handovers, paired with sales' reply. 6 drafts from the first runs. `scripts/chatbot-scan-once.ts [--drain]` runs one now.
 - **2026-11-30** Copilot card fixes (Claude): payment Edit finds any order by # or name;
   "Already handled" closes a card with no lesson; new-order cards need clear buying intent,

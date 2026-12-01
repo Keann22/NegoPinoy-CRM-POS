@@ -68,7 +68,7 @@ export function computePayloadDiff(
   return Array.from(diffs);
 }
 
-async function learnProductAliases(
+export async function learnProductAliases(
   supabase: SupabaseClient,
   payload: OrderEditItemsPayload,
   source: 'confirmed_ai' | 'staff_correction'

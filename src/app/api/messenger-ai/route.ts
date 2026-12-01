@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import {
   CopilotError,
+  dismissStalePendingActions,
   getCopilotDashboardData,
   listPopupActions,
   listQueueActions,
@@ -10,6 +11,7 @@ import {
   searchCatalogVariants,
 } from '@/lib/services/messenger-ai/messenger-copilot-service';
 import { searchOrdersForCopilot } from '@/lib/services/messenger-ai/messenger-card-helpers';
+import { gradePendingChecksFromSales } from '@/lib/services/messenger-ai/messenger-sales-grader';
 import { getTaskCaller } from '@/lib/services/staff-tasks/task-caller';
 
 export const dynamic = 'force-dynamic';
@@ -66,10 +68,22 @@ export async function POST(req: Request) {
     if (!caller.isManagement) return NextResponse.json({ error: 'Owners only' }, { status: 403 });
 
     const body = (await req.json().catch(() => ({}))) as {
+      action?: string;
+      olderThanHours?: number;
       maxBursts?: number;
       quietSeconds?: number;
       lookbackHours?: number;
     };
+
+    if (body.action === 'dismiss_stale') {
+      const res = await dismissStalePendingActions(supabase, body.olderThanHours ?? 24);
+      return NextResponse.json(res);
+    }
+
+    if (body.action === 'grade_from_sales') {
+      const res = await gradePendingChecksFromSales(supabase, caller.name);
+      return NextResponse.json(res);
+    }
 
     const result = await scanAndAnalyzeBursts(supabase, {
       maxBursts: body.maxBursts,
