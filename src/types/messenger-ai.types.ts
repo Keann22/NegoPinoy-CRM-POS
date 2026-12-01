@@ -275,6 +275,7 @@ export interface MessengerAiDashboardData {
   topErrorCategories: Array<{ category: string; count: number }>;
   pendingActions: MessengerAiAction[];
   recentReviewed: MessengerAiAction[];
+  recentHandled: MessengerAiAction[];
   lessons: MessengerAiLesson[];
   aliases: MessengerProductAlias[];
 }
@@ -347,13 +348,29 @@ export const ACTION_TYPE_META: Record<
 };
 
 export const ERROR_CATEGORY_META: Record<MessengerAiErrorCategory, { label: string; hint: string }> = {
-  inquiry_only: { label: 'Nagtanong lang', hint: 'Customer was only asking, not confirming an order or change.' },
-  wrong_variant: { label: 'Maling item / kulay', hint: 'Wrong product or color/size variant picked.' },
-  wrong_order: { label: 'Maling order', hint: 'Picked the wrong open order (or should be a new order).' },
-  wrong_amount: { label: 'Maling bayad / halaga', hint: 'Amount, ref #, or order split was wrong.' },
-  already_done: { label: 'Nagawa ko na', hint: 'Sales already updated this manually.' },
-  other: { label: 'Iba pa', hint: 'Other mistake (explain in note).' },
+  inquiry_only: { label: 'Only asking', hint: 'Customer was only asking, not confirming an order or change.' },
+  wrong_variant: { label: 'Wrong item / color', hint: 'Wrong product or color/size variant picked.' },
+  wrong_order: { label: 'Wrong order', hint: 'Picked the wrong open order (or should be a new order).' },
+  wrong_amount: { label: 'Wrong amount', hint: 'Amount, ref #, or order split was wrong.' },
+  already_done: { label: 'I already did it', hint: 'Sales already updated this manually.' },
+  other: { label: 'Other', hint: 'Other mistake (explain in note).' },
 };
+
+/** Fields an Edit can change (computePayloadDiff) that aren't also a Mali reason. */
+const DIFF_FIELD_LABELS: Record<string, string> = {
+  wrong_qty: 'Wrong quantity',
+  wrong_date: 'Wrong date',
+  wrong_action_type: 'Wrong action',
+};
+
+/** Readable label for a mistake reason or an edited-field key (e.g. "wrong_order" → "Wrong order"). */
+export function copilotMistakeLabel(key: string): string {
+  return (
+    ERROR_CATEGORY_META[key as MessengerAiErrorCategory]?.label ??
+    DIFF_FIELD_LABELS[key] ??
+    key.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase())
+  );
+}
 
 /** "Already handled" on a Copilot card: closes it with no lesson (done outside Copilot). */
 export const HANDLED_REASONS = {

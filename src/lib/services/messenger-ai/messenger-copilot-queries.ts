@@ -68,7 +68,7 @@ export function toAction(r: Record<string, unknown>): MessengerAiAction {
 }
 
 export async function getCopilotDashboardData(supabase: SupabaseClient): Promise<MessengerAiDashboardData> {
-  const [rulesRes, pendingRes, reviewedRes, statsRes, lessonsRes, aliasesRes] = await Promise.all([
+  const [rulesRes, pendingRes, reviewedRes, handledRes, statsRes, lessonsRes, aliasesRes] = await Promise.all([
     supabase.from('messenger_ai_action_rules').select('*').order('phase').order('action_type'),
     supabase
       .from('messenger_ai_actions')
@@ -81,7 +81,16 @@ export async function getCopilotDashboardData(supabase: SupabaseClient): Promise
       .select('*')
       .not('verdict', 'is', null)
       .order('reviewed_at', { ascending: false })
-      .limit(30),
+      .limit(100),
+    supabase
+      .from('messenger_ai_actions')
+      .select('*')
+      // "Already handled" cards only: a pending card also gets reviewed_at while someone is applying it (claim lock).
+      .eq('status', 'auto_superseded')
+      .is('verdict', null)
+      .not('reviewed_at', 'is', null)
+      .order('reviewed_at', { ascending: false })
+      .limit(50),
     supabase
       .from('messenger_ai_actions')
       .select('action_type, verdict, error_category')
@@ -122,6 +131,7 @@ export async function getCopilotDashboardData(supabase: SupabaseClient): Promise
     topErrorCategories,
     pendingActions: (pendingRes.data ?? []).map((r) => toAction(r as Record<string, unknown>)),
     recentReviewed: (reviewedRes.data ?? []).map((r) => toAction(r as Record<string, unknown>)),
+    recentHandled: (handledRes.data ?? []).map((r) => toAction(r as Record<string, unknown>)),
     lessons: (lessonsRes.data ?? []).map((r) => mapLessonRow(r as Record<string, unknown>)),
     aliases: (aliasesRes.data ?? []).map((r) => mapAliasRow(r as Record<string, unknown>)),
   };

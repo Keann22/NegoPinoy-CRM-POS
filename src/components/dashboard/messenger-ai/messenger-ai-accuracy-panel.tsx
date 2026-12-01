@@ -1,22 +1,24 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Award, PauseCircle, PlayCircle, Plus, Search, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
   ACTION_TYPE_META,
-  ERROR_CATEGORY_META,
+  copilotMistakeLabel,
   type MessengerAiAccuracyRow,
   type MessengerAiActionType,
   type MessengerAiDashboardData,
-  type MessengerAiErrorCategory,
   type VariantSearchResult,
 } from '@/types';
 
 interface MessengerAiAccuracyPanelProps {
   data: MessengerAiDashboardData;
   section: 'rules' | 'lessons';
+  focusSection?: 'lessons' | 'aliases' | null;
+  onInspectActionChecked?: (actionType: MessengerAiActionType) => void;
+  onInspectErrorCategory?: (category: string) => void;
   onUpdateRule: (actionType: MessengerAiActionType, patch: Record<string, unknown>) => Promise<void>;
   onToggleLesson: (lessonId: string, active: boolean) => Promise<void>;
   onDeleteLesson: (lessonId: string) => Promise<void>;
@@ -27,6 +29,9 @@ interface MessengerAiAccuracyPanelProps {
 export function MessengerAiAccuracyPanel({
   data,
   section,
+  focusSection,
+  onInspectActionChecked,
+  onInspectErrorCategory,
   onUpdateRule,
   onToggleLesson,
   onDeleteLesson,
@@ -38,6 +43,12 @@ export function MessengerAiAccuracyPanel({
   const [varResults, setVarResults] = useState<VariantSearchResult[]>([]);
   const [selectedVar, setSelectedVar] = useState<VariantSearchResult | null>(null);
   const [savingAlias, setSavingAlias] = useState(false);
+
+  useEffect(() => {
+    if (section !== 'lessons' || !focusSection) return;
+    const id = focusSection === 'aliases' ? 'copilot-aliases' : 'copilot-lessons';
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [section, focusSection]);
 
   const accuracyMap = new Map<MessengerAiActionType, MessengerAiAccuracyRow>(
     data.accuracyByAction.map((a) => [a.actionType, a])
@@ -104,9 +115,16 @@ export function MessengerAiAccuracyPanel({
                     </div>
                     <div className="text-[11px] text-muted-foreground">
                       {acc && acc.totalReviewed > 0 ? (
-                        <span>
-                          <b>{pct}%</b> accurate ({acc.correctCount} ✓, {acc.editedCount} ✎, {acc.rejectedCount} ✗ of {acc.totalReviewed})
-                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onInspectActionChecked?.(rule.actionType)}
+                          className="hover:text-foreground hover:underline inline-flex flex-wrap items-center gap-1 cursor-pointer text-left"
+                        >
+                          <span>
+                            <b>{pct}%</b> accurate ({acc.correctCount} ✓, {acc.editedCount} ✎, {acc.rejectedCount} ✗ of {acc.totalReviewed})
+                          </span>
+                          <span className="text-primary font-semibold">View checked →</span>
+                        </button>
                       ) : (
                         <span>No reviewed checks yet • {meta?.description}</span>
                       )}
@@ -162,11 +180,16 @@ export function MessengerAiAccuracyPanel({
             <h4 className="font-bold text-xs uppercase tracking-wider text-muted-foreground">Top Mistake Reasons</h4>
             <div className="flex flex-wrap gap-2">
               {data.topErrorCategories.map((e) => {
-                const label = ERROR_CATEGORY_META[e.category as MessengerAiErrorCategory]?.label || e.category;
+                const label = copilotMistakeLabel(e.category);
                 return (
-                  <span key={e.category} className="text-xs px-3 py-1 rounded-full bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/20 font-medium">
+                  <button
+                    key={e.category}
+                    type="button"
+                    onClick={() => onInspectErrorCategory?.(e.category)}
+                    className="text-xs px-3 py-1 rounded-full bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/20 font-medium transition-colors cursor-pointer"
+                  >
                     {label}: <b>{e.count}</b>
-                  </span>
+                  </button>
                 );
               })}
             </div>
@@ -179,7 +202,12 @@ export function MessengerAiAccuracyPanel({
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       {/* Mistake Lessons */}
-      <div className="border border-border rounded-2xl bg-card p-4 space-y-3">
+      <div
+        id="copilot-lessons"
+        className={`border rounded-2xl bg-card p-4 space-y-3 transition-all ${
+          focusSection === 'lessons' ? 'ring-2 ring-primary/40 border-primary/50' : 'border-border'
+        }`}
+      >
         <div>
           <h3 className="font-bold text-sm">Mistake Lessons ({data.lessons.length})</h3>
           <p className="text-xs text-muted-foreground">
@@ -221,7 +249,12 @@ export function MessengerAiAccuracyPanel({
       </div>
 
       {/* Product Slang Aliases */}
-      <div className="border border-border rounded-2xl bg-card p-4 space-y-3">
+      <div
+        id="copilot-aliases"
+        className={`border rounded-2xl bg-card p-4 space-y-3 transition-all ${
+          focusSection === 'aliases' ? 'ring-2 ring-primary/40 border-primary/50' : 'border-border'
+        }`}
+      >
         <div>
           <h3 className="font-bold text-sm">Learned Product Aliases ({data.aliases.length})</h3>
           <p className="text-xs text-muted-foreground">
