@@ -24,11 +24,12 @@ export async function GET(req: Request) {
     }
     const params = new URL(req.url).searchParams;
     const dryRun = params.get('check') === '1';
-    const limit = Math.min(40, Math.max(1, Number(params.get('limit')) || 20));
+    const limit = Math.min(80, Math.max(1, Number(params.get('limit')) || 40));
     const result = await refreshStaleCustomerProfiles(supabase, {
       limit,
-      concurrency: 4,
+      concurrency: 5,
       dryRun,
+      timeBudgetMs: 45_000,
     });
     return NextResponse.json(result);
   } catch (e) {

@@ -6,6 +6,7 @@
  *   .\node_modules\.bin\tsx.cmd scripts\backfill-customer-personas.ts --limit=10 --concurrency=4
  *   .\node_modules\.bin\tsx.cmd scripts\backfill-customer-personas.ts --concurrency=6
  *   .\node_modules\.bin\tsx.cmd scripts\backfill-customer-personas.ts --retry-fallback --concurrency=3
+ *   .\node_modules\.bin\tsx.cmd scripts\backfill-customer-personas.ts --retry-fallback --dirty --concurrency=6
  */
 import fs from 'node:fs';
 import { createClient } from '@supabase/supabase-js';
@@ -32,26 +33,47 @@ async function main() {
   const concurrency = Math.min(10, Math.max(1, Math.round(argNumber('concurrency', 6))));
   const limit = Math.max(0, Math.round(argNumber('limit', 0)));
   const retryFallback = process.argv.includes('--retry-fallback');
+  const includeDirty = process.argv.includes('--dirty');
 
   const supabase = createClient(url, key);
 
   const targetIds: string[] = [];
   const seen = new Set<string>();
+  const addId = (id: string) => {
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    targetIds.push(id);
+  };
 
   if (retryFallback) {
-    const { data: fbRows, error: fbErr } = await supabase
-      .from('customer_profiles')
-      .select('customer_id')
-      .eq('model_used', 'heuristic-fallback')
-      .order('source_order_count', { ascending: false })
-      .limit(limit > 0 ? limit : 5000);
-    if (fbErr) throw fbErr;
-    for (const r of fbRows ?? []) {
-      const id = String(r.customer_id);
-      if (!seen.has(id)) {
-        seen.add(id);
-        targetIds.push(id);
-      }
+    const maxRows = limit > 0 ? limit : 5000;
+    for (let from = 0; from < maxRows; from += 1000) {
+      const { data: fbRows, error: fbErr } = await supabase
+        .from('customer_profiles')
+        .select('customer_id')
+        .eq('model_used', 'heuristic-fallback')
+        .order('source_order_count', { ascending: false })
+        .range(from, Math.min(maxRows - 1, from + 999));
+      if (fbErr) throw fbErr;
+      const chunk = fbRows ?? [];
+      for (const r of chunk) addId(String(r.customer_id));
+      if (chunk.length < 1000) break;
+    }
+  }
+
+  if (includeDirty && (limit === 0 || targetIds.length < limit)) {
+    const remaining = limit > 0 ? limit - targetIds.length : 5000;
+    for (let from = 0; from < remaining; from += 1000) {
+      const { data: dirtyRows, error: dirtyErr } = await supabase
+        .from('customer_profiles')
+        .select('customer_id')
+        .eq('needs_refresh', true)
+        .order('needs_refresh_at', { ascending: true, nullsFirst: true })
+        .range(from, Math.min(remaining - 1, from + 999));
+      if (dirtyErr) throw dirtyErr;
+      const chunk = dirtyRows ?? [];
+      for (const r of chunk) addId(String(r.customer_id));
+      if (chunk.length < 1000) break;
     }
   }
 
@@ -63,20 +85,16 @@ async function main() {
         .range(from, Math.min(remaining - 1, from + 999));
       if (rpcErr) throw rpcErr;
       const chunk = (rpcRows ?? []) as Array<{ customer_id: string }>;
-      for (const r of chunk) {
-        const id = String(r.customer_id);
-        if (!seen.has(id)) {
-          seen.add(id);
-          targetIds.push(id);
-        }
-      }
+      for (const r of chunk) addId(String(r.customer_id));
       if (chunk.length < 1000) break;
     }
   }
 
   const total = limit > 0 ? Math.min(limit, targetIds.length) : targetIds.length;
   const queue = targetIds.slice(0, total);
-  console.log(`Starting customer persona backfill: total=${total}, concurrency=${concurrency}, retryFallback=${retryFallback}`);
+  console.log(
+    `Starting customer persona backfill: total=${total}, concurrency=${concurrency}, retryFallback=${retryFallback}, includeDirty=${includeDirty}`
+  );
 
   if (queue.length === 0) {
     console.log('Nothing to backfill.');

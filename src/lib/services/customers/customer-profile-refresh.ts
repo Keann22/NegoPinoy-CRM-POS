@@ -8,20 +8,22 @@ export interface RefreshProfilesResult {
   refreshed: number;
   newlyBuilt: number;
   failed: number;
+  stoppedEarly?: boolean;
 }
 
 /**
  * Continuously keeps customer personas up to date:
- * 1. Re-analyzes profiles flagged `needs_refresh = true` by DB triggers (orders, payments, chats).
- * 2. Builds personas for any newly ordered customers without a profile yet.
- * 3. Re-checks overdue lay-away follow-up profiles older than 7 days.
+ * 1. Reserves capacity for newly ordered customers without a profile yet.
+ * 2. Re-analyzes profiles flagged `needs_refresh = true` by DB triggers (orders, payments, chats).
+ * 3. Fills any remaining unprofiled order customers, then heals `heuristic-fallback` rows.
+ * 4. Re-checks overdue lay-away follow-up profiles older than 7 days.
  */
 export async function refreshStaleCustomerProfiles(
   supabase: SupabaseClient,
-  opts: { limit?: number; concurrency?: number; dryRun?: boolean } = {}
+  opts: { limit?: number; concurrency?: number; dryRun?: boolean; timeBudgetMs?: number } = {}
 ): Promise<RefreshProfilesResult> {
-  const limit = Math.min(50, Math.max(1, Math.round(opts.limit ?? 15)));
-  const concurrency = Math.min(6, Math.max(1, Math.round(opts.concurrency ?? 3)));
+  const limit = Math.min(100, Math.max(1, Math.round(opts.limit ?? 15)));
+  const concurrency = Math.min(8, Math.max(1, Math.round(opts.concurrency ?? 3)));
 
   const [dirtyCountRes, dirtyRowsRes, unprofiledRes] = await Promise.all([
     supabase
@@ -51,23 +53,45 @@ export async function refreshStaleCustomerProfiles(
 
   const queue: Array<{ customerId: string; isNew: boolean }> = [];
   const seen = new Set<string>();
+  const enqueue = (id: string, isNew: boolean, cap = limit) => {
+    if (!id || seen.has(id) || queue.length >= cap) return false;
+    seen.add(id);
+    queue.push({ customerId: id, isNew });
+    return true;
+  };
 
+  // 1. Reserve slots for new order customers so dirty profiles never starve them.
+  const unprofiledReserve = Math.min(unprofiledRows.length, Math.max(5, Math.ceil(limit * 0.4)));
+  for (let i = 0; i < unprofiledRows.length && queue.length < unprofiledReserve; i++) {
+    enqueue(String(unprofiledRows[i].customer_id), true, unprofiledReserve);
+  }
+
+  // 2. Oldest dirty profiles flagged by DB triggers.
   for (const r of dirtyRowsRes.data ?? []) {
-    const id = String(r.customer_id);
-    if (!seen.has(id) && queue.length < limit) {
-      seen.add(id);
-      queue.push({ customerId: id, isNew: false });
-    }
+    if (!enqueue(String(r.customer_id), false) && queue.length >= limit) break;
   }
 
+  // 3. Any remaining unprofiled order customers.
   for (const r of unprofiledRows) {
-    const id = String(r.customer_id);
-    if (!seen.has(id) && queue.length < limit) {
-      seen.add(id);
-      queue.push({ customerId: id, isNew: true });
+    if (queue.length >= limit) break;
+    enqueue(String(r.customer_id), true);
+  }
+
+  // 4. Auto-heal any heuristic-fallback profiles from transient Gemini outages.
+  if (queue.length < limit) {
+    const { data: fallbackRows } = await supabase
+      .from('customer_profiles')
+      .select('customer_id')
+      .eq('model_used', 'heuristic-fallback')
+      .order('source_order_count', { ascending: false })
+      .limit(limit - queue.length);
+    for (const r of fallbackRows ?? []) {
+      if (queue.length >= limit) break;
+      enqueue(String(r.customer_id), false);
     }
   }
 
+  // 5. Overdue lay-away follow-up profiles older than 7 days.
   if (queue.length < limit) {
     const sevenDaysAgo = new Date(Date.now() - 7 * 86400000).toISOString();
     const { data: overdueRows } = await supabase
@@ -78,11 +102,8 @@ export async function refreshStaleCustomerProfiles(
       .order('generated_at', { ascending: true })
       .limit(limit - queue.length);
     for (const r of overdueRows ?? []) {
-      const id = String(r.customer_id);
-      if (!seen.has(id) && queue.length < limit) {
-        seen.add(id);
-        queue.push({ customerId: id, isNew: false });
-      }
+      if (queue.length >= limit) break;
+      enqueue(String(r.customer_id), false);
     }
   }
 
@@ -91,13 +112,19 @@ export async function refreshStaleCustomerProfiles(
   }
 
   const sharedCatalog = await loadSharedCatalogSnapshot(supabase);
+  const deadline = opts.timeBudgetMs ? Date.now() + opts.timeBudgetMs : null;
   let cursor = 0;
   let refreshed = 0;
   let newlyBuilt = 0;
   let failed = 0;
+  let stoppedEarly = false;
 
   const worker = async () => {
     while (cursor < queue.length) {
+      if (deadline && Date.now() >= deadline) {
+        stoppedEarly = true;
+        break;
+      }
       const idx = cursor++;
       const item = queue[idx];
       try {
@@ -115,5 +142,5 @@ export async function refreshStaleCustomerProfiles(
     Array.from({ length: Math.min(concurrency, queue.length) }, () => worker())
   );
 
-  return { dirtyCount, unprofiledCount, refreshed, newlyBuilt, failed };
+  return { dirtyCount, unprofiledCount, refreshed, newlyBuilt, failed, ...(stoppedEarly ? { stoppedEarly: true } : {}) };
 }

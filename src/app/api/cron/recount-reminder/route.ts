@@ -31,7 +31,7 @@ export async function GET(req: Request) {
     const [recounts, heldReturns, profilesRefreshed, answerLibrary] = await Promise.all([
       remindUnfinishedRecounts(supabase),
       wakeDueHeldReturns(supabase),
-      refreshStaleCustomerProfiles(supabase, { limit: 12, concurrency: 3 }).catch((err) => ({
+      refreshStaleCustomerProfiles(supabase, { limit: 35, concurrency: 5, timeBudgetMs: 42_000 }).catch((err) => ({
         error: err instanceof Error ? err.message : String(err),
       })),
       // Chatbot: add yesterday's Messenger question -> sales reply pairs to the library.

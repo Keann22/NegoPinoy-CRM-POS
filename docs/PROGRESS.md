@@ -42,9 +42,8 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
    Chatbot next: watch the first follow-up pop-ups (5 created 2026-12-01 11:07 AM); link chats to orders (to measure closing); shorter drafts; rerun `scripts/chatbot-replay-test.ts` after each (now 54% good, 13% hand-offs, 83% OK to send). New chats join the library daily (cron).
 2. **Physical stock breakdown** (On the shelf → Picked → Packed → Total). See
    BUSINESS_WORKFLOW.md "Unallocated stock is kept and counted".
-3. **Customer profile and recommendations, follow-up** (phase 2 released 2e3e586):
-   once AI Studio prepayment credits are topped up, run `--retry-fallback` for
-   the 356 heuristic-fallback profiles, then monitor what sales use.
+3. **Customer profile and recommendations, follow-up** (phase 2 released 2e3e586; fallback retry & trigger/cron tuning done 2026-12-01):
+   all 352 `heuristic-fallback` profiles upgraded to `gemini-2.5-flash` and backlog cleared; monitor what sales use (`Tama` / `Correct`).
    BUSINESS_WORKFLOW.md.
 
 ## Waiting on the owners
@@ -94,6 +93,8 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 ## Done recently
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
+
+- **2026-12-01** Customer persona trigger, cron throughput & backlog/fallback clear (Antigravity): narrowed `mark_customer_profile_refresh_on_order` (`scripts/migrations/2026-12-01_tune_customer_profile_refresh_trigger.sql`, applied) to skip routine fulfillment status steps, updated `refreshStaleCustomerProfiles` (`customer-profile-refresh.ts`, `recount-reminder/route.ts` 35/run = 70/day, `refresh-customer-profiles/route.ts` 40/run) to reserve 40% capacity for new buyers and auto-heal `heuristic-fallback` rows with a time-budget guard, added `--dirty` + 1,000-row pagination to `scripts/backfill-customer-personas.ts`, and cleared 682/682 queued customers (`gemini=682, fallback=0, failed=0` — 2,775 total profiles on `gemini-2.5-flash`).
 
 - **2026-12-01** Messenger AI Copilot — Duplicate-payment guard & green verified note (Antigravity): cleaned up duplicate `₱1,680` payment & restored `₱0.70` store credit on `#9E2518FD`, added `assertNotDuplicatePayment` (reference tail/prefix + same-order/amount 7-day check) in `messenger-payment-executor.ts`, 11-digit prefix matching in `isActionSuperseded` (`messenger-action-executor.ts`), `₱0` balance warning in `messenger-ai-edit-dialog.tsx`, and green `CheckCircle2` styling when `receiverVerified === true` in `messenger-ai-action-card.tsx`.
 
