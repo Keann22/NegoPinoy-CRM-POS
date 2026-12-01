@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { Package, ShoppingCart, MessageSquare, ExternalLink, AlertTriangle, History } from 'lucide-react';
+import { Package, ShoppingCart, MessageSquare, ExternalLink, AlertTriangle, Send } from 'lucide-react';
 
 import {
   Dialog,
@@ -15,8 +15,12 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Textarea } from '@/components/ui/textarea';
 import { useUserProfile } from '@/hooks/useUserProfile';
+import { useToast } from '@/hooks/use-toast';
 import { HeldPickerCountCard } from '@/components/dashboard/held-picker-count-card';
+import { PickerCountDetails, type PickerCountFollowUp } from '@/components/dashboard/picker-count-details';
+import { ThreadActionBar } from '@/components/dashboard/thread-action-bar';
 import type { HeldPickerCount } from '@/types/inventory-guardian.types';
 
 type NotificationContext = {
@@ -42,6 +46,7 @@ type NotificationContext = {
     supplierName: string | null;
   } | null;
   thread: {
+    issueId: string;
     source: 'procurement_issue' | 'order_issue';
     status: string | null;
     messages: { senderName: string; senderRole: string | null; message: string; createdAt: string }[];
@@ -49,95 +54,6 @@ type NotificationContext = {
   pickerCount?: PickerCountFollowUp | null;
   heldCount?: HeldPickerCount | null;
 };
-
-type PickerCountFollowUp = {
-  productName: string;
-  pickerName: string;
-  counted: number;
-  expected: number;
-  countedAt: string;
-  order: { shortId: string; status: string; need: number; picked: number; os: number } | null;
-  events: { at: string; change: number; label: string }[];
-  shelfNow: number | null;
-  purchases: {
-    lastBeforeCount: { at: string; qty: number } | null;
-    sinceCount: { at: string; qty: number; received: number }[];
-  };
-};
-
-/** Database times are UTC; show them in Philippine time. */
-const pht = (iso: string) =>
-  new Date(iso).toLocaleString('en-PH', {
-    timeZone: 'Asia/Manila',
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
-
-function PickerCountDetails({ data }: { data: PickerCountFollowUp }) {
-  const { order, purchases } = data;
-  let orderLine: string | null = null;
-  if (order) {
-    if (order.picked > 0 && order.os > 0) orderLine = `${order.picked} Found, ${order.os} marked OS`;
-    else if (order.picked > 0) orderLine = `${order.picked} of ${order.need} Found`;
-    else if (order.os > 0) orderLine = `Marked OS (${order.os})`;
-    else orderLine = 'Not picked yet';
-  }
-  return (
-    <div className="space-y-2">
-      <div className="flex items-center gap-2 text-sm font-semibold">
-        <History className="h-4 w-4 text-muted-foreground" /> What happened next
-      </div>
-      <div className="rounded-md border p-3 text-sm space-y-2">
-        <div>
-          <span className="font-medium">Count saved.</span> {data.pickerName}&apos;s count replaced the system
-          number: shelf went from {data.expected} to {data.counted} ({pht(data.countedAt)}).
-        </div>
-        {order && (
-          <div>
-            <span className="font-medium">Order #{order.shortId}:</span> {orderLine} for this item. Order is now{' '}
-            <Badge variant="outline" className="font-normal">{order.status}</Badge>
-          </div>
-        )}
-        <div>
-          <span className="font-medium">Purchases of this item:</span>{' '}
-          {purchases.lastBeforeCount
-            ? `last one recorded before the count was ${pht(purchases.lastBeforeCount.at)} (${purchases.lastBeforeCount.qty} pcs).`
-            : 'none recorded before the count.'}{' '}
-          {purchases.sinceCount.length > 0
-            ? `Recorded since: ${purchases.sinceCount
-                .map((p) => `${pht(p.at)} (${p.qty} pcs, ${p.received} received)`)
-                .join('; ')}.`
-            : 'None recorded since.'}
-        </div>
-        <div className="border-t pt-2 space-y-1">
-          <div className="text-xs font-medium text-muted-foreground">Shelf changes since the count</div>
-          {data.events.length === 0 ? (
-            <div className="text-xs text-muted-foreground">No changes since.</div>
-          ) : (
-            data.events.map((e, i) => (
-              <div key={i} className="flex justify-between gap-2 text-xs">
-                <span className="truncate">
-                  <span className={e.change < 0 ? 'text-red-600' : 'text-green-600'}>
-                    {e.change > 0 ? `+${e.change}` : e.change}
-                  </span>{' '}
-                  {e.label}
-                </span>
-                <span className="text-muted-foreground whitespace-nowrap">{pht(e.at)}</span>
-              </div>
-            ))
-          )}
-          {data.shelfNow != null && (
-            <div className="pt-1">
-              <Badge variant="secondary" className="font-normal">On the shelf now: {data.shelfNow}</Badge>
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
 
 interface NotificationDetailsDialogProps {
   notification: any | null;
@@ -164,12 +80,16 @@ export function NotificationDetailsDialog({
   onOpenOrder,
 }: NotificationDetailsDialogProps) {
   const { userProfile } = useUserProfile();
+  const { toast } = useToast();
   // Suppliers are Owner/Admin only.
   const isManagement = !!userProfile?.roles.some((r: string) => ['Admin', 'Owner'].includes(r));
   const [context, setContext] = useState<NotificationContext | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [replyText, setReplyText] = useState('');
+  const [isSendingReply, setIsSendingReply] = useState(false);
 
   useEffect(() => {
+    setReplyText('');
     if (!open || !notification) {
       setContext(null);
       return;
@@ -215,6 +135,79 @@ export function NotificationDetailsDialog({
   const sourceLabel = SOURCE_LABELS[notification.source] || notification.source || 'Notification';
   const hasContext = !!(order || product || pickerCount || heldCount || (thread && thread.messages.length));
   const rawLink = notification.link && notification.link !== '/dashboard' ? notification.link : null;
+
+  const senderName = userProfile
+    ? `${userProfile.firstName} ${userProfile.lastName}`.trim() || 'Staff'
+    : 'Staff';
+
+  const senderRole = (() => {
+    const roles = userProfile?.roles || [];
+    if (roles.some((r: string) => String(r).toLowerCase() === 'sales')) return 'sales';
+    if (roles.some((r: string) => String(r).toLowerCase() === 'inventory')) return 'inventory';
+    return 'staff';
+  })();
+
+  const postThreadMessage = async (message: string, skipBell = false) => {
+    if (!thread?.issueId || !message.trim()) return;
+    const endpoint =
+      thread.source === 'procurement_issue'
+        ? '/api/inventory/procurement-issues/messages'
+        : '/api/inventory/issues/messages';
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        issueId: thread.issueId,
+        senderRole,
+        senderName,
+        message: message.trim(),
+        requiresAttention: false,
+        mentions: [],
+        skipBell,
+      }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || 'Failed to send reply');
+
+    setContext((prev) =>
+      prev?.thread
+        ? {
+            ...prev,
+            thread: {
+              ...prev.thread,
+              messages: [
+                ...prev.thread.messages,
+                {
+                  senderName,
+                  senderRole,
+                  message: message.trim(),
+                  createdAt: new Date().toISOString(),
+                },
+              ],
+            },
+          }
+        : prev
+    );
+    window.dispatchEvent(new Event('escalations-changed'));
+  };
+
+  const handleSendReply = async () => {
+    if (!replyText.trim() || !thread?.issueId || isSendingReply) return;
+    setIsSendingReply(true);
+    try {
+      await postThreadMessage(replyText.trim(), false);
+      setReplyText('');
+      toast({ title: 'Reply sent — staff notified' });
+    } catch (e: any) {
+      toast({
+        variant: 'destructive',
+        title: 'Reply not sent',
+        description: e?.message || 'Could not send reply.',
+      });
+    } finally {
+      setIsSendingReply(false);
+    }
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -293,7 +286,46 @@ export function NotificationDetailsDialog({
                 </div>
               ))}
             </div>
+            {thread.issueId && (
+              <div className="space-y-2 pt-1">
+                <Textarea
+                  rows={2}
+                  value={replyText}
+                  onChange={(e) => setReplyText(e.target.value)}
+                  placeholder="Write a reply (notifies staff)…"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                      e.preventDefault();
+                      handleSendReply();
+                    }
+                  }}
+                />
+                <div className="flex justify-end">
+                  <Button
+                    size="sm"
+                    onClick={handleSendReply}
+                    disabled={!replyText.trim() || isSendingReply}
+                    className="gap-1.5"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    {isSendingReply ? 'Sending…' : 'Send reply'}
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
+        )}
+
+        {isManagement && (product || order || thread) && (
+          <ThreadActionBar
+            isManagement={isManagement}
+            productId={product?.id}
+            productName={product?.name}
+            order={order ? { id: order.id, label: `#${order.shortId} · ${order.customerName}` } : null}
+            defaultAssigneeName={thread?.messages?.[0]?.senderName || null}
+            defaultContextNote={fullMessage}
+            onActionLogged={thread?.issueId ? (msg) => postThreadMessage(msg, true) : undefined}
+          />
         )}
 
         {/* Related order */}

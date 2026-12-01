@@ -66,7 +66,7 @@ interface Props {
   onOpenChange: (open: boolean) => void;
   /** Opened from an order: it's attached and can't be changed. */
   order?: TaskOrderRef | null;
-  onCreated?: () => void;
+  onCreated?: (info?: { who: string; message: string }) => void;
   /** "Task for me" (owner, 2026-11-25): starts with yourself picked. */
   forSelf?: boolean;
   /** Optional prefilled task text (e.g. from Packed Orders → Ask Sales). */
@@ -105,9 +105,17 @@ export function AssignTaskDialog({
     if (open && defaultMessage) setMessage(defaultMessage);
   }, [open, defaultMessage]);
 
-  const matchedDefaultKey = defaultAssigneeName
-    ? allPeople.find((p) => p.name.trim().toLowerCase() === defaultAssigneeName.trim().toLowerCase())?.key || null
-    : null;
+  const matchedDefaultKey = (() => {
+    if (!defaultAssigneeName) return null;
+    const target = defaultAssigneeName.trim().toLowerCase();
+    const exact = allPeople.find((p) => p.name.trim().toLowerCase() === target);
+    if (exact) return exact.key;
+    const prefix = allPeople.find((p) => {
+      const pname = p.name.trim().toLowerCase();
+      return pname.length >= 3 && (target.startsWith(pname) || pname.startsWith(target));
+    });
+    return prefix?.key || null;
+  })();
 
   // Nobody tapped yet: "Task for me" starts with you picked; otherwise optional default assignee.
   const personKeys = pickedKeys ?? (forSelf && myKey ? [myKey] : matchedDefaultKey ? [matchedDefaultKey] : []);
@@ -134,7 +142,7 @@ export function AssignTaskDialog({
       toast(onlyMe
         ? { title: 'Added to your tasks', description: 'It stays on your dashboard until you tap Done.' }
         : { title: `Task sent to ${who}`, description: 'They get a pop-up. You get a bell when it\'s done.' });
-      onCreated?.();
+      onCreated?.({ who, message: message.trim() });
       close(false);
     } catch (e) {
       toast({ variant: 'destructive', title: 'Task not sent', description: e instanceof Error ? e.message : String(e) });

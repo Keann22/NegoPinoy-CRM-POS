@@ -1,6 +1,7 @@
 import { SupabaseClient } from '@supabase/supabase-js';
 import { isConfirmedReason, isManagementUser } from './purchase-summary-service';
 import { getAdminAndInventoryLeadNames, resolveRecipientNames, fanOutStaffNotifications } from './staff-message-service';
+import { resolvePurchaseDiscrepancyIssues } from './inventory/purchase-discrepancy-service';
 
 /**
  * Correcting a mis-counted receipt from Bulk Receive ("Received today" → Edit).
@@ -259,6 +260,7 @@ export async function correctReceipt(
           .select('id', { count: 'exact', head: true })
           .eq('po_id', line.po_id);
         if (!count) await supabase.from('purchase_orders').delete().eq('id', line.po_id);
+        await resolvePurchaseDiscrepancyIssues(supabase, line.po_id, m.product_id);
       } else {
         const newExpected = autoRecorded ? Math.max(newReceived, expected + delta) : expected;
         const status = newReceived >= newExpected ? 'received' : 'pending_receipt';
@@ -267,6 +269,9 @@ export async function correctReceipt(
           .update({ received_qty: newReceived, expected_qty: newExpected, status })
           .eq('id', line.id);
         if (updErr) throw updErr;
+        if (status === 'received') {
+          await resolvePurchaseDiscrepancyIssues(supabase, line.po_id, m.product_id);
+        }
         reopenedRemaining = status === 'pending_receipt' ? newExpected - newReceived : 0;
       }
     }

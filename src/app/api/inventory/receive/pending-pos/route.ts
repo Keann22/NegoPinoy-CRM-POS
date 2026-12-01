@@ -12,6 +12,7 @@ import { getRecentPickerCounts } from '@/lib/services/inventory/picker-shelf-gua
 import { getOpenHeldCounts } from '@/lib/services/inventory/held-picker-count-service';
 import { getReservations } from '@/lib/services/inventory/reservation-service';
 import { leafVariantsOf, splitLineOntoVariants } from '@/lib/services/variant-receive-service';
+import { resolvePurchaseDiscrepancyIssues } from '@/lib/services/inventory/purchase-discrepancy-service';
 
 export const dynamic = 'force-dynamic';
 
@@ -298,6 +299,10 @@ export async function POST(req: Request) {
           .eq('id', r.itemId);
 
         if (updErr) throw updErr;
+
+        if (newStatus === 'received') {
+          await resolvePurchaseDiscrepancyIssues(supabase, poItem.po_id, poItem.product_id);
+        }
 
         // A to-order line received straight off the staff sheet arrives with no
         // supplier and no cost. If we already know both from history, record the

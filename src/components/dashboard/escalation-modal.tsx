@@ -2,13 +2,14 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
-import { AlertTriangle, ExternalLink, Send } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ExternalLink, Send } from 'lucide-react';
 import { useSupabase } from '@/lib/supabase/hooks';
 import { useUserProfile } from '@/hooks/useUserProfile';
 import { useToast } from '@/hooks/use-toast';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
+import { ThreadActionBar } from '@/components/dashboard/thread-action-bar';
 import { parseShortDelivery } from '@/lib/utils/messages';
 import { showSystemNotification } from '@/lib/utils/system-notification';
 
@@ -20,6 +21,7 @@ type Escalation = {
   createdAt: string;
   requiresAttention: boolean;
   orderId: string | null;
+  productId: string | null;
   issueType: string | null;
   productName: string | null;
   customerName: string | null;
@@ -66,6 +68,7 @@ export function EscalationModal() {
 
   const myId = userProfile?.id;
   const myName = userProfile ? `${userProfile.firstName} ${userProfile.lastName}`.trim() : '';
+  const isManagement = !!userProfile?.roles?.some((r: string) => ['Admin', 'Owner'].includes(r));
 
   const fetchEscalations = useCallback(
     async (opts?: { forceOpen?: boolean }) => {
@@ -98,6 +101,13 @@ export function EscalationModal() {
   useEffect(() => {
     const t = setInterval(() => fetchEscalations(), RECHECK_MS);
     return () => clearInterval(t);
+  }, [fetchEscalations]);
+
+  // Refresh immediately when another dialog (e.g. NotificationDetailsDialog) resolves or replies.
+  useEffect(() => {
+    const onChanged = () => fetchEscalations();
+    window.addEventListener('escalations-changed', onChanged);
+    return () => window.removeEventListener('escalations-changed', onChanged);
   }, [fetchEscalations]);
 
   // A fresh message tagging me forces the modal open and overrides any snooze.
@@ -175,12 +185,11 @@ export function EscalationModal() {
     if (!current || !reply.trim() || !myId || isSending) return;
     setIsSending(true);
     try {
-      const res = await fetch('/api/messages/send', {
+      const res = await fetch('/api/inventory/issues/messages', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           issueId: current.issueId,
-          senderId: myId,
           senderName: myName,
           senderRole: senderRole(),
           message: reply.trim(),
@@ -193,12 +202,59 @@ export function EscalationModal() {
         throw new Error(b.error || 'Failed to send reply');
       }
       setReply('');
-      toast({ title: 'Reply sent' });
+      toast({ title: 'Reply sent — staff notified' });
       await fetchEscalations({ forceOpen: true });
     } catch (e: any) {
       toast({ title: 'Error sending reply', description: e.message, variant: 'destructive' });
     } finally {
       setIsSending(false);
+    }
+  };
+
+  const handleMarkResolved = async () => {
+    if (!current || isSending || !isManagement) return;
+    setIsSending(true);
+    try {
+      const res = await fetch('/api/inventory/issues', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          issueId: current.issueId,
+          status: 'resolved',
+          resolvedByName: myName || 'Owner',
+        }),
+      });
+      if (!res.ok) {
+        const b = await res.json().catch(() => ({}));
+        throw new Error(b.error || 'Failed to resolve issue');
+      }
+      setReply('');
+      toast({ title: 'Marked as resolved' });
+      await fetchEscalations({ forceOpen: true });
+    } catch (e: any) {
+      toast({ title: 'Error resolving issue', description: e.message, variant: 'destructive' });
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  const handleActionLogged = async (auditMessage: string) => {
+    if (!current || !myName) return;
+    const res = await fetch('/api/inventory/issues/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        issueId: current.issueId,
+        senderName: myName,
+        senderRole: senderRole(),
+        message: auditMessage,
+        requiresAttention: false,
+        mentions: [],
+        skipBell: true,
+      }),
+    });
+    if (res.ok) {
+      await fetchEscalations({ forceOpen: true });
     }
   };
 
@@ -289,8 +345,18 @@ export function EscalationModal() {
             )}
           </div>
 
+          <ThreadActionBar
+            isManagement={isManagement}
+            productId={current.productId}
+            productName={current.productName}
+            order={current.orderId ? { id: current.orderId, label } : null}
+            defaultAssigneeName={current.senderName}
+            defaultContextNote={current.message}
+            onActionLogged={handleActionLogged}
+          />
+
           <div className="space-y-1">
-            <label className="text-xs font-medium">Your reply (required to clear this)</label>
+            <label className="text-xs font-medium">Your reply (notifies staff &amp; clears this)</label>
             <Textarea
               autoFocus
               rows={3}
@@ -307,14 +373,24 @@ export function EscalationModal() {
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <Button variant="ghost" onClick={handleLater} disabled={isSending}>
             I&apos;ll handle it later
           </Button>
-          <Button onClick={handleReply} disabled={!reply.trim() || isSending} className="gap-2">
-            <Send className="h-4 w-4" />
-            {isSending ? 'Sending…' : 'Reply & resolve'}
-          </Button>
+          <div className="flex items-center gap-2">
+            {/* Owners/admins only: staff clear a tag by replying, and resolving
+                closes the issue itself (e.g. a picker's OS report). */}
+            {isManagement && (
+              <Button variant="outline" onClick={handleMarkResolved} disabled={isSending} className="gap-1.5">
+                <CheckCircle2 className="h-4 w-4" />
+                Mark resolved
+              </Button>
+            )}
+            <Button onClick={handleReply} disabled={!reply.trim() || isSending} className="gap-2">
+              <Send className="h-4 w-4" />
+              {isSending ? 'Sending…' : 'Reply & resolve'}
+            </Button>
+          </div>
         </div>
       </DialogContent>
     </Dialog>

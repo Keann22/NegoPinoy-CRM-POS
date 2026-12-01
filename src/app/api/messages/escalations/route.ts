@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { resolveFixedDiscrepancyIssues } from '@/lib/services/inventory/purchase-discrepancy-service';
 
 export const dynamic = 'force-dynamic';
 
@@ -49,7 +50,7 @@ export async function GET(req: Request) {
     const { data: tagged, error } = await supabase
       .from('order_issue_messages')
       .select(
-        'id, issue_id, sender_name, message, created_at, requires_attention, mentions, order_issues!inner(id, status, order_id, issue_type, products(name), orders(id, customers(full_name)), purchase_orders(id, notes))'
+        'id, issue_id, sender_name, message, created_at, requires_attention, mentions, order_issues!inner(id, status, order_id, product_id, po_id, issue_type, products(name), orders(id, customers(full_name)), purchase_orders(id, notes))'
       )
       .contains('mentions', [userName])
       .eq('order_issues.status', 'open')
@@ -83,12 +84,24 @@ export async function GET(req: Request) {
       myReplyTimesByIssue.set(r.issue_id, arr);
     }
 
-    const escalations = candidates
-      .filter((m: any) => {
-        const replies = myReplyTimesByIssue.get(m.issue_id) || [];
-        const tagTime = new Date(m.created_at).getTime();
-        return !replies.some((t) => t > tagTime);
-      })
+    const unresolved = candidates.filter((m: any) => {
+      const replies = myReplyTimesByIssue.get(m.issue_id) || [];
+      const tagTime = new Date(m.created_at).getTime();
+      return !replies.some((t) => t > tagTime);
+    });
+
+    // Short-delivery alerts fixed before the auto-close existed (or by a path
+    // that doesn't call it): close them now if nothing on the purchase is
+    // still waiting for that product.
+    const fixedIssueIds = await resolveFixedDiscrepancyIssues(
+      supabase,
+      unresolved
+        .filter((m: any) => m.order_issues?.issue_type === 'purchase_discrepancy')
+        .map((m: any) => ({ id: m.issue_id, po_id: m.order_issues.po_id, product_id: m.order_issues.product_id }))
+    );
+
+    const escalations = unresolved
+      .filter((m: any) => !fixedIssueIds.has(m.issue_id))
       .map((m: any) => ({
         messageId: m.id,
         issueId: m.issue_id,
@@ -97,6 +110,7 @@ export async function GET(req: Request) {
         createdAt: m.created_at,
         requiresAttention: m.requires_attention === true,
         orderId: m.order_issues?.order_id || null,
+        productId: m.order_issues?.product_id || null,
         issueType: m.order_issues?.issue_type || null,
         productName: m.order_issues?.products?.name || null,
         customerName: m.order_issues?.orders?.customers?.full_name || null,

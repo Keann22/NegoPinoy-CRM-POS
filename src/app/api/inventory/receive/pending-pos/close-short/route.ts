@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { resolvePurchaseDiscrepancyIssues } from '@/lib/services/inventory/purchase-discrepancy-service';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
@@ -16,7 +17,7 @@ export async function POST(req: Request) {
     // 1. Fetch current item details
     const { data: item, error: fetchErr } = await supabase
       .from('purchase_order_items')
-      .select('id, expected_qty, received_qty')
+      .select('id, po_id, product_id, expected_qty, received_qty')
       .eq('id', itemId)
       .single();
 
@@ -35,6 +36,8 @@ export async function POST(req: Request) {
       .eq('id', itemId);
 
     if (updateErr) throw updateErr;
+
+    await resolvePurchaseDiscrepancyIssues(supabase, item.po_id, item.product_id);
 
     return NextResponse.json({ success: true });
   } catch (error: any) {

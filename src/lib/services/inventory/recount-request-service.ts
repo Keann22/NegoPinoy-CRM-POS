@@ -3,6 +3,7 @@ import { applyPhysicalShelfCount } from './inventory-guardian-action-service';
 import type { RecountPageRow, RecountRequest } from '@/types/inventory-guardian.types';
 import { getShelfForProducts } from './picker-shelf-guard-service';
 import { sendTelegramMessage } from './inventory-guardian-telegram-service';
+import { leafVariantsOf } from '../variant-receive-service';
 
 /*
  * Recount requests: an owner asks Jas to count specific products. Every Jas
@@ -92,6 +93,11 @@ export async function listRecountPage(supabase: SupabaseClient): Promise<Recount
 
 /** One pop-up: the same message for a list of products. */
 export async function createRecountBatch(supabase: SupabaseClient, productIds: string[], message: string, requestedByName: string) {
+  // Stock never sits on a product with variants, so a count there would be wrong.
+  const withVariants = await leafVariantsOf(supabase, productIds);
+  if (withVariants.size > 0) {
+    throw new RecountError('Pick the variants (size or color) to recount, not the main product.');
+  }
   const batchId = crypto.randomUUID();
   const { error } = await supabase.from('recount_requests').insert(
     productIds.map((product_id) => ({ batch_id: batchId, product_id, message, requested_by_name: requestedByName }))

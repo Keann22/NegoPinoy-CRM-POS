@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { fanOutStaffNotifications, resolveRecipientNames } from '@/lib/services/staff-message-service';
+import { getStaffByName, joinThreadMembers, type StaffIdentity } from '@/lib/services/thread-service';
 
 export async function POST(req: Request) {
   try {
@@ -9,7 +10,7 @@ export async function POST(req: Request) {
       process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
     );
 
-    const { issueId, senderRole, senderName, message, requiresAttention, mentions } = await req.json();
+    const { issueId, senderRole, senderName, message, requiresAttention, mentions, skipBell } = await req.json();
 
     if (!issueId || !message || !senderRole) {
       return NextResponse.json({ error: 'Missing required fields' }, { status: 400 });
@@ -67,7 +68,31 @@ export async function POST(req: Request) {
       [...(mentions || []), ...participantNames],
       resolvedSenderName
     );
-    if (recipientNames.length > 0) {
+
+    // Best-effort: register sender and all participants in thread_participants so
+    // everyone (including the original reporter of short-delivery issues) sees replies
+    // in the Messages drawer too.
+    try {
+      const staffByName = await getStaffByName(supabase);
+      const members: StaffIdentity[] = [];
+      let senderId: string | undefined;
+      for (const name of [resolvedSenderName, ...recipientNames]) {
+        const match = staffByName.get(name.trim().toLowerCase());
+        if (match && !members.some((m) => m.userId === match.userId)) {
+          members.push(match);
+          if (name.trim().toLowerCase() === resolvedSenderName.trim().toLowerCase()) {
+            senderId = match.userId;
+          }
+        }
+      }
+      if (members.length > 0) {
+        await joinThreadMembers(supabase, issueId, members, senderId);
+      }
+    } catch (joinErr) {
+      console.error('Error joining thread members on issue reply:', joinErr);
+    }
+
+    if (!skipBell && recipientNames.length > 0) {
       // Keep the "tagged you" wording only for people the sender actually @-tagged
       // in this message; everyone else is looped in as a thread participant.
       const taggedKeys = new Set(

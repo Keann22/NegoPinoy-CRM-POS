@@ -54,6 +54,7 @@ type ThreadMessage = {
 };
 
 type ThreadContext = {
+  issueId: string;
   source: 'procurement_issue' | 'order_issue';
   status: string | null;
   messages: ThreadMessage[];
@@ -93,6 +94,9 @@ function extractSenderName(title?: string): string | null {
   return (
     t.match(/^New message from (.+)$/)?.[1] ||
     t.match(/^(.+) tagged you in a thread$/)?.[1] ||
+    t.match(/^(.+) tagged you in an order issue$/)?.[1] ||
+    t.match(/^(.+) replied in an order issue$/)?.[1] ||
+    t.match(/^(.+) replied in a procurement note$/)?.[1] ||
     null
   );
 }
@@ -242,6 +246,7 @@ async function resolveThread(
       .order('created_at', { ascending: true });
     return {
       thread: {
+        issueId,
         source: 'procurement_issue',
         status: bestProc.procurement_issues?.status ?? null,
         messages: (msgs || []).map((m: any) => ({
@@ -265,6 +270,7 @@ async function resolveThread(
       .order('created_at', { ascending: true });
     return {
       thread: {
+        issueId,
         source: 'order_issue',
         status: bestIssue.order_issues?.status ?? null,
         messages: (msgs || []).map((m: any) => ({
@@ -327,16 +333,21 @@ export async function POST(req: Request) {
       return NextResponse.json({ context });
     }
 
-    // 2. Otherwise, trace the messaging thread the notification came from.
-    if (!context.order) {
+    // 2. Otherwise (or for staff_message bells that may also carry an order link),
+    // trace the messaging thread the notification came from so the user can reply.
+    if (!context.order || notification.source === 'staff_message') {
       const resolved = await resolveThread(notification);
       if (resolved) {
         context.thread = resolved.thread;
-        if (resolved.productId) context.product = await loadProductContext(resolved.productId);
-        if (resolved.orderId) {
-          context.order = await loadOrderContext({ kind: 'id', value: resolved.orderId });
-        } else if (resolved.productId) {
-          context.order = await resolveOrderForProduct(resolved.productId, userName);
+        if (!context.product && resolved.productId) {
+          context.product = await loadProductContext(resolved.productId);
+        }
+        if (!context.order) {
+          if (resolved.orderId) {
+            context.order = await loadOrderContext({ kind: 'id', value: resolved.orderId });
+          } else if (resolved.productId) {
+            context.order = await resolveOrderForProduct(resolved.productId, userName);
+          }
         }
       }
     }
