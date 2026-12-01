@@ -9,17 +9,21 @@ import { useRoleCheck } from "@/hooks/useRoleCheck";
 import { useCustomerSearch } from "@/hooks/useCustomerSearch";
 import { useProductSearch } from "@/hooks/useProductSearch";
 import { orderSchema, type OrderFormValues, type Customer, type Product } from "@/lib/schemas/order";
-import { createOrder, editOrder } from "@/lib/services/order-service";
 import { buildPriceList, defaultPriceType, resolvePrice, selectWithPriceColumns, type PriceList } from "@/lib/pricing";
 import type { CarryOver } from "@/lib/services/carryover-service";
-import { closeAddedCarryOvers, openOsProductIds, recordToFollow } from "@/lib/services/carryover-client";
 import { readOrderCarriedAmounts, type OrderCarriedAmounts } from "@/lib/services/orders/order-utils";
-import { checkSupplierFlagsBeforeSave, recordAgreedOnOrder } from "@/hooks/useSupplierFlags";
+import type { VariantOption } from "@/components/dashboard/orders/VariantSelectionDialog";
+import {
+    submitCreateOrder,
+    submitEditOrder,
+    type OrderDialogEditItem,
+    type OrderDialogEditOrder,
+} from "./orders/order-dialog-submit";
 
 type UseOrderDialogProps = {
     mode: 'create' | 'edit';
-    order?: any;
-    orderItems?: any[];
+    order?: OrderDialogEditOrder;
+    orderItems?: OrderDialogEditItem[];
     open?: boolean;
     onOpenChange?: (open: boolean) => void;
     onOrderAdded?: () => void;
@@ -121,27 +125,27 @@ export function useOrderDialog(props: UseOrderDialogProps) {
             form.reset({
                 customerId: order.customerId,
                 orderDate: new Date(order.orderDate),
-                orderItems: initialOrderItems.map((item: any) => ({
+                orderItems: initialOrderItems.map((item) => ({
                     productId: item.productId,
                     productName: item.productName || "Unknown",
                     quantity: item.quantity,
                     costPriceAtSale: item.costPriceAtSale || 0,
                     sellingPriceAtSale: item.sellingPriceAtSale || 0,
                     discount: item.discount || 0,
-                    priceType: item.priceType ?? null,
+                    priceType: (item.priceType ?? null) as OrderFormValues['orderItems'][number]['priceType'],
                     priceOverrideReason: item.priceOverrideReason ?? null,
                     priceOverrideBy: item.priceOverrideBy ?? null,
                 })),
-                paymentType: order.paymentType as any,
+                paymentType: order.paymentType as OrderFormValues['paymentType'],
                 installmentMonths: order.installmentMonths || undefined,
                 monthlyPayment: order.monthlyPayment || undefined,
-                orderStatus: order.orderStatus as any,
+                orderStatus: order.orderStatus as OrderFormValues['orderStatus'],
                 amountPaid: order.amountPaid || 0,
                 shippingDetails: order.notes || "",
                 trackingNumber: order.tracking_number || "",
                 includeInsurance: order.insurance_fee !== 0,
                 platformFees: order.platformFees || 0,
-                proofOfPayment: order.amountPaid > 0 ? [new File(["dummy"], "existing_proof.jpg", { type: "image/jpeg" })] : [],
+                proofOfPayment: (order.amountPaid || 0) > 0 ? [new File(["dummy"], "existing_proof.jpg", { type: "image/jpeg" })] : [],
             });
 
             const fetchCust = async () => {
@@ -162,10 +166,11 @@ export function useOrderDialog(props: UseOrderDialogProps) {
                 .then(setCarried)
                 .catch(() => setCarried({ creditApplied: 0, shippingFee: 0 }));
         }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [isEditing && props.open, props.order, props.orderItems, form, supabase]);
 
     const [variantSelectionProduct, setVariantSelectionProduct] = useState<Product | null>(null);
-    const [variantSelectionOptions, setVariantSelectionOptions] = useState<any[]>([]);
+    const [variantSelectionOptions, setVariantSelectionOptions] = useState<VariantOption[]>([]);
 
     const isInstallmentFirstTimer = form.watch('isInstallmentFirstTimer');
     const watchedPaymentType = form.watch('paymentType');
@@ -186,7 +191,9 @@ export function useOrderDialog(props: UseOrderDialogProps) {
                 missing.forEach(id => requestedPriceListIds.current.delete(id));
                 return;
             }
-            setProductPriceCache(prev => ({ ...prev, ...Object.fromEntries(data.map((p: any) => [p.id, buildPriceList(p)])) }));
+            const entries = (data as unknown as Array<Parameters<typeof buildPriceList>[0] & { id: string }>)
+                .map((p) => [p.id, buildPriceList(p)] as const);
+            setProductPriceCache(prev => ({ ...prev, ...Object.fromEntries(entries) }));
         })();
     }, [itemIdsKey, supabase, dialogOpen]);
 
@@ -245,196 +252,48 @@ export function useOrderDialog(props: UseOrderDialogProps) {
     const totalAmount = isEditing ? rawTotal - overpaymentApplied : rawTotal;
 
     useEffect(() => {
-        const pType = form.watch('paymentType');
-        if (pType === 'Full Payment') {
+        if (watchedPaymentType === 'Full Payment') {
             form.setValue('amountPaid', totalAmount);
-        } else if (pType === 'COD' || pType === 'Pending') {
+        } else if (watchedPaymentType === 'COD' || watchedPaymentType === 'Pending') {
             form.setValue('amountPaid', 0);
         }
-    }, [totalAmount, form, form.watch('paymentType')]);
-
-    async function handleCreateSubmit(values: OrderFormValues) {
-        if (!userProfile || !supabase) {
-            toast({ variant: "destructive", title: "Authentication or Database error", description: "Could not create order." });
-            return;
-        }
-
-        const actualAmount = values.isDownpaymentCOD ? 0 : (values.amountPaid ?? 0);
-        if (actualAmount > 0 && (!values.proofOfPayment || values.proofOfPayment.length === 0)) {
-            form.setError('proofOfPayment', { type: 'manual', message: 'Proof of payment is required for upfront payments.' });
-            return;
-        }
-
-        const productIds = values.orderItems.map((i) => i.productId);
-        if (productIds.length > 0) {
-            const { data: parentCheck } = await supabase
-                .from('products')
-                .select('parent_id')
-                .in('parent_id', productIds)
-                .not('name', 'ilike', '[DELETED]%');
-
-            if (parentCheck && parentCheck.length > 0) {
-                const parentIds = new Set(parentCheck.map((c: any) => c.parent_id));
-                const badItems = values.orderItems.filter((i) => parentIds.has(i.productId));
-                const names = badItems.map((i) => i.productName).join(', ');
-                toast({
-                    variant: 'destructive',
-                    title: 'Cannot order parent product',
-                    description: `The following item(s) have variants and cannot be ordered directly: ${names}. Please remove them and select the specific variant.`,
-                });
-                return;
-            }
-        }
-
-        // Items out at the supplier: the customer must know (or, if we stopped selling it, only what's left).
-        const flagCheck = await checkSupplierFlagsBeforeSave(values.orderItems, []);
-        if (flagCheck.error) {
-            toast({ variant: 'destructive', title: 'Out at supplier', description: flagCheck.error });
-            return;
-        }
-
-        const addedCarryOvers = carryOverAdds;
-        const urgent = urgentNote;
-        handleOpenChange(false);
-        toast({ title: "Creating Order...", description: "Your new order is being saved." });
-
-        try {
-            const newOrderId = await createOrder(supabase, values, {
-                userId: user?.uid ?? '',
-                salesPersonId: userProfile.id,
-                salesPersonName: `${userProfile.firstName} ${userProfile.lastName}`.trim() || userProfile.email,
-                callerIsManagement: isManagement,
-                callerIsSales: userProfile.roles.some((r: string) => r === 'Sales'),
-                selectedCustomerStoreCredit: selectedCustomer?.store_credit,
-                selectedCustomerId: selectedCustomer?.id,
-            });
-
-            toast({
-                title: "Order Created",
-                description: "The new order has been successfully saved and inventory updated.",
-            });
-
-            await recordAgreedOnOrder(newOrderId, flagCheck.agreedProductIds).catch(() => {});
-
-            await closeAddedCarryOvers(addedCarryOvers, values.orderItems, newOrderId).catch((e) =>
-                toast({ variant: 'destructive', title: 'Order saved, but the to-follow list was not updated', description: e.message }));
-
-            if (urgent !== null) {
-                const res = await fetch('/api/priority/events', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ orderId: newOrderId, kind: 'urgent', note: urgent.trim() || 'Urgent (set on New Order)' }),
-                }).catch(() => null);
-                if (!res?.ok) toast({ variant: 'destructive', title: 'Order saved, but "urgent" was not', description: 'Set it again from the order page.' });
-            }
-
-            if (props.mode === 'create' && props.onOrderAdded) {
-                props.onOrderAdded();
-            }
-
-            router.push(`/dashboard/orders/${newOrderId}?share=true`);
-        } catch (e: any) {
-            console.error("Order creation failed:", e);
-            toast({
-                variant: 'destructive',
-                title: 'Order Failed',
-                description: e.message || 'Could not create the order due to an error.',
-            });
-        }
-    }
-
-    async function handleEditSubmit(values: OrderFormValues) {
-        if (!userProfile || !supabase || !isEditing) {
-            toast({ variant: "destructive", title: "Authentication or Database error", description: "Could not update order." });
-            return;
-        }
-        const ownerId = selectedCustomer?.assigned_agent_id;
-        if (!isManagement && ownerId && ownerId !== userProfile.id) {
-            toast({
-                variant: "destructive",
-                title: "Customer assigned to another agent",
-                description: `This customer is assigned to ${selectedCustomer?.assigned_agent_name || 'another sales agent'}. Ask an Admin to reassign if needed.`,
-            });
-            return;
-        }
-
-        const productIds = values.orderItems.map((i) => i.productId);
-        if (productIds.length > 0) {
-            const { data: parentCheck } = await supabase
-                .from('products')
-                .select('parent_id')
-                .in('parent_id', productIds)
-                .not('name', 'ilike', '[DELETED]%');
-
-            if (parentCheck && parentCheck.length > 0) {
-                const parentIds = new Set(parentCheck.map((c: any) => c.parent_id));
-                const badItems = values.orderItems.filter((i) => parentIds.has(i.productId));
-                const names = badItems.map((i) => i.productName).join(', ');
-                toast({
-                    variant: 'destructive',
-                    title: 'Cannot order parent product',
-                    description: `The following item(s) have variants and cannot be ordered directly: ${names}. Please remove them and select the specific variant.`,
-                });
-                return;
-            }
-        }
-
-        const flagCheck = await checkSupplierFlagsBeforeSave(values.orderItems, props.orderItems || []);
-        if (flagCheck.error) {
-            toast({ variant: 'destructive', title: 'Out at supplier', description: flagCheck.error });
-            return;
-        }
-
-        const order = props.order;
-        const ticked = toFollow;
-        if (props.onOpenChange) props.onOpenChange(false);
-        toast({ title: "Updating Order...", description: "Your order edits are being saved." });
-
-        try {
-            // Which items were OS must be read before the edit resolves their issues.
-            const osProductIds = Object.values(ticked).some(Boolean) ? await openOsProductIds(supabase, order.id) : new Set<string>();
-            await editOrder(supabase, values, {
-                userProfileId: userProfile.id,
-                userProfileName: `${userProfile.firstName} ${userProfile.lastName}`.trim() || userProfile.email,
-                orderId: order.id,
-                originalOrderDate: order.orderDate,
-                originalAmountPaid: order.amountPaid || 0,
-                originalOrderItems: props.orderItems || [],
-            });
-
-            toast({
-                title: "Order Updated",
-                description: "The order has been successfully edited and inventory re-adjusted.",
-            });
-
-            await recordAgreedOnOrder(order.id, flagCheck.agreedProductIds).catch(() => {});
-
-            await recordToFollow(order.id, props.orderItems || [], values.orderItems, ticked, osProductIds).catch((e) =>
-                toast({ variant: 'destructive', title: 'Order saved, but the to-follow items were not', description: e.message }));
-
-            // A payment entered through the edit may have finished paying the order.
-            await fetch('/api/priority/paid-check', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ orderId: order.id }),
-            }).catch(() => {});
-
-            window.location.reload();
-        } catch (e: any) {
-            console.error("Order edit failed:", e);
-            toast({
-                variant: 'destructive',
-                title: 'Edit Failed',
-                description: e.message || 'Could not update the order due to an error.',
-            });
-        }
-    }
+    }, [totalAmount, form, watchedPaymentType]);
 
     async function onSubmit(values: OrderFormValues) {
         if (isEditing) {
-            await handleEditSubmit(values);
+            // An edit must never fall through to creating a new order.
+            if (!props.order) {
+                toast({ variant: "destructive", title: "Edit Failed", description: "The order to edit was not loaded. Close and reopen it." });
+                return;
+            }
+            await submitEditOrder({
+                values,
+                supabase,
+                userProfile,
+                isManagement,
+                selectedCustomer,
+                order: props.order,
+                originalOrderItems: props.orderItems || [],
+                toFollow,
+                toast,
+                closeDialog: () => props.onOpenChange?.(false),
+            });
         } else {
-            await handleCreateSubmit(values);
+            await submitCreateOrder({
+                values,
+                supabase,
+                userUid: user?.uid ?? '',
+                userProfile,
+                isManagement,
+                selectedCustomer,
+                carryOverAdds,
+                urgentNote,
+                form,
+                toast,
+                closeDialog: () => handleOpenChange(false),
+                onOrderAdded: props.mode === 'create' ? props.onOrderAdded : undefined,
+                pushRoute: (url) => router.push(url),
+            });
         }
     }
 

@@ -49,5 +49,5 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/api/:path*', '/dashboard/:path*', '/inventory-fix/:path*'],
+  matcher: ['/api/:path*', '/dashboard/:path*'],
 };

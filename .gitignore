@@ -65,3 +65,11 @@ scratch_*.json
 /spx delivery and remitances/
 *sale*-catalog*.html
 sale_items_catalog.html
+
+# Local audit/backtest reports & one-off DB backups (contain real customer data)
+scripts/reports/*-backup.json
+scripts/reports/*-chatbot-replay*.json
+scripts/reports/*-chatbot-replay*.md
+scripts/reports/*-chatbot-backtest*.json
+scripts/reports/*-chatbot-backtest*.md
+scripts/reports/1-week-buy-list.html

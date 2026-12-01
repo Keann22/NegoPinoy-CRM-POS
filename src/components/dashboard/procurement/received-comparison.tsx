@@ -1,20 +1,21 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Camera, Loader2 } from "lucide-react";
 import type { SupplierOption } from "@/types";
-import type { ReceivedRow, ReceivedKind } from "@/lib/services/purchase-summary-service";
+import type { ReceivedRow } from "@/lib/services/purchase-summary-service";
 import { receiptFileToDataUri } from "@/lib/receipt-image";
-
-const peso = (n: number) => `₱${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+import {
+  canSave,
+  diffOf,
+  NEEDS_CHECK,
+  peso,
+  ReceivedComparisonRow,
+  type Draft,
+} from "./received-comparison-row";
 
 const NO_SUPPLIER = "No Supplier";
-// Nobody has compared these against the supplier's receipt yet.
-const NEEDS_CHECK: ReceivedKind[] = ["auto", "unexpected", "draft"];
-
-type Draft = { bought: string; unitCost: string; supplierId: string };
 
 // One line read off the receipt, as /api/inventory/scan-receipt returns it.
 type ScannedLine = {
@@ -28,8 +29,6 @@ type ScannedLine = {
 type ReceiptNote = { tone: "red" | "amber"; text: string };
 type ScanResult = { lineCount: number; filledKeys: string[]; notes: ReceiptNote[] };
 
-const diffOf = (r: ReceivedRow) => (r.bought === null ? 0 : r.received - r.bought);
-
 // Needs-check first, then real mismatches, then the quiet rows.
 const rank = (r: ReceivedRow) => {
   if (NEEDS_CHECK.includes(r.kind)) return 0;
@@ -38,15 +37,8 @@ const rank = (r: ReceivedRow) => {
 };
 const byRank = (a: ReceivedRow, b: ReceivedRow) => rank(a) - rank(b) || a.productName.localeCompare(b.productName);
 
-// Same rule as the Confirm/Record button.
-const canSave = (row: ReceivedRow, d: Draft | undefined) =>
-  !!d && Number(d.bought) >= 1 && (row.kind === "auto" || Number(d.unitCost) > 0);
-
-function ResultBadge({ diff, unchecked }: { diff: number; unchecked: boolean }) {
-  if (diff > 0) return <Badge className="bg-red-100 text-red-800 hover:bg-red-100 whitespace-nowrap">+{diff} over</Badge>;
-  if (diff < 0) return <Badge className="bg-red-100 text-red-800 hover:bg-red-100 whitespace-nowrap">{-diff} short</Badge>;
-  if (unchecked) return <Badge className="bg-amber-100 text-amber-900 hover:bg-amber-100 whitespace-nowrap">Not checked</Badge>;
-  return <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100 whitespace-nowrap">OK</Badge>;
+function errMsg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
 }
 
 export function ReceivedComparison({
@@ -61,36 +53,49 @@ export function ReceivedComparison({
   // Fired after a confirm/record so the popup reloads.
   onSaved: () => Promise<void> | void;
 }) {
-  // What the admin is typing from the supplier's receipt, keyed by row.
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  // What the admin is typing from the supplier's receipt, keyed by row. Rows the
+  // admin hasn't touched yet show their defaults (derived below), so a reload
+  // keeps whatever is already typed and only seeds rows not seen before.
+  const [draftOverrides, setDraftOverrides] = useState<Record<string, Draft>>({});
   const [savingKey, setSavingKey] = useState<string | null>(null);
   // Receipt scans, keyed by supplier group name.
   const [scans, setScans] = useState<Record<string, ScanResult>>({});
   const [scanningGroup, setScanningGroup] = useState<string | null>(null);
 
-  useEffect(() => {
-    // Keep whatever is already typed; only seed rows not seen before.
-    setDrafts(prev => Object.fromEntries(rows.filter(r => NEEDS_CHECK.includes(r.kind)).map(r => [r.key, prev[r.key] || {
-      bought: String(r.received),
-      unitCost: r.unitCost ? String(r.unitCost) : "",
-      supplierId: r.supplierId || "",
-    }])));
-  }, [rows]);
+  const drafts = useMemo(
+    () =>
+      Object.fromEntries(
+        rows
+          .filter((r) => NEEDS_CHECK.includes(r.kind))
+          .map((r) => [
+            r.key,
+            draftOverrides[r.key] || {
+              bought: String(r.received),
+              unitCost: r.unitCost ? String(r.unitCost) : "",
+              supplierId: r.supplierId || "",
+            },
+          ])
+      ),
+    [rows, draftOverrides]
+  );
 
-  const fromReceipt = useMemo(() => new Set(Object.values(scans).flatMap(s => s.filledKeys)), [scans]);
+  const fromReceipt = useMemo(() => new Set(Object.values(scans).flatMap((s) => s.filledKeys)), [scans]);
 
-  const counts = useMemo(() => ({
-    toCheck: rows.filter(r => NEEDS_CHECK.includes(r.kind)).length,
-    mismatched: rows.filter(r => (r.kind === "checked" || r.kind === "confirmed") && diffOf(r) !== 0).length,
-    pending: rows.filter(r => r.kind === "pending").length,
-    ok: rows.filter(r => (r.kind === "checked" || r.kind === "confirmed") && diffOf(r) === 0).length,
-  }), [rows]);
+  const counts = useMemo(
+    () => ({
+      toCheck: rows.filter((r) => NEEDS_CHECK.includes(r.kind)).length,
+      mismatched: rows.filter((r) => (r.kind === "checked" || r.kind === "confirmed") && diffOf(r) !== 0).length,
+      pending: rows.filter((r) => r.kind === "pending").length,
+      ok: rows.filter((r) => (r.kind === "checked" || r.kind === "confirmed") && diffOf(r) === 0).length,
+    }),
+    [rows]
+  );
 
   const groups = useMemo(() => {
     // Staff don't get the supplier dimension, so everything is one group.
     const nameOf = (r: ReceivedRow) => (isManagement ? r.supplierName || NO_SUPPLIER : "");
     const map = new Map<string, { supplierName: string; items: ReceivedRow[]; total: number; toCheck: number }>();
-    rows.forEach(r => {
+    rows.forEach((r) => {
       const name = nameOf(r);
       if (!map.has(name)) map.set(name, { supplierName: name, items: [], total: 0, toCheck: 0 });
       const g = map.get(name)!;
@@ -101,7 +106,7 @@ export function ReceivedComparison({
       if (NEEDS_CHECK.includes(r.kind)) g.toCheck += 1;
     });
     const list = Array.from(map.values());
-    list.forEach(g => g.items.sort(byRank));
+    list.forEach((g) => g.items.sort(byRank));
     return list.sort((a, b) => {
       if (a.supplierName === NO_SUPPLIER) return 1;
       if (b.supplierName === NO_SUPPLIER) return -1;
@@ -110,23 +115,29 @@ export function ReceivedComparison({
   }, [rows, isManagement]);
 
   const postRow = async (row: ReceivedRow, draft: Draft) => {
-    const res = row.kind !== "auto"
-      ? await fetch("/api/inventory/procurement/day-purchases", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ movementId: row.movementId, supplierId: draft.supplierId || null, unitCost: draft.unitCost, boughtQty: draft.bought }),
-        })
-      : await fetch("/api/inventory/procurement/day-purchases", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            itemId: row.itemId,
-            qty: draft.bought,
-            unitCost: draft.unitCost === "" ? 0 : draft.unitCost,
-            supplierId: draft.supplierId || null,
-            confirmMovementId: row.movementId,
-          }),
-        });
+    const res =
+      row.kind !== "auto"
+        ? await fetch("/api/inventory/procurement/day-purchases", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              movementId: row.movementId,
+              supplierId: draft.supplierId || null,
+              unitCost: draft.unitCost,
+              boughtQty: draft.bought,
+            }),
+          })
+        : await fetch("/api/inventory/procurement/day-purchases", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              itemId: row.itemId,
+              qty: draft.bought,
+              unitCost: draft.unitCost === "" ? 0 : draft.unitCost,
+              supplierId: draft.supplierId || null,
+              confirmMovementId: row.movementId,
+            }),
+          });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Failed to save");
   };
@@ -138,8 +149,8 @@ export function ReceivedComparison({
     try {
       await postRow(row, draft);
       await onSaved();
-    } catch (e: any) {
-      alert("Could not save: " + e.message);
+    } catch (e: unknown) {
+      alert("Could not save: " + errMsg(e));
     } finally {
       setSavingKey(null);
     }
@@ -151,8 +162,10 @@ export function ReceivedComparison({
     if (files.length === 0) return;
     setScanningGroup(group.supplierName);
     try {
-      const supplierId = group.items.find(r => r.supplierId)?.supplierId || null;
-      const tableItems = Array.from(new Map(group.items.map(r => [r.productId, { productId: r.productId, productName: r.productName }])).values());
+      const supplierId = group.items.find((r) => r.supplierId)?.supplierId || null;
+      const tableItems = Array.from(
+        new Map(group.items.map((r) => [r.productId, { productId: r.productId, productName: r.productName }])).values()
+      );
 
       const lines: ScannedLine[] = [];
       for (const file of files) {
@@ -188,8 +201,8 @@ export function ReceivedComparison({
 
       const patches: Record<string, Draft> = {};
       byProduct.forEach((agg, productId) => {
-        const productRows = group.items.filter(r => r.productId === productId);
-        const target = productRows.find(r => NEEDS_CHECK.includes(r.kind));
+        const productRows = group.items.filter((r) => r.productId === productId);
+        const target = productRows.find((r) => NEEDS_CHECK.includes(r.kind));
         if (target) {
           const current = drafts[target.key];
           patches[target.key] = {
@@ -211,16 +224,16 @@ export function ReceivedComparison({
 
       // Received here but the receipt never mentions it.
       group.items
-        .filter(r => NEEDS_CHECK.includes(r.kind) && !byProduct.has(r.productId))
-        .forEach(r => notes.push({ tone: "amber", text: `${r.productName}: received (${r.received}) but not found on the receipt` }));
+        .filter((r) => NEEDS_CHECK.includes(r.kind) && !byProduct.has(r.productId))
+        .forEach((r) => notes.push({ tone: "amber", text: `${r.productName}: received (${r.received}) but not found on the receipt` }));
 
-      setDrafts(prev => ({ ...prev, ...patches }));
-      setScans(prev => ({
+      setDraftOverrides((prev) => ({ ...prev, ...patches }));
+      setScans((prev) => ({
         ...prev,
         [group.supplierName]: { lineCount: lines.length, filledKeys: Object.keys(patches), notes },
       }));
-    } catch (e: any) {
-      alert("Could not scan the receipt: " + e.message);
+    } catch (e: unknown) {
+      alert("Could not scan the receipt: " + errMsg(e));
     } finally {
       setScanningGroup(null);
     }
@@ -228,7 +241,7 @@ export function ReceivedComparison({
 
   // Save every row the receipt filled in, then reload once.
   const confirmFromReceipt = async (group: { supplierName: string; items: ReceivedRow[] }) => {
-    const ready = group.items.filter(r => NEEDS_CHECK.includes(r.kind) && fromReceipt.has(r.key) && canSave(r, drafts[r.key]));
+    const ready = group.items.filter((r) => NEEDS_CHECK.includes(r.kind) && fromReceipt.has(r.key) && canSave(r, drafts[r.key]));
     if (ready.length === 0) return;
     setSavingKey(`group:${group.supplierName}`);
     let saved = 0;
@@ -237,116 +250,12 @@ export function ReceivedComparison({
         await postRow(row, drafts[row.key]);
         saved += 1;
       }
-    } catch (e: any) {
-      alert(`Saved ${saved} of ${ready.length}. Could not save the rest: ${e.message}`);
+    } catch (e: unknown) {
+      alert(`Saved ${saved} of ${ready.length}. Could not save the rest: ${errMsg(e)}`);
     } finally {
       await onSaved();
       setSavingKey(null);
     }
-  };
-
-  // One product = one line across both panels, so a blank on either side is a
-  // visible gap: bought but not received, or received but never bought.
-  const renderRow = (row: ReceivedRow) => {
-    const unchecked = NEEDS_CHECK.includes(row.kind);
-    const draft = drafts[row.key];
-    // Admin fills these in from the supplier's receipt.
-    const editable = isManagement && unchecked && !!draft;
-    const busy = savingKey === row.key;
-    const setDraft = (patch: Partial<Draft>) => setDrafts(prev => ({ ...prev, [row.key]: { ...draft, ...patch } }));
-    // While typing, compare against the typed quantity so the gap shows before saving.
-    const diff = editable && draft.bought !== "" ? row.received - (Number(draft.bought) || 0) : diffOf(row);
-    // Staff have no inputs, so an unchecked row shows them the same quantity the
-    // admin's box starts with (the staff count). It still reads "Not checked".
-    const shownBought = row.bought ?? (isManagement ? null : row.received);
-    const filledFromReceipt = fromReceipt.has(row.key);
-
-    return (
-      <div key={row.key} className={`grid grid-cols-2 divide-x border-t ${unchecked ? "bg-amber-50/40" : ""}`}>
-        {/* BOUGHT */}
-        <div className="p-3 min-w-0">
-          {editable ? (
-            <div className="space-y-2">
-              {filledFromReceipt ? (
-                <p className="text-xs text-emerald-700">Filled from the receipt. Check it, then Confirm.</p>
-              ) : (
-                <p className="text-xs text-amber-800">
-                  {row.kind === "auto" ? "Nothing entered — filled from the staff count and the last price" : "Nothing entered"}
-                </p>
-              )}
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={1}
-                  className="w-16 border border-indigo-300 p-2 rounded-md text-right text-sm font-bold"
-                  value={draft.bought}
-                  onChange={e => setDraft({ bought: e.target.value })}
-                  title="Quantity on the supplier's receipt"
-                />
-                <span className="text-slate-400 text-sm">×</span>
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  placeholder="price"
-                  className={`w-24 border p-2 rounded-md text-right text-sm ${!(Number(draft.unitCost) > 0) ? "border-amber-400" : ""}`}
-                  value={draft.unitCost}
-                  onChange={e => setDraft({ unitCost: e.target.value })}
-                  title="Unit price on the supplier's receipt"
-                />
-                <span className="text-sm font-semibold text-slate-700 ml-auto">
-                  {peso((Number(draft.bought) || 0) * (Number(draft.unitCost) || 0))}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <select
-                  className={`flex-1 min-w-0 border p-2 rounded-md bg-white text-sm ${!draft.supplierId ? "border-amber-400" : ""}`}
-                  value={draft.supplierId}
-                  onChange={e => setDraft({ supplierId: e.target.value })}
-                >
-                  <option value="">-- Select supplier --</option>
-                  {suppliers.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-                </select>
-                <Button
-                  size="sm"
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white shrink-0"
-                  onClick={() => save(row)}
-                  disabled={busy || savingKey !== null || !canSave(row, draft)}
-                >
-                  {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : row.kind === "auto" ? "Confirm" : "Record"}
-                </Button>
-              </div>
-            </div>
-          ) : shownBought === null ? (
-            <p className="text-sm text-slate-400 italic">(nothing entered)</p>
-          ) : (
-            <div className="flex items-start justify-between gap-3">
-              <p className="text-sm font-medium text-slate-800 min-w-0">{row.productName}</p>
-              <p className="text-sm whitespace-nowrap text-right">
-                <span className="font-bold">{shownBought}</span>
-                {isManagement && <span className="text-slate-500"> × {peso(row.unitCost)}</span>}
-                {isManagement && <span className="block text-xs font-semibold text-slate-700">{peso(shownBought * row.unitCost)}</span>}
-              </p>
-            </div>
-          )}
-        </div>
-
-        {/* RECEIVED */}
-        <div className="p-3 min-w-0">
-          {row.kind === "pending" ? (
-            <p className="text-sm text-slate-400 italic">(not received)</p>
-          ) : (
-            <div className="flex items-start justify-between gap-3">
-              <p className="text-sm font-medium text-slate-800 min-w-0">{row.productName}</p>
-              <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 shrink-0 max-w-[45%]">
-                <span className="text-sm font-bold">{row.received}</span>
-                <ResultBadge diff={diff} unchecked={unchecked} />
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-    );
   };
 
   if (rows.length === 0) {
@@ -375,17 +284,17 @@ export function ReceivedComparison({
         </p>
       )}
 
-      {groups.map(group => {
+      {groups.map((group) => {
         // What the supplier total becomes once the values typed so far are
         // saved - the number to hold against the receipt before confirming.
         const typed = group.items.reduce((acc, r) => {
           const d = drafts[r.key];
           return NEEDS_CHECK.includes(r.kind) && d ? acc + (Number(d.bought) || 0) * (Number(d.unitCost) || 0) : acc;
         }, 0);
-        const receivedItems = group.items.filter(r => r.kind !== "pending");
+        const receivedItems = group.items.filter((r) => r.kind !== "pending");
         const scan = scans[group.supplierName];
         const scanning = scanningGroup === group.supplierName;
-        const readyCount = group.items.filter(r => NEEDS_CHECK.includes(r.kind) && fromReceipt.has(r.key) && canSave(r, drafts[r.key])).length;
+        const readyCount = group.items.filter((r) => NEEDS_CHECK.includes(r.kind) && fromReceipt.has(r.key) && canSave(r, drafts[r.key])).length;
         const confirmingAll = savingKey === `group:${group.supplierName}`;
         return (
           <div key={group.supplierName || "all"} className="border rounded-md overflow-hidden">
@@ -395,7 +304,9 @@ export function ReceivedComparison({
                   <p className="font-semibold text-slate-800">{group.supplierName}</p>
                   {group.toCheck > 0 && <span className="text-xs font-medium text-amber-700">{group.toCheck} to check</span>}
                   <label
-                    className={`ml-auto inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-700 ${scanning || savingKey !== null ? "opacity-60 pointer-events-none" : "cursor-pointer hover:bg-indigo-50"}`}
+                    className={`ml-auto inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-700 ${
+                      scanning || savingKey !== null ? "opacity-60 pointer-events-none" : "cursor-pointer hover:bg-indigo-50"
+                    }`}
                     title="Take or pick a photo of this supplier's receipt"
                   >
                     {scanning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Camera className="h-4 w-4" />}
@@ -406,7 +317,7 @@ export function ReceivedComparison({
                       multiple
                       className="hidden"
                       disabled={scanning || savingKey !== null}
-                      onChange={e => {
+                      onChange={(e) => {
                         const files = Array.from(e.target.files || []);
                         e.target.value = "";
                         scanReceipt(group, files);
@@ -446,7 +357,21 @@ export function ReceivedComparison({
                   <div className="px-3 py-2">BOUGHT</div>
                   <div className="px-3 py-2">RECEIVED</div>
                 </div>
-                {group.items.map(renderRow)}
+                {group.items.map((row) => (
+                  <ReceivedComparisonRow
+                    key={row.key}
+                    row={row}
+                    draft={drafts[row.key]}
+                    suppliers={suppliers}
+                    isManagement={isManagement}
+                    savingKey={savingKey}
+                    filledFromReceipt={fromReceipt.has(row.key)}
+                    onDraftChange={(patch) =>
+                      setDraftOverrides((prev) => ({ ...prev, [row.key]: { ...drafts[row.key], ...patch } }))
+                    }
+                    onSave={() => save(row)}
+                  />
+                ))}
                 <div className="grid grid-cols-2 divide-x border-t bg-slate-50 text-sm">
                   <div className="px-3 py-2 text-slate-600">
                     {isManagement ? (
@@ -459,7 +384,7 @@ export function ReceivedComparison({
                         )}
                       </>
                     ) : (
-                      <>{group.items.filter(r => r.bought !== null).length} items entered</>
+                      <>{group.items.filter((r) => r.bought !== null).length} items entered</>
                     )}
                   </div>
                   <div className="px-3 py-2 text-slate-600">

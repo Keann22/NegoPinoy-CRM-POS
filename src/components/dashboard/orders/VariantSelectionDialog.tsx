@@ -6,7 +6,7 @@ import { useToast } from '@/hooks/use-toast';
 import type { Product } from '@/lib/schemas/order';
 import { getEffectivePrice, isOnSale, hasSaleDiscount, buildPriceList, defaultPriceType, resolvePrice, type PriceType } from '@/lib/pricing';
 
-interface VariantOption {
+export interface VariantOption {
   id: string;
   name: string;
   variant_name?: string;
