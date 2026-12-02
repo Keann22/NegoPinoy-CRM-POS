@@ -155,8 +155,9 @@ async function computeFreshMeta(
   const overdueStale =
     Number(row.metrics?.overdueLayawayCount || 0) > 0 &&
     Date.now() - new Date(row.generated_at).getTime() > 7 * 86400000;
+  const psidLinkedChanged = Boolean(psid && psid.trim() && row.psid !== psid);
   return {
-    isStale: Boolean(row.needs_refresh) || newOrdersCount > 0 || newMessagesCount >= 5 || overdueStale,
+    isStale: Boolean(row.needs_refresh) || psidLinkedChanged || newOrdersCount > 0 || newMessagesCount >= 5 || overdueStale,
     newOrdersCount,
     newMessagesCount,
     within24hWindow,
