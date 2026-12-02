@@ -43,6 +43,10 @@ const SAFE_RECEIPT_SELECT = `
 const phtDayKey = (iso: string) =>
   new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date(iso));
 
+// Fresh-start cutoff for staff Delivery Slips on Receiving (preserves older
+// receipts in Owner Counter-Check while keeping Receiving focused from Dec 2).
+const DELIVERY_SLIP_START_ISO = '2026-12-02T00:00:00+08:00';
+
 // Strip any accidental trailing peso/price text from an OCR item description.
 const sanitizeDescription = (s: string | null | undefined): string =>
   String(s || '')
@@ -69,7 +73,8 @@ export async function listDeliverySlips(
     rawReceipts = (data || []) as unknown as SafeReceiptRow[];
   } else {
     const numDays = Math.max(1, Number(opts.days || '7') || 7);
-    const since = new Date(Date.now() - numDays * 86400000).toISOString();
+    const startMs = new Date(DELIVERY_SLIP_START_ISO).getTime();
+    const since = new Date(Math.max(Date.now() - numDays * 86400000, startMs)).toISOString();
 
     const [{ data, error }, { data: unmatchedLines, error: uErr }] = await Promise.all([
       supabase
@@ -96,6 +101,7 @@ export async function listDeliverySlips(
         .from('purchase_receipts')
         .select(SAFE_RECEIPT_SELECT)
         .in('id', missingUnmatchedIds)
+        .gte('created_at', DELIVERY_SLIP_START_ISO)
         .order('created_at', { ascending: true });
       if (exErr) throw exErr;
       rawReceipts.push(...((extra || []) as unknown as SafeReceiptRow[]));
