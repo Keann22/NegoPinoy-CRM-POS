@@ -26,6 +26,20 @@ interface GradeOutcome {
   staffNote: string | null;
 }
 
+const IGNORED_PAYMENT_METHODS = new Set(['SPX COD Remittance', 'COD Payed', 'Store Credit']);
+type PayRow = { id: string; order_id: string; amount: number; transfer_id: string | null; reference_number: string | null; payment_method?: string | null; notes?: string | null };
+
+function isCourierOrAutoSyncedPayment(r: { payment_method?: string | null; notes?: string | null }): boolean {
+  return IGNORED_PAYMENT_METHODS.has(String(r.payment_method || '')) || /auto-synced|spx remittance/i.test(String(r.notes || ''));
+}
+
+function refMatches(rowRef: string | null | undefined, targetDigits: string): boolean {
+  const d = String(rowRef || '').replace(/\D/g, '');
+  if (d.length < 8 || targetDigits.length < 8) return false;
+  if (d.endsWith(targetDigits.slice(-9)) || targetDigits.endsWith(d.slice(-9))) return true;
+  return targetDigits.length >= 13 && d.startsWith(targetDigits.slice(0, 11));
+}
+
 async function gradePaymentProof(
   supabase: SupabaseClient,
   action: MessengerAiAction,
@@ -33,26 +47,30 @@ async function gradePaymentProof(
   sinceIso: string
 ): Promise<GradeOutcome | null> {
   const refDigits = String(payload.referenceNumber || '').replace(/\D/g, '');
-  let payRows: Array<{ id: string; order_id: string; amount: number; transfer_id: string | null; reference_number: string | null }> = [];
+  let payRows: PayRow[] = [];
 
   if (refDigits.length >= 8) {
-    const { data } = await supabase
-      .from('payments')
-      .select('id, order_id, amount, transfer_id, reference_number')
-      .ilike('reference_number', `%${refDigits.slice(-9)}%`)
-      .limit(10);
-    payRows = (data ?? []) as typeof payRows;
+    const tail = refDigits.slice(-9);
+    const orFilter = refDigits.length >= 13
+      ? `reference_number.ilike.%${tail}%,reference_number.ilike.${refDigits.slice(0, 11)}%`
+      : `reference_number.ilike.%${tail}%`;
+    const { data } = await supabase.from('payments').select('id, order_id, amount, transfer_id, reference_number').or(orFilter).limit(10);
+    payRows = (data ?? []) as PayRow[];
   }
 
   if (payRows.length === 0 && action.orderId) {
     const { data } = await supabase
       .from('payments')
-      .select('id, order_id, amount, transfer_id, reference_number')
+      .select('id, order_id, amount, transfer_id, reference_number, payment_method, notes')
       .eq('order_id', action.orderId)
       .gte('created_at', sinceIso)
       .order('created_at', { ascending: false })
-      .limit(5);
-    payRows = (data ?? []) as typeof payRows;
+      .limit(10);
+    payRows = ((data ?? []) as PayRow[]).filter((r) => {
+      if (isCourierOrAutoSyncedPayment(r)) return false;
+      const rowDigits = String(r.reference_number || '').replace(/\D/g, '');
+      return !(refDigits.length >= 8 && rowDigits.length >= 8 && !refMatches(rowDigits, refDigits));
+    });
   }
 
   if (payRows.length === 0) return null;

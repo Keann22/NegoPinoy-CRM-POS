@@ -305,8 +305,16 @@ export async function isActionSuperseded(
   const sinceMs = sinceIso ? new Date(sinceIso).getTime() : NaN;
   const since = Number.isFinite(sinceMs) && sinceMs < new Date(action.createdAt).getTime() ? new Date(sinceMs).toISOString() : action.createdAt;
   if (action.actionType === 'payment_proof') {
-    const { data } = await supabase.from('payments').select('id').eq('order_id', action.orderId).gte('created_at', since).limit(1);
-    return Boolean(data && data.length > 0);
+    const { data } = await supabase
+      .from('payments')
+      .select('id, payment_method, notes')
+      .eq('order_id', action.orderId)
+      .gte('created_at', since)
+      .limit(10);
+    const ignored = new Set(['SPX COD Remittance', 'COD Payed', 'Store Credit']);
+    return (data ?? []).some(
+      (r) => !ignored.has(String(r.payment_method || '')) && !/auto-synced|spx remittance/i.test(String(r.notes || ''))
+    );
   }
   const statusByType: Record<string, string[]> = {
     order_edit_items: ['Order Edited'],
