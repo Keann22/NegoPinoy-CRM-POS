@@ -265,10 +265,10 @@ export function DeliverySlipPaper({
   return (
     <div className="space-y-3">
       {/* Clean thermal-style Delivery Slip (no supplier, no prices) */}
-      <div className="flex justify-center rounded-md border bg-slate-100 p-3 max-h-[62vh] overflow-y-auto">
+      <div className="rounded-md border bg-slate-100 p-3 max-h-[62vh] overflow-y-auto">
         <div
           ref={slipRef}
-          className={`w-full rounded border-2 border-dashed border-slate-300 bg-white p-5 font-mono text-slate-900 shadow-sm ${
+          className={`mx-auto w-full rounded border-2 border-dashed border-slate-300 bg-white p-5 font-mono text-slate-900 shadow-sm ${
             onResolveLine ? 'max-w-[440px]' : 'max-w-[340px]'
           }`}
         >
