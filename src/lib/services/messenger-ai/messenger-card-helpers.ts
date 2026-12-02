@@ -174,7 +174,7 @@ function mapExtraOrderOption(o: Record<string, unknown>, includeCustName: boolea
  */
 export async function findExtraCopilotOrders(
   supabase: SupabaseClient,
-  opts: { customerId: string | null; customerName: string | null; existingIds: string[]; chatTexts: string[] }
+  opts: { customerId: string | null; customerName: string | null; existingIds: string[]; chatTexts: string[]; asOfIso?: string }
 ): Promise<{ orders: CopilotOpenOrderOption[]; salesNames: string[] }> {
   const seen = new Set(opts.existingIds);
   const orders: CopilotOpenOrderOption[] = [];
@@ -195,26 +195,27 @@ export async function findExtraCopilotOrders(
     new Set(Array.from(opts.chatTexts.join('\n').matchAll(/#([0-9a-f]{6,8})\b/gi), (m) => m[1].toLowerCase()))
   ).slice(0, 4);
   for (const hex of hexes) {
-    const { data } = await supabase
+    let q1 = supabase
       .from('orders')
       .select(EXTRA_ORDER_SELECT)
       .gte('id', `${hex.padEnd(8, '0')}-0000-0000-0000-000000000000`)
       .lte('id', `${hex.padEnd(8, 'f')}-ffff-ffff-ffff-ffffffffffff`)
-      .neq('status', 'Cancelled')
-      .limit(2);
+      .neq('status', 'Cancelled');
+    if (opts.asOfIso) q1 = q1.lte('created_at', opts.asOfIso);
+    const { data } = await q1.limit(2);
     pushRows(data, true);
   }
 
   // 2. Unpaid Completed / Shipped orders on this customer record
   if (opts.customerId) {
-    const { data } = await supabase
+    let q2 = supabase
       .from('orders')
       .select(EXTRA_ORDER_SELECT)
       .eq('customer_id', opts.customerId)
       .neq('status', 'Cancelled')
-      .gt('balance_due', 0.01)
-      .order('created_at', { ascending: false })
-      .limit(6);
+      .gt('balance_due', 0.01);
+    if (opts.asOfIso) q2 = q2.lte('created_at', opts.asOfIso);
+    const { data } = await q2.order('created_at', { ascending: false }).limit(6);
     pushRows(data, false);
   }
 
@@ -222,14 +223,14 @@ export async function findExtraCopilotOrders(
   if (seen.size === 0 && opts.customerName) {
     const words = opts.customerName.trim().split(/\s+/).filter((w) => w.length >= 3);
     if (words.length >= 2) {
-      const { data } = await supabase
+      let q3 = supabase
         .from('orders')
         .select('id, status, order_date, created_at, payment_method, total_amount, balance_due, is_printed, sales_person_name, customers!inner(full_name), order_items(product_id, product_name, quantity, selling_price_at_sale, unit_price)')
         .ilike('customers.full_name', `%${words[0]}%${words[words.length - 1]}%`)
         .neq('status', 'Cancelled')
-        .gt('balance_due', 0.01)
-        .order('created_at', { ascending: false })
-        .limit(4);
+        .gt('balance_due', 0.01);
+      if (opts.asOfIso) q3 = q3.lte('created_at', opts.asOfIso);
+      const { data } = await q3.order('created_at', { ascending: false }).limit(4);
       pushRows(data, true);
     }
   }

@@ -39,7 +39,11 @@ async function fetchImageInline(url: string): Promise<{ mimeType: string; data: 
   }
 }
 
-function buildAnalyzerPrompt(ctx: BurstContext, enabledTypes: MessengerAiActionType[]): string {
+function buildAnalyzerPrompt(
+  ctx: BurstContext,
+  enabledTypes: MessengerAiActionType[],
+  hasVisibleImage: boolean
+): string {
   const formatOrders = (list: typeof ctx.openOrders, emptyMsg: string) =>
     list.length
       ? list
@@ -106,13 +110,20 @@ ${threadText}
 
 LATEST CUSTOMER BURST TO ANALYZE:
 ${ctx.burst.chatExcerpt}
-${ctx.burst.attachmentUrl ? '(Customer attached a photo — inspect carefully for payment receipt OR damaged/wrong item.)' : ''}
+${
+  hasVisibleImage
+    ? '(Customer attached a photo — inspect carefully: ONLY return payment_proof if the image is clearly a GCash/Bank/remittance receipt showing a paid peso amount. Product photos, catalog screenshots, or selfies are NOT payment proofs!)'
+    : ctx.burst.attachmentUrl
+      ? '(Customer attached a photo, but the image could not be loaded — do NOT guess payment_proof unless the text explicitly gives a peso amount and/or reference number.)'
+      : ''
+}
 
 CRITICAL RULES:
 1. If the customer is ONLY asking price/availability without confirming an order, change, cancel, hold, payment, complaint, or reply, return action_type="none".
-1b. NEW ORDER (createNewOrder=true) only when the customer clearly says they are buying ("order ko po", "kukunin ko", "mine", "pa-order", "game", or sends their name + address + number for an order). Naming a product, sending a product photo, asking "magkano / available / pwede installment?", or "how to order?" is NOT an order: return action_type="none" and let sales answer. Never guess a new order from a single product name.
+1b. NEW ORDER (createNewOrder=true) only when the customer clearly says they are buying ("order ko po", "kukunin ko", "mine", "pa-order", "game", or sends their name + address + number for an order). Naming a product, sending a product photo, asking "magkano / available / pwede installment?", or "how to order?" is NOT an order: return action_type="none" and let sales answer. When the customer confirms ("Yes, proceed", "sige order ko") or sends their shipping address/phone, check RECENT THREAD CONTEXT to extract the exact product(s) they agreed to buy. Never return order_edit_items with an empty items array — if no concrete item is identifiable, return action_type="none".
+1c. INQUIRY & CONDITIONAL GUARD: Asking which items are ready to ship ("ano po ready na ma-ship?"), asking if an order can be combined without confirming a date, or conditionally asking to reserve/pay later when OPEN ORDERS is empty ("pwede ba sa Dec 4 pag nag-pension?") is NOT an order edit or payment_promise — return action_type="none".
 2. MULTI-ORDER RULE: If customer has 2+ open orders and it's unclear which order they mean, set ambiguous_order=true and still pick your best guess in orderId. For add-ons ("pahabol", "dagdag"): if their only open order is already Packed/For Shipping or an older Lay-away and they want a new COD item, set createNewOrder=true.
-3. For payment_proof: ONLY return payment_proof if a payment screenshot is attached OR the customer wrote an explicit peso amount/reference number (if they just say "nagbayad na po" with no photo and no amount, return action_type="none"). Read totalAmount, 13-digit referenceNumber, ocrText snippet (incl. receiver phone), and split shares across open orders if mentioned.
+3. For payment_proof: ONLY return payment_proof if a REAL payment receipt screenshot is visible OR the text states an explicit peso amount/reference number. Never trigger payment_proof on product photos, chat screenshots, or unloaded images with no amount (if they just say "nagbayad na po" with no visible receipt and no amount, return action_type="none"). Read totalAmount, 13-digit referenceNumber, ocrText snippet (incl. receiver phone), and split shares across open orders if mentioned.
 4. For waiting_prompt_reply: ONLY match if OPEN WAITING PROMPTS has an active prompt for this customer/order; reuse its exact promptId and one of its allowedChoices.
 5. For damage_or_complaint: match against delivered/shipped/open order items ("basag", "sira", "kulang", "maling item").
 6. For delivery_or_order_note: capture delivery gate/landmark notes or alternate receiver name/phone (never change main customer profile).
@@ -154,8 +165,8 @@ export async function analyzeMessengerBurst(
   }
 
   const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-  const promptText = buildAnalyzerPrompt(ctx, enabledTypes);
   const inlineImg = ctx.burst.attachmentUrl ? await fetchImageInline(ctx.burst.attachmentUrl) : null;
+  const promptText = buildAnalyzerPrompt(ctx, enabledTypes, Boolean(inlineImg));
   const parts: Array<Record<string, unknown>> = [{ text: promptText }];
   if (inlineImg) parts.push({ inline_data: { mime_type: inlineImg.mimeType, data: inlineImg.data } });
 
@@ -251,6 +262,30 @@ export async function analyzeMessengerBurst(
     openOrderIds,
     allOrderIds,
   });
+
+  // Post-parse safety nets against common false positives.
+  const emptyPay =
+    actionType === 'payment_proof' &&
+    proposedPayload?.kind === 'payment_proof' &&
+    proposedPayload.totalAmount <= 0 &&
+    !proposedPayload.referenceNumber;
+  const emptyEdit =
+    actionType === 'order_edit_items' &&
+    proposedPayload?.kind === 'order_edit_items' &&
+    proposedPayload.items.length === 0;
+  const promiseWithoutOrder = actionType === 'payment_promise' && ctx.openOrders.length === 0;
+  if (emptyPay || emptyEdit || promiseWithoutOrder) {
+    return {
+      actionType: 'none',
+      confidence: 0,
+      ambiguousOrder: false,
+      orderId: null,
+      aiReasoning: 'Filtered by safety guard (empty payment/items or promise without open order).',
+      summaryTaglish: '',
+      draftReply: null,
+      proposedPayload: null,
+    };
+  }
 
   const conf = Number(parsed.confidence);
   return {

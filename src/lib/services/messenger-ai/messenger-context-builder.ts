@@ -174,8 +174,15 @@ function normTokens(s: string): string[] {
 export async function buildBurstContext(
   supabase: SupabaseClient,
   burst: ReadyMessageBurst,
-  catalog: SharedCatalogSnapshot
+  catalog: SharedCatalogSnapshot,
+  asOfIso?: string
 ): Promise<BurstContext> {
+  let threadQuery = supabase
+    .from('conversation_logs')
+    .select('sender_type, message_text, created_at')
+    .eq('customer_psid', burst.psid);
+  if (asOfIso) threadQuery = threadQuery.lte('created_at', asOfIso);
+
   const [{ data: custRow }, { data: threadRows }, { data: aliasRows }, { data: lessonRows }, staffPeople] =
     await Promise.all([
       supabase
@@ -183,12 +190,7 @@ export async function buildBurstContext(
         .select('id, full_name, mobile_number, address_line, city, province, store_credit, assigned_agent_id, assigned_agent_name')
         .eq('psid', burst.psid)
         .maybeSingle(),
-      supabase
-        .from('conversation_logs')
-        .select('sender_type, message_text, created_at')
-        .eq('customer_psid', burst.psid)
-        .order('created_at', { ascending: false })
-        .limit(16),
+      threadQuery.order('created_at', { ascending: false }).limit(16),
       supabase
         .from('messenger_product_aliases')
         .select('phrase_normalized, product_id, product_name, hit_count')
@@ -207,13 +209,15 @@ export async function buildBurstContext(
   const salesNames: string[] = [];
 
   if (custRow?.id) {
-    const { data: ordRows, error: ordErr } = await supabase
+    let ordQuery = supabase
       .from('orders')
       .select(
         'id, status, order_date, created_at, payment_method, total_amount, balance_due, is_printed, sales_person_name, order_items(product_id, product_name, quantity, selling_price_at_sale, unit_price)'
       )
       .eq('customer_id', custRow.id)
-      .in('status', OPEN_ORDER_STATUSES)
+      .in('status', OPEN_ORDER_STATUSES);
+    if (asOfIso) ordQuery = ordQuery.lte('created_at', asOfIso);
+    const { data: ordRows, error: ordErr } = await ordQuery
       .order('created_at', { ascending: false })
       .limit(12);
     if (ordErr) throw ordErr;
@@ -259,6 +263,7 @@ export async function buildBurstContext(
     customerName: custRow?.full_name ? String(custRow.full_name) : null,
     existingIds: openOrders.map((o) => o.id),
     chatTexts,
+    asOfIso,
   }).catch(() => ({ orders: [], salesNames: [] }));
   openOrders = [...openOrders, ...extra.orders];
   salesNames.push(...extra.salesNames);
@@ -270,22 +275,31 @@ export async function buildBurstContext(
     openOrderIds
   );
 
-  const lowerText = burst.chatExcerpt.toLowerCase();
-  const matchedAliases = ((aliasRows ?? []) as Array<{ phrase_normalized: string; product_id: string; product_name: string }>)
-    .filter((a) => lowerText.includes(a.phrase_normalized.toLowerCase()))
-    .slice(0, 6)
+  const threadSearchText = (threadRows ?? []).slice(0, 8).map((t) => String(t.message_text || '')).join('\n');
+  const lowerBurst = burst.chatExcerpt.toLowerCase();
+  const lowerCombined = `${lowerBurst}\n${threadSearchText.toLowerCase()}`;
+  const allAliases = (aliasRows ?? []) as Array<{ phrase_normalized: string; product_id: string; product_name: string }>;
+  const burstAliases = allAliases.filter((a) => lowerBurst.includes(a.phrase_normalized.toLowerCase()));
+  const threadAliases = allAliases.filter(
+    (a) => !lowerBurst.includes(a.phrase_normalized.toLowerCase()) && lowerCombined.includes(a.phrase_normalized.toLowerCase())
+  );
+  const matchedAliases = [...burstAliases, ...threadAliases]
+    .slice(0, 8)
     .map((a) => ({ phrase: a.phrase_normalized, productId: a.product_id, productName: a.product_name }));
 
   const parentIds = new Set(catalog.productList.map((p) => p.parent_id).filter((id): id is string => Boolean(id)));
   const aliasIds = new Set(matchedAliases.map((a) => a.productId));
-  const tokens = normTokens(burst.chatExcerpt);
+  const burstTokens = normTokens(burst.chatExcerpt);
+  const burstTokenSet = new Set(burstTokens);
+  const threadTokens = normTokens(threadSearchText).filter((t) => !burstTokenSet.has(t));
 
   const candidateVariants: VariantSearchResult[] = catalog.productList
     .filter((p) => !parentIds.has(p.id))
     .map((p) => {
       const nameLow = p.name.toLowerCase();
       let score = aliasIds.has(p.id) ? 50 : 0;
-      for (const t of tokens) if (nameLow.includes(t)) score += 4;
+      for (const t of burstTokens) if (nameLow.includes(t)) score += 6;
+      for (const t of threadTokens) if (nameLow.includes(t)) score += 3;
       const shelf = shelfNumberOf({ shelf_stock: p.shelf_stock, stock_level: p.stock_level }, 0);
       if (shelf > 0) score += 1;
       return {

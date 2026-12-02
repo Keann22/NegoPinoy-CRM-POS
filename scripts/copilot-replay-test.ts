@@ -1,0 +1,398 @@
+/**
+ * Historical Replay & Simulation Benchmark for Messenger AI Copilot.
+ * Zero live DB writes: replays recent ground-truth Sales events + inquiry-only controls
+ * through buildBurstContext(asOfIso) + analyzeMessengerBurst and grades the results.
+ *
+ * Usage: .\node_modules\.bin\tsx.cmd scripts\copilot-replay-test.ts [--days=60] [--per=60] [--controls=60] [--concurrency=4]
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { loadSharedCatalogSnapshot } from '../src/lib/services/customers/customer-profile-context';
+import { analyzeMessengerBurst } from '../src/lib/services/messenger-ai/messenger-ai-analyzer';
+import { buildBurstContext, type ReadyMessageBurst } from '../src/lib/services/messenger-ai/messenger-context-builder';
+import { isMetaSystemNotice } from '../src/lib/meta-system-notice';
+import type { MessengerAiActionType } from '../src/types';
+import {
+  gradeReplayCase,
+  renderReplayMarkdown,
+  type ReplayBucket,
+  type ReplayCase,
+  type ReplayGroundTruthItem,
+  type ReplayOutcome,
+} from './copilot-replay-grader';
+
+for (const line of fs.readFileSync('.env.local', 'utf8').split(/\r?\n/)) {
+  const m = line.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
+  if (m && !process.env[m[1]]) process.env[m[1]] = m[2].trim().replace(/^["']|["']$/g, '');
+}
+
+const arg = (name: string, fallback: string) =>
+  process.argv.find((a) => a.startsWith(`--${name}=`))?.split('=')[1] ?? fallback;
+
+const DAYS = Number(arg('days', '60'));
+const PER = Number(arg('per', '60'));
+const CONTROLS = Number(arg('controls', '60'));
+const CONCURRENCY = Math.max(1, Math.min(6, Number(arg('concurrency', '4'))));
+const OUT_BASE = arg('out', `scripts/reports/${new Date().toISOString().slice(0, 10)}-copilot-replay-60d`);
+
+const sb = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, {
+  auth: { persistSession: false },
+});
+
+const TRIVIAL_SET = new Set(['ok', 'okay', 'po', 'ty', 'thank you', 'thanks', 'salamat', 'noted', 'oo', 'yes', 'amen']);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const BUCKET_KEYWORDS: Partial<Record<ReplayBucket, RegExp>> = {
+  payment_proof: /bayad|paid|sent|gcash|hulog|payment|resibo|receipt|transfer|bdo|bpi|maya/i,
+  order_cancel: /cancel|kansel|wag na|huwag na|di na tuloy|hindi na tuloy/i,
+  order_hold_or_reschedule: /hold|isabay|sabay|wait|hintay|next week|sahod|payday|petsa|date|resched|lipat/i,
+  bus_shipping_request: /bus|terminal|victory|partas|genesis|dltb|jam|jac|ceres|five star|solid north|baliwag|cargo/i,
+};
+
+async function isUrlAlive(url: string | null | undefined): Promise<boolean> {
+  if (!url || !/^https?:\/\//i.test(url)) return false;
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 3500);
+    const res = await fetch(url, { method: 'HEAD', signal: ctrl.signal });
+    clearTimeout(t);
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function buildBurstBeforeEvent(
+  supabase: SupabaseClient,
+  psid: string,
+  eventAt: string,
+  bucket: ReplayBucket,
+  fallbackProofUrl?: string | null
+): Promise<{ burst: ReadyMessageBurst; asOfIso: string } | null> {
+  const winStart = new Date(new Date(eventAt).getTime() - 48 * 3_600_000).toISOString();
+  const { data: logs, error } = await supabase
+    .from('conversation_logs')
+    .select('id, sender_type, message_text, metadata, created_at')
+    .eq('customer_psid', psid)
+    .gte('created_at', winStart)
+    .lte('created_at', eventAt)
+    .order('created_at', { ascending: true })
+    .limit(60);
+  if (error) throw error;
+
+  const custMsgs = (logs ?? [])
+    .map((l) => {
+      const meta = (l.metadata && typeof l.metadata === 'object' ? l.metadata : null) as Record<string, unknown> | null;
+      return {
+        id: String(l.id),
+        sender_type: l.sender_type,
+        text: String(l.message_text || '').trim(),
+        createdAt: String(l.created_at),
+        imageUrl: typeof meta?.image_url === 'string' ? meta.image_url : null,
+      };
+    })
+    .filter((l) => l.sender_type === 'customer' && !isMetaSystemNotice(l.text) && (l.imageUrl || (l.text && !TRIVIAL_SET.has(l.text.toLowerCase()))));
+  if (custMsgs.length === 0) return null;
+
+  // Group into 20-minute clusters
+  const clusters: Array<typeof custMsgs> = [];
+  for (const m of custMsgs) {
+    const prev = clusters[clusters.length - 1];
+    if (!prev || new Date(m.createdAt).getTime() - new Date(prev[prev.length - 1].createdAt).getTime() > 20 * 60_000) {
+      clusters.push([m]);
+    } else {
+      prev.push(m);
+    }
+  }
+
+  let chosen = clusters[clusters.length - 1];
+  const kw = BUCKET_KEYWORDS[bucket];
+  if (kw) {
+    const matched = [...clusters].reverse().find((cl) =>
+      cl.some((m) => (bucket === 'payment_proof' && Boolean(m.imageUrl)) || kw.test(m.text))
+    );
+    if (!matched && bucket === 'payment_proof' && !fallbackProofUrl) return null;
+    if (matched) chosen = matched;
+  }
+
+  const slice = chosen.slice(-8);
+  let attachmentUrl = [...slice].reverse().find((m) => Boolean(m.imageUrl))?.imageUrl ?? null;
+  if (bucket === 'payment_proof') {
+    if (attachmentUrl && !(await isUrlAlive(attachmentUrl))) attachmentUrl = null;
+    if (!attachmentUrl && fallbackProofUrl && (await isUrlAlive(fallbackProofUrl))) attachmentUrl = fallbackProofUrl;
+    const hasTextSignal = slice.some((m) => kw!.test(m.text) && /\d/.test(m.text));
+    if (!attachmentUrl && !hasTextSignal) return null;
+  }
+
+  const chatExcerpt = slice
+    .map((m) => `${m.text}${m.imageUrl && !m.text.includes('photo') ? ' [photo]' : ''}`.trim())
+    .filter(Boolean)
+    .join('\n') || (attachmentUrl ? '[Customer sent a photo]' : '');
+  if (!chatExcerpt) return null;
+
+  return {
+    asOfIso: slice[slice.length - 1].createdAt,
+    burst: {
+      psid,
+      logIds: slice.map((m) => m.id),
+      messages: slice.map((m) => ({ id: m.id, text: m.text, createdAt: m.createdAt, imageUrl: m.imageUrl })),
+      chatExcerpt,
+      attachmentUrl,
+    },
+  };
+}
+
+async function samplePositiveCases(sinceIso: string): Promise<ReplayCase[]> {
+  const cases: ReplayCase[] = [];
+  const seenKey = new Set<string>();
+  const countBucket = (b: ReplayBucket) => cases.filter((c) => c.bucket === b).length;
+
+  const tryAdd = async (
+    bucket: ReplayBucket,
+    psid: string | null | undefined,
+    customerId: string | null,
+    customerName: string | null,
+    eventAt: string,
+    gt: ReplayCase['groundTruth'],
+    dedupeId: string,
+    fallbackProofUrl?: string | null
+  ) => {
+    if (!psid || seenKey.has(`${bucket}:${dedupeId}`)) return;
+    const built = await buildBurstBeforeEvent(sb, psid, eventAt, bucket, fallbackProofUrl);
+    if (!built) return;
+    seenKey.add(`${bucket}:${dedupeId}`);
+    cases.push({ id: `${bucket}:${dedupeId.slice(0, 8)}`, bucket, psid, customerId, customerName, burst: built.burst, asOfIso: built.asOfIso, groundTruth: gt });
+  };
+
+  // 1. payment_proof
+  const { data: pays } = await sb
+    .from('payments')
+    .select('id, order_id, amount, payment_method, reference_number, proof_url, created_at, orders(id, customer_id, customers(id, full_name, psid))')
+    .in('payment_method', ['GCash', 'Bank Transfer'])
+    .gte('created_at', sinceIso)
+    .order('created_at', { ascending: false })
+    .limit(400);
+  for (const p of pays ?? []) {
+    if (countBucket('payment_proof') >= PER) break;
+    const o = Array.isArray(p.orders) ? p.orders[0] : p.orders;
+    const c = o ? (Array.isArray(o.customers) ? o.customers[0] : o.customers) : null;
+    await tryAdd(
+      'payment_proof',
+      c?.psid,
+      c?.id ?? null,
+      c?.full_name ?? null,
+      String(p.created_at),
+      {
+        eventAt: String(p.created_at),
+        orderId: String(p.order_id),
+        amount: Number(p.amount || 0),
+        referenceNumber: p.reference_number ? String(p.reference_number) : null,
+        paymentMethod: String(p.payment_method),
+        summary: `₱${Number(p.amount).toLocaleString()} (${p.payment_method}) on #${String(p.order_id).slice(0, 7).toUpperCase()}`,
+      },
+      String(p.order_id),
+      p.proof_url ? String(p.proof_url) : null
+    );
+  }
+
+  // 2. new_order
+  const { data: newOrds } = await sb
+    .from('orders')
+    .select('id, customer_id, created_at, customers(id, full_name, psid), order_items(product_id, product_name, quantity)')
+    .neq('status', 'Cancelled')
+    .gte('created_at', sinceIso)
+    .order('created_at', { ascending: false })
+    .limit(400);
+  for (const o of newOrds ?? []) {
+    if (countBucket('new_order') >= PER) break;
+    const c = Array.isArray(o.customers) ? o.customers[0] : o.customers;
+    const items: ReplayGroundTruthItem[] = ((o.order_items ?? []) as Array<Record<string, unknown>>)
+      .filter((i) => Boolean(i.product_id))
+      .map((i) => ({ productId: String(i.product_id), productName: String(i.product_name), quantity: Number(i.quantity || 1) }));
+    if (items.length === 0) continue;
+    await tryAdd(
+      'new_order',
+      c?.psid,
+      c?.id ?? null,
+      c?.full_name ?? null,
+      String(o.created_at),
+      { eventAt: String(o.created_at), orderId: String(o.id), items, summary: `New order #${String(o.id).slice(0, 7).toUpperCase()}: ${items.map((i) => `${i.quantity}x ${i.productName}`).join(', ')}` },
+      String(o.id)
+    );
+  }
+
+  // 3-6. order_logs buckets (2-step lookup so nested null PSIDs don't starve results)
+  const logBuckets: Array<{ status: string; bucket: ReplayBucket }> = [
+    { status: 'Order Edited', bucket: 'order_edit_items' },
+    { status: 'Marked Not Ready to Ship', bucket: 'order_hold_or_reschedule' },
+    { status: 'Cancelled', bucket: 'order_cancel' },
+    { status: 'Marked for bus shipping', bucket: 'bus_shipping_request' },
+  ];
+
+  for (const lb of logBuckets) {
+    const { data: logs } = await sb
+      .from('order_logs')
+      .select('order_id, created_at')
+      .eq('status', lb.status)
+      .gte('created_at', sinceIso)
+      .order('created_at', { ascending: false })
+      .limit(400);
+
+    const ordIds = [...new Set((logs ?? []).map((l) => String(l.order_id)))];
+    if (ordIds.length === 0) continue;
+    const ordMap = new Map<string, { customer_id: string | null; items: ReplayGroundTruthItem[] }>();
+    for (let i = 0; i < ordIds.length; i += 200) {
+      const { data: ords } = await sb
+        .from('orders')
+        .select('id, customer_id, order_items(product_id, product_name, quantity)')
+        .in('id', ordIds.slice(i, i + 200));
+      for (const o of ords ?? []) {
+        const items: ReplayGroundTruthItem[] = ((o.order_items ?? []) as Array<Record<string, unknown>>)
+          .filter((it) => Boolean(it.product_id))
+          .map((it) => ({ productId: String(it.product_id), productName: String(it.product_name), quantity: Number(it.quantity || 1) }));
+        ordMap.set(String(o.id), { customer_id: o.customer_id ? String(o.customer_id) : null, items });
+      }
+    }
+
+    const custIds = [...new Set([...ordMap.values()].map((v) => v.customer_id).filter((id): id is string => Boolean(id)))];
+    const custMap = new Map<string, { full_name: string | null; psid: string }>();
+    for (let i = 0; i < custIds.length; i += 200) {
+      const { data: cs } = await sb.from('customers').select('id, full_name, psid').in('id', custIds.slice(i, i + 200)).not('psid', 'is', null);
+      for (const c of cs ?? []) custMap.set(String(c.id), { full_name: c.full_name ? String(c.full_name) : null, psid: String(c.psid) });
+    }
+
+    for (const l of logs ?? []) {
+      if (countBucket(lb.bucket) >= PER) break;
+      const ord = ordMap.get(String(l.order_id));
+      const cust = ord?.customer_id ? custMap.get(ord.customer_id) : undefined;
+      if (!cust) continue;
+
+      let holdCheckOn: string | null = null;
+      if (lb.bucket === 'order_hold_or_reschedule') {
+        const { data: hold } = await sb.from('order_ship_holds').select('check_on').eq('order_id', l.order_id).order('created_at', { ascending: false }).limit(1).maybeSingle();
+        holdCheckOn = hold?.check_on ? String(hold.check_on) : null;
+      }
+
+      await tryAdd(
+        lb.bucket,
+        cust.psid,
+        ord?.customer_id ?? null,
+        cust.full_name,
+        String(l.created_at),
+        {
+          eventAt: String(l.created_at),
+          orderId: String(l.order_id),
+          items: lb.bucket === 'order_edit_items' ? ord?.items : undefined,
+          holdCheckOn,
+          summary: `${lb.status} on #${String(l.order_id).slice(0, 7).toUpperCase()}${holdCheckOn ? ` (check_on ${holdCheckOn})` : ''}`,
+        },
+        String(l.order_id)
+      );
+    }
+  }
+
+  return cases;
+}
+
+async function sampleNegativeControls(sinceIso: string): Promise<ReplayCase[]> {
+  const { data: rows } = await sb
+    .from('conversation_logs')
+    .select('id, customer_psid, message_text, created_at')
+    .eq('sender_type', 'customer')
+    .gte('created_at', sinceIso)
+    .order('created_at', { ascending: false })
+    .limit(600);
+
+  const controls: ReplayCase[] = [];
+  const seenPsid = new Set<string>();
+
+  for (const r of rows ?? []) {
+    if (controls.length >= CONTROLS) break;
+    const psid = String(r.customer_psid || '');
+    const txt = String(r.message_text || '').trim();
+    if (!psid || seenPsid.has(psid) || txt.length < 10 || isMetaSystemNotice(txt) || TRIVIAL_SET.has(txt.toLowerCase())) continue;
+
+    const { data: cust } = await sb.from('customers').select('id, full_name').eq('psid', psid).maybeSingle();
+    if (!cust?.id) continue;
+
+    const winEnd = new Date(new Date(String(r.created_at)).getTime() + 48 * 3_600_000).toISOString();
+    const { data: custOrds } = await sb.from('orders').select('id, created_at').eq('customer_id', cust.id);
+    if ((custOrds ?? []).some((o) => o.created_at >= r.created_at && o.created_at <= winEnd)) continue;
+
+    const ordIds = (custOrds ?? []).map((o) => String(o.id));
+    if (ordIds.length > 0) {
+      const [{ data: pays }, { data: ologs }] = await Promise.all([
+        sb.from('payments').select('id').in('order_id', ordIds).gte('created_at', r.created_at).lte('created_at', winEnd).limit(1),
+        sb.from('order_logs').select('id').in('order_id', ordIds).gte('created_at', r.created_at).lte('created_at', winEnd).limit(1),
+      ]);
+      if ((pays && pays.length > 0) || (ologs && ologs.length > 0)) continue;
+    }
+
+    const built = await buildBurstBeforeEvent(sb, psid, String(r.created_at), 'no_action');
+    if (!built) continue;
+    seenPsid.add(psid);
+    controls.push({
+      id: `no_action:${psid.slice(-6)}`,
+      bucket: 'no_action',
+      psid,
+      customerId: String(cust.id),
+      customerName: String(cust.full_name || 'Customer'),
+      burst: built.burst,
+      asOfIso: built.asOfIso,
+      groundTruth: { eventAt: String(r.created_at), summary: 'Inquiry only (no order/payment change within 48h)' },
+    });
+  }
+  return controls;
+}
+
+(async () => {
+  const sinceIso = new Date(Date.now() - DAYS * 86_400_000).toISOString();
+  console.log(`Sampling cases from last ${DAYS} days (per=${PER}, controls=${CONTROLS})...`);
+  const [posCases, negCases, catalog, { data: ruleRows }] = await Promise.all([
+    samplePositiveCases(sinceIso),
+    sampleNegativeControls(sinceIso),
+    loadSharedCatalogSnapshot(sb),
+    sb.from('messenger_ai_action_rules').select('action_type, enabled').eq('enabled', true),
+  ]);
+
+  const allCases = [...posCases, ...negCases];
+  const enabledTypes = (ruleRows ?? []).map((r) => String(r.action_type) as MessengerAiActionType);
+  console.log(`Sampled ${allCases.length} cases (${posCases.length} positive, ${negCases.length} controls). Running Gemini replay (concurrency=${CONCURRENCY})...`);
+
+  const outcomes: ReplayOutcome[] = [];
+  let idx = 0;
+  let errors = 0;
+
+  async function worker() {
+    while (idx < allCases.length) {
+      const myIdx = idx++;
+      const c = allCases[myIdx];
+      try {
+        const ctx = await buildBurstContext(sb, c.burst, catalog, c.asOfIso);
+        const res = await analyzeMessengerBurst(ctx, enabledTypes);
+        outcomes.push(gradeReplayCase(c, res));
+      } catch (err) {
+        errors++;
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn(`Case ${c.id} skipped:`, msg.slice(0, 100));
+        if (/402|credit/i.test(msg)) break;
+        await sleep(1000);
+      }
+      if ((myIdx + 1) % 25 === 0 || myIdx + 1 === allCases.length) {
+        console.log(`Progress: ${myIdx + 1}/${allCases.length} (outcomes=${outcomes.length}, errors=${errors})`);
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+
+  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const md = renderReplayMarkdown(outcomes, { days: DAYS, model, generatedAt: new Date().toISOString(), errors });
+  fs.mkdirSync(path.dirname(OUT_BASE), { recursive: true });
+  fs.writeFileSync(`${OUT_BASE}.md`, md, 'utf8');
+  fs.writeFileSync(`${OUT_BASE}.json`, JSON.stringify({ meta: { days: DAYS, model, errors }, outcomes }, null, 2), 'utf8');
+
+  console.log(`\nSaved:\n  ${OUT_BASE}.md\n  ${OUT_BASE}.json\n`);
+  console.log(md.split('## Detailed Failures')[0]);
+})();
