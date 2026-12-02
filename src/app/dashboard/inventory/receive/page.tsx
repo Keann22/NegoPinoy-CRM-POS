@@ -8,7 +8,6 @@ import { useRoleCheck } from '@/hooks/useRoleCheck';
 import { PendingPurchases } from '@/components/dashboard/pending-purchases';
 import { TodaysPurchasesDialog } from '@/components/dashboard/procurement/todays-purchases-dialog';
 import { ReceivedToday } from '@/components/dashboard/inventory/received-today';
-import { ReceiptLinesToMatch } from '@/components/dashboard/inventory/receipt-lines-to-match';
 import { ReplacementsToReceive } from '@/components/dashboard/inventory/replacements-to-receive';
 import { DeliverySlipsSection } from '@/components/dashboard/inventory/delivery-slips-section';
 
@@ -61,11 +60,8 @@ export default function ReceivingPage() {
         onChanged={() => {}}
       />
 
-      {/* Clean Delivery Slips generated from snapped receipts (no supplier/prices). */}
-      <DeliverySlipsSection refreshKey={pendingTick + receivedTick} />
-
-      {/* Snapped receipt lines the system wasn't sure about; matching one records it. */}
-      <ReceiptLinesToMatch onMatched={() => setPendingTick(t => t + 1)} refreshKey={pendingTick} />
+      {/* Clean Delivery Slips generated from snapped receipts (no supplier/prices), with inline matching. */}
+      <DeliverySlipsSection refreshKey={pendingTick + receivedTick} onMatched={() => setPendingTick(t => t + 1)} />
 
       {/* Supplier replacements for damaged items the owners handed back (Supplier Returns). */}
       <ReplacementsToReceive />

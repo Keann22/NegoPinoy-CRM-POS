@@ -5,7 +5,9 @@ import { ChevronDown, ChevronRight, FileText, Loader2, RefreshCw } from 'lucide-
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { useToast } from '@/hooks/use-toast';
 import { useDeliverySlips } from '@/hooks/useDeliverySlips';
+import type { LineAction } from '@/lib/services/purchase-receipt-service';
 import type { DeliverySlipDaysOption, DeliverySlipItem } from '@/types';
 import { DeliverySlipDialog } from './delivery-slip-dialog';
 
@@ -19,15 +21,17 @@ const timeOf = (iso: string) =>
   });
 
 function SlipStatusBadge({ slip }: { slip: DeliverySlipItem }) {
+  if (slip.unmatchedCount > 0) {
+    return <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-100">{slip.unmatchedCount} to match</Badge>;
+  }
   if (slip.shortCount > 0) {
     return <Badge className="bg-red-100 text-red-800 hover:bg-red-100">{slip.shortCount} short</Badge>;
   }
-  if (slip.unmatchedCount > 0 || slip.notInListCount > 0) {
-    const waiting = slip.unmatchedCount + slip.notInListCount;
-    return <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-100">{waiting} to match</Badge>;
-  }
   if (slip.pendingCount > 0) {
     return <Badge variant="secondary">{slip.totalReceivedQty}/{slip.totalQty} pcs</Badge>;
+  }
+  if (slip.notInListCount > 0) {
+    return <Badge className="bg-orange-100 text-orange-800 hover:bg-orange-100">{slip.notInListCount} not in list</Badge>;
   }
   if (slip.totalReceivedQty >= slip.totalQty && slip.totalQty > 0) {
     return <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100">All received ✓</Badge>;
@@ -36,16 +40,60 @@ function SlipStatusBadge({ slip }: { slip: DeliverySlipItem }) {
 }
 
 /**
- * Staff-safe Delivery Slips generated from snapped receipts.
- * Shows item names and expected quantities only — never suppliers or prices.
+ * Staff-safe Delivery Slips generated from snapped receipts, with inline
+ * matching for any unclear lines (replaces the standalone match-these card).
  */
-export function DeliverySlipsSection({ refreshKey = 0 }: { refreshKey?: number }) {
+export function DeliverySlipsSection({
+  refreshKey = 0,
+  onMatched,
+}: {
+  refreshKey?: number;
+  onMatched?: () => void;
+}) {
+  const { toast } = useToast();
   const { days, setDays, slips, loading, error, reload } = useDeliverySlips(refreshKey);
   const [open, setOpen] = useState(true);
-  const [activeSlip, setActiveSlip] = useState<DeliverySlipItem | null>(null);
+  const [activeSlipId, setActiveSlipId] = useState<string | null>(null);
+  const [resolvingLineId, setResolvingLineId] = useState<string | null>(null);
+
+  const activeSlip = slips.find((s) => s.id === activeSlipId) || null;
+  const totalToMatch = slips.reduce((sum, s) => sum + s.unmatchedCount, 0);
+
+  const resolveLine = async (lineId: string, action: LineAction, productId?: string): Promise<boolean> => {
+    setResolvingLineId(lineId);
+    try {
+      const res = await fetch('/api/inventory/receipt-lines', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lineId, action, productId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not save');
+      toast({
+        title:
+          action === 'product'
+            ? 'Matched — moved to Pending Incoming Items'
+            : action === 'not_product'
+              ? 'Marked as not a product'
+              : 'Marked as not in our list',
+      });
+      await reload();
+      onMatched?.();
+      return true;
+    } catch (e: unknown) {
+      toast({
+        variant: 'destructive',
+        title: 'Could not save',
+        description: e instanceof Error ? e.message : 'Failed to update line',
+      });
+      return false;
+    } finally {
+      setResolvingLineId(null);
+    }
+  };
 
   return (
-    <Card className="border-indigo-200">
+    <Card className={totalToMatch > 0 ? 'border-amber-300' : 'border-indigo-200'}>
       <CardHeader className="pb-3">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <button type="button" onClick={() => setOpen((o) => !o)} className="flex items-start gap-2 text-left">
@@ -55,7 +103,7 @@ export function DeliverySlipsSection({ refreshKey = 0 }: { refreshKey?: number }
               <ChevronRight className="mt-0.5 h-5 w-5 text-indigo-600" />
             )}
             <div>
-              <CardTitle className="flex items-center gap-2 text-lg">
+              <CardTitle className="flex flex-wrap items-center gap-2 text-lg">
                 <FileText className="h-5 w-5 text-indigo-600" />
                 Delivery Slips
                 {!loading && (
@@ -63,9 +111,14 @@ export function DeliverySlipsSection({ refreshKey = 0 }: { refreshKey?: number }
                     ({slips.length} {slips.length === 1 ? 'slip' : 'slips'})
                   </span>
                 )}
+                {totalToMatch > 0 && (
+                  <Badge className="bg-amber-500 text-white hover:bg-amber-500">
+                    {totalToMatch} to match
+                  </Badge>
+                )}
               </CardTitle>
               <CardDescription>
-                Clean item-and-quantity slips generated from uploaded receipts. Tap a slip to check off what arrived.
+                Clean item-and-quantity slips from uploaded receipts. Tap a slip to view items or match unclear lines.
               </CardDescription>
             </div>
           </button>
@@ -104,8 +157,12 @@ export function DeliverySlipsSection({ refreshKey = 0 }: { refreshKey?: number }
                 <button
                   key={slip.id}
                   type="button"
-                  onClick={() => setActiveSlip(slip)}
-                  className="flex flex-col justify-between rounded-lg border bg-white p-3 text-left transition-colors hover:border-indigo-300 hover:bg-indigo-50/40"
+                  onClick={() => setActiveSlipId(slip.id)}
+                  className={`flex flex-col justify-between rounded-lg border p-3 text-left transition-colors ${
+                    slip.unmatchedCount > 0
+                      ? 'border-amber-300 bg-amber-50/40 hover:bg-amber-50'
+                      : 'bg-white hover:border-indigo-300 hover:bg-indigo-50/40'
+                  }`}
                 >
                   <div className="flex w-full items-center justify-between gap-2">
                     <span className="font-semibold text-slate-900">{slip.slipLabel}</span>
@@ -114,6 +171,9 @@ export function DeliverySlipsSection({ refreshKey = 0 }: { refreshKey?: number }
                   <p className="mt-1 text-xs text-slate-500">{timeOf(slip.createdAt)}</p>
                   <p className="mt-2 text-xs font-medium text-slate-700">
                     {slip.totalItems} {slip.totalItems === 1 ? 'item' : 'items'} · {slip.totalQty} pcs expected
+                    {slip.notInListCount > 0 && slip.unmatchedCount > 0 && (
+                      <span className="text-orange-700"> · {slip.notInListCount} not in list</span>
+                    )}
                   </p>
                 </button>
               ))}
@@ -125,7 +185,9 @@ export function DeliverySlipsSection({ refreshKey = 0 }: { refreshKey?: number }
       <DeliverySlipDialog
         open={!!activeSlip}
         slip={activeSlip}
-        onClose={() => setActiveSlip(null)}
+        onResolveLine={resolveLine}
+        resolvingLineId={resolvingLineId}
+        onClose={() => setActiveSlipId(null)}
       />
     </Card>
   );

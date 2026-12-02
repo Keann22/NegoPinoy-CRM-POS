@@ -31,6 +31,15 @@ type SafeReceiptRow = {
   purchase_receipt_lines: SafeReceiptLineRow[] | null;
 };
 
+const SAFE_RECEIPT_SELECT = `
+  id, created_at,
+  purchase_receipt_lines(
+    id, created_at, raw_text, description, code, qty,
+    status, product_id, po_id,
+    products(id, name, variant_name)
+  )
+`;
+
 const phtDayKey = (iso: string) =>
   new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date(iso));
 
@@ -49,29 +58,51 @@ export async function listDeliverySlips(
   supabase: SupabaseClient,
   opts: { days?: DeliverySlipDaysOption; receiptId?: string } = {},
 ): Promise<DeliverySlipItem[]> {
-  let query = supabase
-    .from('purchase_receipts')
-    .select(`
-      id, created_at,
-      purchase_receipt_lines(
-        id, created_at, raw_text, description, code, qty,
-        status, product_id, po_id,
-        products(id, name, variant_name)
-      )
-    `)
-    .order('created_at', { ascending: true });
+  let rawReceipts: SafeReceiptRow[] = [];
 
   if (opts.receiptId) {
-    query = query.eq('id', opts.receiptId);
+    const { data, error } = await supabase
+      .from('purchase_receipts')
+      .select(SAFE_RECEIPT_SELECT)
+      .eq('id', opts.receiptId);
+    if (error) throw error;
+    rawReceipts = (data || []) as unknown as SafeReceiptRow[];
   } else {
     const numDays = Math.max(1, Number(opts.days || '7') || 7);
     const since = new Date(Date.now() - numDays * 86400000).toISOString();
-    query = query.gte('created_at', since);
+
+    const [{ data, error }, { data: unmatchedLines, error: uErr }] = await Promise.all([
+      supabase
+        .from('purchase_receipts')
+        .select(SAFE_RECEIPT_SELECT)
+        .gte('created_at', since)
+        .order('created_at', { ascending: true }),
+      supabase
+        .from('purchase_receipt_lines')
+        .select('receipt_id')
+        .eq('status', 'unmatched'),
+    ]);
+    if (error) throw error;
+    if (uErr) throw uErr;
+
+    rawReceipts = (data || []) as unknown as SafeReceiptRow[];
+    const seenIds = new Set(rawReceipts.map((r) => r.id));
+    const missingUnmatchedIds = Array.from(
+      new Set((unmatchedLines || []).map((l: { receipt_id: string }) => l.receipt_id)),
+    ).filter((id) => !seenIds.has(id));
+
+    if (missingUnmatchedIds.length > 0) {
+      const { data: extra, error: exErr } = await supabase
+        .from('purchase_receipts')
+        .select(SAFE_RECEIPT_SELECT)
+        .in('id', missingUnmatchedIds)
+        .order('created_at', { ascending: true });
+      if (exErr) throw exErr;
+      rawReceipts.push(...((extra || []) as unknown as SafeReceiptRow[]));
+      rawReceipts.sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+    }
   }
 
-  const { data, error } = await query;
-  if (error) throw error;
-  const rawReceipts = (data || []) as unknown as SafeReceiptRow[];
   if (rawReceipts.length === 0) return [];
 
   // Adapt to RawReceiptLineRow with zeroed confidential fields so we can reuse
@@ -145,6 +176,11 @@ export async function listDeliverySlips(
     });
   }
 
-  // Return newest first for UI display.
-  return slips.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  // Slips with unmatched lines first (newest first), then the rest newest-first.
+  return slips.sort((a, b) => {
+    const aHas = a.unmatchedCount > 0 ? 1 : 0;
+    const bHas = b.unmatchedCount > 0 ? 1 : 0;
+    if (aHas !== bHas) return bHas - aHas;
+    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+  });
 }

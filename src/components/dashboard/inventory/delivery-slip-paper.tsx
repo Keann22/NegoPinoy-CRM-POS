@@ -5,7 +5,9 @@ import * as htmlToImage from 'html-to-image';
 import { Copy, Download, Loader2, Printer } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { PendingProductSearch } from '@/components/dashboard/inventory/pending-product-search';
 import { useToast } from '@/hooks/use-toast';
+import type { LineAction } from '@/lib/services/purchase-receipt-service';
 import type { DeliverySlipItem, DeliverySlipLineStatus } from '@/types';
 
 const formatPhtDate = (iso: string) =>
@@ -18,7 +20,17 @@ const formatPhtDate = (iso: string) =>
     minute: '2-digit',
   });
 
-function LineStatusBadge({ status, qty, receivedQty }: { status: DeliverySlipLineStatus; qty: number; receivedQty: number }) {
+const exportFilter = (node: HTMLElement) => node.dataset?.noExport !== 'true';
+
+function LineStatusBadge({
+  status,
+  qty,
+  receivedQty,
+}: {
+  status: DeliverySlipLineStatus;
+  qty: number;
+  receivedQty: number;
+}) {
   switch (status) {
     case 'matched':
       return <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100 text-[10px]">✓ {receivedQty}/{qty}</Badge>;
@@ -37,16 +49,106 @@ function LineStatusBadge({ status, qty, receivedQty }: { status: DeliverySlipLin
   }
 }
 
-export function DeliverySlipPaper({ slip }: { slip: DeliverySlipItem }) {
+function InlineMatchBar({
+  lineId,
+  busy,
+  picked,
+  onPick,
+  onClear,
+  onResolve,
+}: {
+  lineId: string;
+  busy: boolean;
+  picked: { id: string; name: string } | undefined;
+  onPick: (choice: { id: string; name: string }) => void;
+  onClear: () => void;
+  onResolve: (lineId: string, action: LineAction, productId?: string) => void;
+}) {
+  return (
+    <div
+      data-no-export="true"
+      className="mt-2 flex flex-wrap items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50/70 p-2 font-sans"
+    >
+      {picked ? (
+        <>
+          <span className="max-w-[190px] truncate rounded border bg-white px-2 py-1 text-xs font-medium" title={picked.name}>
+            {picked.name}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            className="h-7 bg-emerald-600 px-2.5 text-xs text-white hover:bg-emerald-700"
+            disabled={busy}
+            onClick={() => onResolve(lineId, 'product', picked.id)}
+          >
+            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Confirm'}
+          </Button>
+          <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={busy} onClick={onClear}>
+            Change
+          </Button>
+        </>
+      ) : (
+        <div className="w-[195px]">
+          <PendingProductSearch
+            label="Pick the product"
+            onProductSelect={(p) =>
+              onPick({
+                id: p.id,
+                name: p.variant_name && !p.name.includes(p.variant_name) ? `${p.name} [${p.variant_name}]` : p.name,
+              })
+            }
+          />
+        </div>
+      )}
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="h-7 bg-white px-2 text-[11px]"
+        disabled={busy}
+        title="Bag, discount, delivery fee, etc."
+        onClick={() => onResolve(lineId, 'not_product')}
+      >
+        Not a product
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="h-7 bg-white px-2 text-[11px]"
+        disabled={busy}
+        title="We don't have this product yet. The owners will add it."
+        onClick={() => onResolve(lineId, 'not_in_list')}
+      >
+        Not in our list
+      </Button>
+    </div>
+  );
+}
+
+export function DeliverySlipPaper({
+  slip,
+  onResolveLine,
+  resolvingLineId = null,
+}: {
+  slip: DeliverySlipItem;
+  onResolveLine?: (lineId: string, action: LineAction, productId?: string) => Promise<boolean>;
+  resolvingLineId?: string | null;
+}) {
   const { toast } = useToast();
   const slipRef = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState<'copy' | 'download' | null>(null);
+  const [picked, setPicked] = useState<Record<string, { id: string; name: string }>>({});
 
   const downloadPng = async () => {
     if (!slipRef.current) return;
     setBusy('download');
     try {
-      const dataUrl = await htmlToImage.toPng(slipRef.current, { backgroundColor: '#ffffff', pixelRatio: 2 });
+      const dataUrl = await htmlToImage.toPng(slipRef.current, {
+        backgroundColor: '#ffffff',
+        pixelRatio: 2,
+        filter: exportFilter,
+      });
       const link = document.createElement('a');
       link.href = dataUrl;
       link.download = `Delivery-Slip-${slip.dayKey}-${slip.slipNumber}.png`;
@@ -64,7 +166,11 @@ export function DeliverySlipPaper({ slip }: { slip: DeliverySlipItem }) {
     if (!slipRef.current) return;
     setBusy('copy');
     try {
-      const blob = await htmlToImage.toBlob(slipRef.current, { backgroundColor: '#ffffff', pixelRatio: 2 });
+      const blob = await htmlToImage.toBlob(slipRef.current, {
+        backgroundColor: '#ffffff',
+        pixelRatio: 2,
+        filter: exportFilter,
+      });
       if (!blob) throw new Error('Failed to generate image');
       try {
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
@@ -122,10 +228,12 @@ export function DeliverySlipPaper({ slip }: { slip: DeliverySlipItem }) {
   return (
     <div className="space-y-3">
       {/* Clean thermal-style Delivery Slip (no supplier, no prices) */}
-      <div className="flex justify-center rounded-md border bg-slate-100 p-3 max-h-[60vh] overflow-y-auto">
+      <div className="flex justify-center rounded-md border bg-slate-100 p-3 max-h-[62vh] overflow-y-auto">
         <div
           ref={slipRef}
-          className="w-full max-w-[340px] rounded border-2 border-dashed border-slate-300 bg-white p-5 font-mono text-slate-900 shadow-sm"
+          className={`w-full rounded border-2 border-dashed border-slate-300 bg-white p-5 font-mono text-slate-900 shadow-sm ${
+            onResolveLine ? 'max-w-[440px]' : 'max-w-[340px]'
+          }`}
         >
           <div className="border-b-2 border-dashed border-slate-300 pb-3 text-center">
             <p className="text-sm font-bold tracking-wide">NEGOSYANTENGPINOY.PH</p>
@@ -158,6 +266,23 @@ export function DeliverySlipPaper({ slip }: { slip: DeliverySlipItem }) {
                     <LineStatusBadge status={line.status} qty={line.qty} receivedQty={line.receivedQty} />
                   </div>
                 </div>
+
+                {onResolveLine && line.status === 'unmatched' && (
+                  <InlineMatchBar
+                    lineId={line.id}
+                    busy={resolvingLineId === line.id}
+                    picked={picked[line.id]}
+                    onPick={(choice) => setPicked((prev) => ({ ...prev, [line.id]: choice }))}
+                    onClear={() =>
+                      setPicked((prev) => {
+                        const next = { ...prev };
+                        delete next[line.id];
+                        return next;
+                      })
+                    }
+                    onResolve={onResolveLine}
+                  />
+                )}
               </div>
             ))}
           </div>

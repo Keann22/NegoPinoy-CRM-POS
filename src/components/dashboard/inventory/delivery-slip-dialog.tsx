@@ -8,6 +8,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import type { LineAction } from '@/lib/services/purchase-receipt-service';
 import type { DeliverySlipItem } from '@/types';
 import { DeliverySlipPaper } from './delivery-slip-paper';
 
@@ -15,20 +16,26 @@ export function DeliverySlipDialog({
   open,
   slip,
   loading = false,
+  onResolveLine,
+  resolvingLineId = null,
   onClose,
 }: {
   open: boolean;
   slip: DeliverySlipItem | null;
   loading?: boolean;
+  onResolveLine?: (lineId: string, action: LineAction, productId?: string) => Promise<boolean>;
+  resolvingLineId?: string | null;
   onClose: () => void;
 }) {
   return (
     <Dialog open={open} onOpenChange={(isOpen) => !isOpen && onClose()}>
-      <DialogContent className="sm:max-w-[440px]">
+      <DialogContent className={onResolveLine ? 'sm:max-w-[520px]' : 'sm:max-w-[440px]'}>
         <DialogHeader>
           <DialogTitle>{slip ? `Delivery ${slip.slipLabel}` : 'Delivery Slip'}</DialogTitle>
           <DialogDescription>
-            Clean item-and-quantity slip generated from the receipt. No supplier or price info is shown.
+            {onResolveLine
+              ? 'Item-and-quantity slip from the uploaded receipt. Match any unclear items right here so they move to Pending Incoming Items.'
+              : 'Clean item-and-quantity slip generated from the receipt. No supplier or price info is shown.'}
           </DialogDescription>
         </DialogHeader>
         {loading ? (
@@ -36,7 +43,11 @@ export function DeliverySlipDialog({
             <Loader2 className="mr-2 h-5 w-5 animate-spin" /> Generating slip…
           </div>
         ) : slip ? (
-          <DeliverySlipPaper slip={slip} />
+          <DeliverySlipPaper
+            slip={slip}
+            onResolveLine={onResolveLine}
+            resolvingLineId={resolvingLineId}
+          />
         ) : (
           <p className="py-6 text-center text-sm text-slate-500">No items found on this slip.</p>
         )}
