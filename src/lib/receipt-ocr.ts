@@ -116,6 +116,7 @@ export async function runGeminiReceipt(imageBase64: string): Promise<ParsedRecei
     'When a line only lists a variant/size/number/color continuing from the previous line\'s product, ' +
     'combine the parent product prefix with that variant in both "code" and "name" (e.g. "CY-D10-6", ' +
     '"CY-D10-7", "HA-130-39cm"). ' +
+    'Never include supplier/store names, prices, or peso amounts inside "name". ' +
     'Ignore subtotals, totals, VAT/tax, discounts, cash/change, and any non-item lines. Return only the JSON.';
 
   try {

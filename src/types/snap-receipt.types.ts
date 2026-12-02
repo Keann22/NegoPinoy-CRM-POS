@@ -106,3 +106,46 @@ export type SnapReceiptCounterCheckItem = {
 };
 
 export type SnapReceiptDaysOption = '7' | '14' | '30' | '90' | 'all';
+
+export type DeliverySlipDaysOption = '3' | '7' | '14' | '30';
+
+export type DeliverySlipLineStatus =
+  | 'matched'
+  | 'short'
+  | 'over'
+  | 'pending'
+  | 'removed'
+  | 'unmatched'
+  | 'not_in_list';
+
+export type DeliverySlipVariantSplit = {
+  productName: string;
+  receivedQty: number;
+};
+
+export type DeliverySlipLine = {
+  id: string;
+  description: string;
+  matchedProductName: string | null;
+  qty: number;
+  receivedQty: number;
+  status: DeliverySlipLineStatus;
+  variantSplits: DeliverySlipVariantSplit[];
+};
+
+export type DeliverySlipItem = {
+  id: string;
+  slipNumber: number;
+  slipLabel: string;
+  createdAt: string;
+  dayKey: string;
+  totalItems: number;
+  totalQty: number;
+  totalReceivedQty: number;
+  matchedCount: number;
+  pendingCount: number;
+  shortCount: number;
+  unmatchedCount: number;
+  notInListCount: number;
+  lines: DeliverySlipLine[];
+};

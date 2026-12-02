@@ -2,10 +2,12 @@
 
 import { useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, Camera, CheckCircle2, Image as ImageIcon, Loader2, RotateCcw, XCircle } from "lucide-react";
+import { ArrowRight, Camera, CheckCircle2, FileText, Image as ImageIcon, Loader2, RotateCcw, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import type { DeliverySlipItem } from "@/types";
 import { useSnapReceipt, type SnapPhoto, type RecentReceipt } from "@/hooks/useSnapReceipt";
+import { DeliverySlipDialog } from "@/components/dashboard/inventory/delivery-slip-dialog";
 import { SnapReceiptCheckTab } from "./snap-receipt-check-tab";
 
 const peso = (n: number) => `₱${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -42,7 +44,15 @@ function PhotoRow({ photo, onRetry }: { photo: SnapPhoto; onRetry: () => void })
   );
 }
 
-function ReceiptCard({ r, onCounterCheck }: { r: RecentReceipt; onCounterCheck: () => void }) {
+function ReceiptCard({
+  r,
+  onCounterCheck,
+  onStaffSlip,
+}: {
+  r: RecentReceipt;
+  onCounterCheck: () => void;
+  onStaffSlip: () => void;
+}) {
   const failed = r.photos.filter((p) => p.status === "failed").length;
   return (
     <div className="rounded-lg border bg-white p-3 text-sm">
@@ -57,13 +67,22 @@ function ReceiptCard({ r, onCounterCheck }: { r: RecentReceipt; onCounterCheck: 
           {r.notProduct > 0 && <> · {r.notProduct} not products</>}
           {failed > 0 && <> · <span className="text-red-700 font-medium">{failed} unreadable</span></>}
         </p>
-        <button
-          type="button"
-          onClick={onCounterCheck}
-          className="inline-flex items-center gap-1 text-xs font-medium text-indigo-700 hover:underline"
-        >
-          Counter-check <ArrowRight className="h-3 w-3" />
-        </button>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onStaffSlip}
+            className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-indigo-700 hover:underline"
+          >
+            <FileText className="h-3 w-3" /> Staff Slip
+          </button>
+          <button
+            type="button"
+            onClick={onCounterCheck}
+            className="inline-flex items-center gap-1 text-xs font-medium text-indigo-700 hover:underline"
+          >
+            Counter-check <ArrowRight className="h-3 w-3" />
+          </button>
+        </div>
       </div>
       {r.notInList.length > 0 && (
         <div className="mt-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
@@ -85,6 +104,22 @@ export function SnapReceiptView() {
   const initialTab = searchParams.get("tab") === "check" ? "check" : "snap";
   const [tab, setTab] = useState<"snap" | "check">(initialTab);
   const [focusedReceiptId, setFocusedReceiptId] = useState<string | null>(searchParams.get("receipt"));
+  const [slipOpen, setSlipOpen] = useState(false);
+  const [slipLoading, setSlipLoading] = useState(false);
+  const [activeSlip, setActiveSlip] = useState<DeliverySlipItem | null>(null);
+
+  const openStaffSlip = async (id: string) => {
+    setSlipOpen(true);
+    setSlipLoading(true);
+    setActiveSlip(null);
+    try {
+      const res = await fetch(`/api/inventory/receive/delivery-slips?receiptId=${encodeURIComponent(id)}`, { cache: "no-store" });
+      const data = await res.json();
+      setActiveSlip(data.slips?.[0] || null);
+    } finally {
+      setSlipLoading(false);
+    }
+  };
 
   const {
     suppliers, receipts, loading, recentIds,
@@ -198,7 +233,12 @@ export function SnapReceiptView() {
               <p className="text-sm text-slate-500">No receipts yet.</p>
             ) : (
               receipts.map((r) => (
-                <ReceiptCard key={r.id} r={r} onCounterCheck={() => switchTab("check", r.id)} />
+                <ReceiptCard
+                  key={r.id}
+                  r={r}
+                  onCounterCheck={() => switchTab("check", r.id)}
+                  onStaffSlip={() => openStaffSlip(r.id)}
+                />
               ))
             )}
           </section>
@@ -208,6 +248,13 @@ export function SnapReceiptView() {
           <SnapReceiptCheckTab active={tab === "check"} focusedReceiptId={focusedReceiptId} />
         </TabsContent>
       </Tabs>
+
+      <DeliverySlipDialog
+        open={slipOpen}
+        slip={activeSlip}
+        loading={slipLoading}
+        onClose={() => setSlipOpen(false)}
+      />
     </div>
   );
 }

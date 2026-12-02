@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { CheckCircle2, ChevronDown, ChevronRight, Image as ImageIcon, Loader2, RotateCcw } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronRight, FileText, Image as ImageIcon, Loader2, RotateCcw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -46,6 +46,7 @@ export function SnapReceiptCheckCard({
   busyKey,
   loadingPhoto,
   onOpenPhotos,
+  onOpenStaffSlip,
   onToggleChecked,
   onEditLine,
   onResolveLine,
@@ -56,6 +57,7 @@ export function SnapReceiptCheckCard({
   busyKey: string | null;
   loadingPhoto: boolean;
   onOpenPhotos: () => void;
+  onOpenStaffSlip: () => void;
   onToggleChecked: (receiptId: string, checked: boolean, note?: string) => Promise<boolean>;
   onEditLine: (lineId: string, qty: number, unitCost: number) => Promise<boolean>;
   onResolveLine: (lineId: string, action: LineAction, productId?: string, qty?: number, unitCost?: number) => Promise<boolean>;
@@ -160,6 +162,17 @@ export function SnapReceiptCheckCard({
               View photo{receipt.photos.length > 1 ? ` (${receipt.photos.length})` : ''}
             </Button>
           )}
+
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-8 text-xs"
+            onClick={onOpenStaffSlip}
+          >
+            <FileText className="mr-1.5 h-3.5 w-3.5" />
+            Staff Slip
+          </Button>
 
           {receipt.checkedAt ? (
             <Button

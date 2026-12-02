@@ -5,9 +5,51 @@ import { Loader2, RefreshCw, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useSnapReceiptCheck } from '@/hooks/useSnapReceiptCheck';
-import type { SnapReceiptCounterCheckItem, SnapReceiptDaysOption } from '@/types';
+import type {
+  DeliverySlipItem,
+  DeliverySlipLineStatus,
+  SnapReceiptCounterCheckItem,
+  SnapReceiptDaysOption,
+} from '@/types';
+import { DeliverySlipDialog } from '@/components/dashboard/inventory/delivery-slip-dialog';
 import { SnapReceiptCheckCard } from './snap-receipt-check-card';
 import { SnapReceiptPhotoDialog } from './snap-receipt-photo-dialog';
+
+const phtDayKey = (iso: string) =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date(iso));
+
+function toStaffSlip(receipt: SnapReceiptCounterCheckItem): DeliverySlipItem {
+  const lines = receipt.lines
+    .filter((l) => l.checkStatus !== 'not_product')
+    .map((l) => ({
+      id: l.id,
+      description: l.description,
+      matchedProductName: l.productName,
+      qty: l.boughtQty,
+      receivedQty: l.receivedQty,
+      status: l.checkStatus as DeliverySlipLineStatus,
+      variantSplits: l.variantSplits.map((v) => ({
+        productName: v.productName,
+        receivedQty: v.receivedQty,
+      })),
+    }));
+  return {
+    id: receipt.id,
+    slipNumber: 1,
+    slipLabel: 'Staff Slip',
+    createdAt: receipt.createdAt,
+    dayKey: phtDayKey(receipt.createdAt),
+    totalItems: lines.length,
+    totalQty: lines.reduce((s, l) => s + l.qty, 0),
+    totalReceivedQty: lines.reduce((s, l) => s + l.receivedQty, 0),
+    matchedCount: lines.filter((l) => l.status === 'matched').length,
+    pendingCount: lines.filter((l) => l.status === 'pending').length,
+    shortCount: lines.filter((l) => l.status === 'short').length,
+    unmatchedCount: lines.filter((l) => l.status === 'unmatched').length,
+    notInListCount: lines.filter((l) => l.status === 'not_in_list').length,
+    lines,
+  };
+}
 
 type FilterMode = 'needs_attention' | 'mismatches' | 'waiting' | 'all' | 'checked';
 
@@ -42,6 +84,7 @@ export function SnapReceiptCheckTab({
   const [supplierFilter, setSupplierFilter] = useState<string>('');
   const [search, setSearch] = useState('');
   const [photoDialog, setPhotoDialog] = useState<{ receiptId: string; title: string } | null>(null);
+  const [staffSlip, setStaffSlip] = useState<DeliverySlipItem | null>(null);
 
   const counts = useMemo(
     () => ({
@@ -231,6 +274,7 @@ export function SnapReceiptCheckTab({
               busyKey={busyKey}
               loadingPhoto={loadingPhotoId === r.id}
               onOpenPhotos={() => openPhotoModal(r)}
+              onOpenStaffSlip={() => setStaffSlip(toStaffSlip(r))}
               onToggleChecked={toggleChecked}
               onEditLine={editLine}
               onResolveLine={resolveLine}
@@ -245,6 +289,12 @@ export function SnapReceiptCheckTab({
         photos={photoDialog ? photosByReceipt[photoDialog.receiptId] || [] : []}
         loading={!!photoDialog && loadingPhotoId === photoDialog.receiptId}
         onClose={() => setPhotoDialog(null)}
+      />
+
+      <DeliverySlipDialog
+        open={!!staffSlip}
+        slip={staffSlip}
+        onClose={() => setStaffSlip(null)}
       />
     </div>
   );

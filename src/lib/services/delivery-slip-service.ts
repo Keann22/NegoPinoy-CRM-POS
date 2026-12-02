@@ -1,0 +1,150 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type {
+  DeliverySlipDaysOption,
+  DeliverySlipItem,
+  DeliverySlipLine,
+  DeliverySlipLineStatus,
+} from '@/types';
+import {
+  buildReceiptCounterCheckLines,
+  type ProdRef,
+  type RawReceiptLineRow,
+} from './purchase-receipt-check-helpers';
+import { loadReceiptLineReceivingContext } from './purchase-receipt-check-service';
+
+type SafeReceiptLineRow = {
+  id: string;
+  created_at: string;
+  raw_text: string | null;
+  description: string | null;
+  code: string | null;
+  qty: number | string;
+  status: string;
+  product_id: string | null;
+  po_id: string | null;
+  products: ProdRef | null;
+};
+
+type SafeReceiptRow = {
+  id: string;
+  created_at: string;
+  purchase_receipt_lines: SafeReceiptLineRow[] | null;
+};
+
+const phtDayKey = (iso: string) =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date(iso));
+
+// Strip any accidental trailing peso/price text from an OCR item description.
+const sanitizeDescription = (s: string | null | undefined): string =>
+  String(s || '')
+    .replace(/\s*(?:₱|php)\s*[\d,.]+$/i, '')
+    .trim() || 'Unnamed item';
+
+/**
+ * Staff-safe Delivery Slips from snapped receipts.
+ * STRICT CONFIDENTIALITY: never selects or returns supplier_id, supplier names,
+ * unit_cost, totals, receipt uploader, or receipt photo paths/URLs.
+ */
+export async function listDeliverySlips(
+  supabase: SupabaseClient,
+  opts: { days?: DeliverySlipDaysOption; receiptId?: string } = {},
+): Promise<DeliverySlipItem[]> {
+  let query = supabase
+    .from('purchase_receipts')
+    .select(`
+      id, created_at,
+      purchase_receipt_lines(
+        id, created_at, raw_text, description, code, qty,
+        status, product_id, po_id,
+        products(id, name, variant_name)
+      )
+    `)
+    .order('created_at', { ascending: true });
+
+  if (opts.receiptId) {
+    query = query.eq('id', opts.receiptId);
+  } else {
+    const numDays = Math.max(1, Number(opts.days || '7') || 7);
+    const since = new Date(Date.now() - numDays * 86400000).toISOString();
+    query = query.gte('created_at', since);
+  }
+
+  const { data, error } = await query;
+  if (error) throw error;
+  const rawReceipts = (data || []) as unknown as SafeReceiptRow[];
+  if (rawReceipts.length === 0) return [];
+
+  // Adapt to RawReceiptLineRow with zeroed confidential fields so we can reuse
+  // the exact same PO/variant/cancelled-short receiving matcher.
+  const adapted = rawReceipts.map((r) => ({
+    id: r.id,
+    created_at: r.created_at,
+    purchase_receipt_lines: (r.purchase_receipt_lines || []).map(
+      (l): RawReceiptLineRow => ({
+        id: l.id,
+        photo_id: null,
+        created_at: l.created_at,
+        raw_text: l.raw_text,
+        description: l.description,
+        code: l.code,
+        qty: l.qty,
+        unit_cost: 0,
+        status: l.status,
+        product_id: l.product_id,
+        po_id: l.po_id,
+        matched_by: null,
+        resolved_by_name: null,
+        resolved_at: null,
+        products: l.products,
+      }),
+    ),
+  }));
+
+  const deps = await loadReceiptLineReceivingContext(supabase, adapted);
+  const perDayCount = new Map<string, number>();
+  const slips: DeliverySlipItem[] = [];
+
+  for (const r of adapted) {
+    const checkedLines = buildReceiptCounterCheckLines(r.purchase_receipt_lines, r.created_at, deps);
+    const lines: DeliverySlipLine[] = checkedLines
+      .filter((l) => l.checkStatus !== 'not_product')
+      .map((l) => ({
+        id: l.id,
+        description: sanitizeDescription(l.description),
+        matchedProductName: l.productName,
+        qty: l.boughtQty,
+        receivedQty: l.receivedQty,
+        status: l.checkStatus as DeliverySlipLineStatus,
+        variantSplits: l.variantSplits.map((v) => ({
+          productName: v.productName,
+          receivedQty: v.receivedQty,
+        })),
+      }));
+
+    if (lines.length === 0) continue;
+
+    const dayKey = phtDayKey(r.created_at);
+    const slipNumber = (perDayCount.get(dayKey) || 0) + 1;
+    perDayCount.set(dayKey, slipNumber);
+
+    slips.push({
+      id: r.id,
+      slipNumber,
+      slipLabel: `Slip #${slipNumber}`,
+      createdAt: r.created_at,
+      dayKey,
+      totalItems: lines.length,
+      totalQty: lines.reduce((s, l) => s + l.qty, 0),
+      totalReceivedQty: lines.reduce((s, l) => s + l.receivedQty, 0),
+      matchedCount: lines.filter((l) => l.status === 'matched').length,
+      pendingCount: lines.filter((l) => l.status === 'pending').length,
+      shortCount: lines.filter((l) => l.status === 'short').length,
+      unmatchedCount: lines.filter((l) => l.status === 'unmatched').length,
+      notInListCount: lines.filter((l) => l.status === 'not_in_list').length,
+      lines,
+    });
+  }
+
+  // Return newest first for UI display.
+  return slips.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+}

@@ -10,6 +10,7 @@ import { TodaysPurchasesDialog } from '@/components/dashboard/procurement/todays
 import { ReceivedToday } from '@/components/dashboard/inventory/received-today';
 import { ReceiptLinesToMatch } from '@/components/dashboard/inventory/receipt-lines-to-match';
 import { ReplacementsToReceive } from '@/components/dashboard/inventory/replacements-to-receive';
+import { DeliverySlipsSection } from '@/components/dashboard/inventory/delivery-slips-section';
 
 // Where staff count and record what arrived. Stock only comes in against a
 // recorded purchase (Pending Incoming Items); the old free-form Bulk Receive
@@ -59,6 +60,9 @@ export default function ReceivingPage() {
         onOpenChange={setTodaysPurchasesOpen}
         onChanged={() => {}}
       />
+
+      {/* Clean Delivery Slips generated from snapped receipts (no supplier/prices). */}
+      <DeliverySlipsSection refreshKey={pendingTick + receivedTick} />
 
       {/* Snapped receipt lines the system wasn't sure about; matching one records it. */}
       <ReceiptLinesToMatch onMatched={() => setPendingTick(t => t + 1)} refreshKey={pendingTick} />

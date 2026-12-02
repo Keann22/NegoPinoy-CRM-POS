@@ -28,42 +28,14 @@ type RawReceiptRow = {
 };
 
 /**
- * Loads snapped receipts with line-by-line Bought vs. Received comparison.
- * Handles parent -> child variant splits (2 levels), multi-line same-product POs
- * without double-counting, and cancelled PO short-delivery fallback movements.
+ * Loads PO items (with 2-level variant chains), linked restock movements, and
+ * fallback movements for deleted/cancelled PO items. Shared by both the owner
+ * Counter-Check service and the staff-safe Delivery Slip service.
  */
-export async function listReceiptsForCounterCheck(
+export async function loadReceiptLineReceivingContext(
   supabase: SupabaseClient,
-  days: SnapReceiptDaysOption = '14',
-): Promise<SnapReceiptCounterCheckItem[]> {
-  let query = supabase
-    .from('purchase_receipts')
-    .select(`
-      id, created_at, created_by_name, supplier_id, checked_at, checked_by_name, check_note,
-      suppliers(name),
-      purchase_receipt_photos(id, status, error),
-      purchase_receipt_lines(
-        id, photo_id, created_at, raw_text, description, code, qty, unit_cost,
-        status, product_id, po_id, matched_by, resolved_by_name, resolved_at,
-        products(id, name, variant_name)
-      )
-    `)
-    .order('created_at', { ascending: false });
-
-  if (days !== 'all') {
-    const numDays = Math.max(1, Number(days) || 14);
-    const since = new Date(Date.now() - numDays * 86400000).toISOString();
-    query = query.gte('created_at', since);
-  } else {
-    query = query.limit(200);
-  }
-
-  const { data, error } = await query;
-  if (error) throw error;
-  const receipts = (data || []) as unknown as RawReceiptRow[];
-  if (receipts.length === 0) return [];
-
-  // 1. Batch-load PO items for all linked po_ids.
+  receipts: { created_at: string; purchase_receipt_lines: RawReceiptLineRow[] | null }[],
+) {
   const poIds = Array.from(
     new Set(
       receipts.flatMap((r) => (r.purchase_receipt_lines || []).map((l) => l.po_id).filter((id): id is string => !!id)),
@@ -88,7 +60,6 @@ export async function listReceiptsForCounterCheck(
     }
   }
 
-  // 2. Resolve 2-level parent chain for PO item products (grandparent -> parent -> leaf).
   const grandparentOfParent = new Map<string, string>();
   for (const chunk of chunkArray(Array.from(parentIdsToCheck), 200)) {
     const { data: parents, error: pErr } = await supabase
@@ -101,7 +72,6 @@ export async function listReceiptsForCounterCheck(
     }
   }
 
-  // 3. Batch-load restock movements linked to those PO items.
   const movementsByPoItem = new Map<string, RawMovementRow[]>();
   for (const chunk of chunkArray(allPoItemIds, 200)) {
     const { data: mvs, error: mvErr } = await supabase
@@ -130,7 +100,6 @@ export async function listReceiptsForCounterCheck(
     });
   };
 
-  // 4. Identify recorded lines whose PO item no longer exists (removed/cancelled).
   const missingProductIds = new Set<string>();
   let minReceiptMs = Infinity;
   let maxReceiptMs = -Infinity;
@@ -216,14 +185,47 @@ export async function listReceiptsForCounterCheck(
     }
   }
 
-  // 5. Build counter-check items.
+  return { matchPoItems, movementsByPoItem, fallbackMovementsByRoot, poIdByFallbackItem };
+}
+
+/**
+ * Loads snapped receipts with line-by-line Bought vs. Received comparison.
+ */
+export async function listReceiptsForCounterCheck(
+  supabase: SupabaseClient,
+  days: SnapReceiptDaysOption = '14',
+): Promise<SnapReceiptCounterCheckItem[]> {
+  let query = supabase
+    .from('purchase_receipts')
+    .select(`
+      id, created_at, created_by_name, supplier_id, checked_at, checked_by_name, check_note,
+      suppliers(name),
+      purchase_receipt_photos(id, status, error),
+      purchase_receipt_lines(
+        id, photo_id, created_at, raw_text, description, code, qty, unit_cost,
+        status, product_id, po_id, matched_by, resolved_by_name, resolved_at,
+        products(id, name, variant_name)
+      )
+    `)
+    .order('created_at', { ascending: false });
+
+  if (days !== 'all') {
+    const numDays = Math.max(1, Number(days) || 14);
+    const since = new Date(Date.now() - numDays * 86400000).toISOString();
+    query = query.gte('created_at', since);
+  } else {
+    query = query.limit(200);
+  }
+
+  const { data, error } = await query;
+  if (error) throw error;
+  const receipts = (data || []) as unknown as RawReceiptRow[];
+  if (receipts.length === 0) return [];
+
+  const deps = await loadReceiptLineReceivingContext(supabase, receipts);
+
   return receipts.map((r) => {
-    const lines = buildReceiptCounterCheckLines(r.purchase_receipt_lines || [], r.created_at, {
-      matchPoItems,
-      movementsByPoItem,
-      fallbackMovementsByRoot,
-      poIdByFallbackItem,
-    });
+    const lines = buildReceiptCounterCheckLines(r.purchase_receipt_lines || [], r.created_at, deps);
 
     return {
       id: r.id,
