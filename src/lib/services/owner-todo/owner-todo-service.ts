@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { listCustomerReturns } from '@/lib/services/customer-returns/customer-return-service';
 import { listSupplierReturns } from '@/lib/services/supplier-return-service';
+import { pddDisputesTodoRow } from '@/lib/services/pdd/pdd-dispute-service';
 import { paymentAuditTodoRow } from '@/lib/services/owner-todo/payment-audit-todo';
 import { PAYMENT_REVIEW_START_UTC } from '@/lib/services/payments/payment-review-cutoff';
 import type { FlaggedPayment, OwnerTodoItem, OwnerTodoResponse, OwnerUploadKind } from '@/types/owner-todo.types';
@@ -201,7 +202,7 @@ async function spxRow(supabase: SupabaseClient, now: number): Promise<OwnerTodoI
     .gt('balance_due', 0)
     .gte('shipped_at', since90)
     .range(a, b));
-  const delivered = owing.filter((o) => !/^BUS/i.test(o.tracking_number || ''));
+  const delivered = owing.filter((o) => !/^(BUS|CARGO)/i.test(o.tracking_number || ''));
 
   const days = last ? daysSince(last, now) : null;
   const overdue = days === null || days >= UPLOAD_OVERDUE_DAYS;
@@ -348,7 +349,7 @@ async function unpaidOtherRow(supabase: SupabaseClient): Promise<OwnerTodoItem |
     .select('balance_due, tracking_number')
     .in('status', ['Shipped', 'Completed'])
     .gt('balance_due', 0)
-    .or('tracking_number.is.null,tracking_number.eq.,tracking_number.ilike.BUS%')
+    .or('tracking_number.is.null,tracking_number.eq.,tracking_number.ilike.BUS%,tracking_number.ilike.CARGO%')
     .range(a, b));
   if (rows.length === 0) return null;
   const amount = rows.reduce((s, r) => s + Number(r.balance_due || 0), 0);
@@ -373,6 +374,7 @@ export async function getOwnerTodo(supabase: SupabaseClient): Promise<OwnerTodoR
     flaggedRow(supabase),
     spxRow(supabase, now),
     returnsRow(supabase, now),
+    pddDisputesTodoRow(supabase, now),
     paymentAuditTodoRow(supabase, now),
     staffWaitingRow(supabase),
     supplierReturnsRow(supabase),

@@ -11,6 +11,7 @@ export type OwnerTodoKey =
   | 'staff_waiting'
   | 'costs'
   | 'unpaid_other'
+  | 'pdd_disputes'
   | 'payment_audit';
 
 export type OwnerUploadKind = 'gcash_statement' | 'spx_remittance';

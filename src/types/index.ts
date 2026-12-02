@@ -30,5 +30,6 @@ export * from './messenger-ai.types';
 export * from './staff-activity.types';
 export * from './chatbot.types';
 export * from './sales-performance.types';
+export * from './pdd-receiving.types';
 export * from './payment-audit.types';
 export * from './snap-receipt.types';

@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>NegoPinoy PDD Sync</title>
+  <style>
+    body { width: 370px; margin: 0; padding: 12px; font-family: system-ui, -apple-system, sans-serif; background: #f8fafc; color: #0f172a; font-size: 13px; }
+    h1 { font-size: 15px; margin: 0 0 8px; display: flex; align-items: center; justify-content: space-between; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; margin-bottom: 10px; }
+    .row { display: flex; gap: 6px; align-items: center; }
+    input[type="text"] { flex: 1; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; }
+    button { border: 0; border-radius: 6px; padding: 7px 10px; font-weight: 600; cursor: pointer; font-size: 12px; }
+    .btn-primary { background: #4f46e5; color: #fff; }
+    .btn-secondary { background: #e2e8f0; color: #1e293b; }
+    .btn-danger { background: #fee2e2; color: #991b1b; }
+    .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; text-align: center; }
+    .stat-box { background: #f1f5f9; border-radius: 6px; padding: 6px; }
+    .stat-num { font-size: 16px; font-weight: 700; color: #334155; }
+    .stat-lbl { font-size: 10px; color: #64748b; }
+    .status { font-size: 11px; margin-top: 6px; }
+    .ok { color: #059669; }
+    .err { color: #dc2626; }
+    .list { max-height: 160px; overflow-y: auto; font-size: 11px; }
+    .item { border-bottom: 1px solid #f1f5f9; padding: 5px 0; }
+    .item:last-child { border-bottom: 0; }
+    .mono { font-family: ui-monospace, monospace; font-size: 11px; }
+    details summary { cursor: pointer; font-weight: 600; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <h1>
+    <span>NegoPinoy PDD Sync</span>
+    <label style="font-size:11px;font-weight:500;display:flex;align-items:center;gap:4px;">
+      <input type="checkbox" id="autoSync" checked /> Auto-sync
+    </label>
+  </h1>
+
+  <div class="card">
+    <div style="font-size:11px;color:#475569;margin-bottom:4px;">CRM URL (local or Vercel)</div>
+    <div class="row">
+      <input type="text" id="crmUrl" placeholder="http://localhost:9002" />
+      <button class="btn-secondary" id="testBtn">Test</button>
+    </div>
+    <div id="connStatus" class="status"></div>
+  </div>
+
+  <div class="card">
+    <div class="stats">
+      <div class="stat-box"><div class="stat-num" id="cntOrders">0</div><div class="stat-lbl">Orders</div></div>
+      <div class="stat-box"><div class="stat-num" id="cntChina">0</div><div class="stat-lbl">China #s</div></div>
+      <div class="stat-box"><div class="stat-num" id="cntPh">0</div><div class="stat-lbl">PH Bags</div></div>
+    </div>
+    <div class="row" style="margin-top:8px;">
+      <button class="btn-primary" id="syncBtn" style="flex:1;">Sync Now to CRM</button>
+      <button class="btn-danger" id="clearBtn">Clear</button>
+    </div>
+    <div id="syncStatus" class="status"></div>
+  </div>
+
+  <div class="card">
+    <div style="font-weight:600;margin-bottom:4px;">Captured Orders</div>
+    <div id="ordersList" class="list"><span style="color:#64748b;">Browse mobile.yangkeduo.com/orders.html to capture.</span></div>
+  </div>
+
+  <div class="card">
+    <details>
+      <summary>PDD JSON Field Inspector (Last 10)</summary>
+      <div id="inspectorList" class="list" style="margin-top:6px;"></div>
+    </details>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

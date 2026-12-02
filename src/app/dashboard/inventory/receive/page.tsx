@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { Camera, ClipboardList, Receipt } from 'lucide-react';
+import { Camera, ClipboardList, Receipt, ScanBarcode } from 'lucide-react';
 import { useRoleCheck } from '@/hooks/useRoleCheck';
 import { PendingPurchases } from '@/components/dashboard/pending-purchases';
 import { TodaysPurchasesDialog } from '@/components/dashboard/procurement/todays-purchases-dialog';
@@ -26,33 +26,41 @@ export default function ReceivingPage() {
     <div className="max-w-5xl mx-auto space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold font-headline">Receiving</h1>
-        {isManagement ? (
-          <div className="flex flex-wrap gap-2">
-            <Button asChild className="font-bold flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700">
-              <Link href="/dashboard/inventory/snap-receipt">
-                <Camera className="w-4 h-4" />
-                Snap receipt
-              </Link>
-            </Button>
-            <Button asChild variant="outline" className="font-bold flex items-center gap-2 border-emerald-200 text-emerald-700 hover:bg-emerald-50">
-              <Link href="/dashboard/inventory/purchases-receipts">
-                <Receipt className="w-4 h-4 text-emerald-600" />
-                Purchases &amp; Receipts
-              </Link>
-            </Button>
-          </div>
-        ) : (
-          // Staff get the same summary without suppliers or costs.
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => setTodaysPurchasesOpen(true)}
-            className="font-bold flex items-center gap-2 border-emerald-200 text-emerald-700 hover:bg-emerald-50"
-          >
-            <ClipboardList className="w-4 h-4 text-emerald-600" />
-            Today&apos;s Purchases &amp; Received
+        <div className="flex flex-wrap gap-2">
+          <Button asChild className="font-bold flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white">
+            <Link href="/dashboard/inventory/pdd-unbox">
+              <ScanBarcode className="w-4 h-4" />
+              PDD Scan-to-Unbox
+            </Link>
           </Button>
-        )}
+          {isManagement ? (
+            <>
+              <Button asChild className="font-bold flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700">
+                <Link href="/dashboard/inventory/snap-receipt">
+                  <Camera className="w-4 h-4" />
+                  Snap receipt
+                </Link>
+              </Button>
+              <Button asChild variant="outline" className="font-bold flex items-center gap-2 border-emerald-200 text-emerald-700 hover:bg-emerald-50">
+                <Link href="/dashboard/inventory/purchases-receipts">
+                  <Receipt className="w-4 h-4 text-emerald-600" />
+                  Purchases &amp; Receipts
+                </Link>
+              </Button>
+            </>
+          ) : (
+            // Staff get the same summary without suppliers or costs.
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setTodaysPurchasesOpen(true)}
+              className="font-bold flex items-center gap-2 border-emerald-200 text-emerald-700 hover:bg-emerald-50"
+            >
+              <ClipboardList className="w-4 h-4 text-emerald-600" />
+              Today&apos;s Purchases &amp; Received
+            </Button>
+          )}
+        </div>
       </div>
       <TodaysPurchasesDialog
         open={todaysPurchasesOpen}

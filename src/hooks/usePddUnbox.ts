@@ -1,0 +1,213 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import type {
+  InboundPackageSummary,
+  UnboxBindablePo,
+  UnboxManifest,
+  UnboxWarehouseOption,
+} from '@/types';
+
+export function usePddUnbox() {
+  const [packages, setPackages] = useState<InboundPackageSummary[]>([]);
+  const [warehouses, setWarehouses] = useState<UnboxWarehouseOption[]>([]);
+  const [selectedWarehouseId, setSelectedWarehouseId] = useState<string>('');
+  const [bindablePos, setBindablePos] = useState<UnboxBindablePo[]>([]);
+  const [manifest, setManifest] = useState<UnboxManifest | null>(null);
+  const [isManagement, setIsManagement] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadOverview = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/inventory/pdd/unbox', { cache: 'no-store' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to load unbox overview');
+      setPackages(data.packages || []);
+      const whs: UnboxWarehouseOption[] = data.warehouses || [];
+      setWarehouses(whs);
+      setSelectedWarehouseId((prev) => {
+        if (prev && whs.some((w) => w.id === prev)) return prev;
+        return whs.find((w) => w.code === 'UNIT1')?.id || whs[0]?.id || '';
+      });
+      setBindablePos(data.bindablePos || []);
+      setIsManagement(Boolean(data.isManagement));
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Failed to load unbox overview');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadOverview();
+  }, [loadOverview]);
+
+  const openBag = useCallback(
+    async (trackingNo: string, warehouseId?: string | null) => {
+      setBusy(true);
+      setError(null);
+      try {
+        const res = await fetch('/api/inventory/pdd/unbox', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'lookup_or_start',
+            trackingNo,
+            warehouseId: warehouseId || selectedWarehouseId || null,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to open bag');
+        setManifest(data.manifest);
+        return data.manifest as UnboxManifest;
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : 'Failed to open bag';
+        setError(msg);
+        throw new Error(msg);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [selectedWarehouseId]
+  );
+
+  const refreshActiveBag = useCallback(async () => {
+    if (!manifest?.package.phTrackingNo) return;
+    await openBag(manifest.package.phTrackingNo, manifest.package.warehouseId || selectedWarehouseId);
+    await loadOverview();
+  }, [manifest, openBag, loadOverview, selectedWarehouseId]);
+
+  const bindParcel = useCallback(
+    async (input: { trackingOrOrder?: string | null; poId?: string | null; labelPhotoPath?: string | null }) => {
+      if (!manifest?.package.id) throw new Error('No active bag');
+      setBusy(true);
+      try {
+        const res = await fetch('/api/inventory/pdd/unbox', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'bind_parcel',
+            packageId: manifest.package.id,
+            ...input,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to bind parcel');
+        await refreshActiveBag();
+        return data.result;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [manifest, refreshActiveBag]
+  );
+
+  const reconcileItem = useCallback(
+    async (input: {
+      parcelItemId: string;
+      receivedQty: number;
+      damagedQty?: number;
+      wrongItemQty?: number;
+      isSplitWaiting?: boolean;
+      photoPaths?: string[] | null;
+      notes?: string | null;
+      variantCounts?: { productId: string; qty: number }[];
+    }) => {
+      setBusy(true);
+      try {
+        const res = await fetch('/api/inventory/pdd/unbox', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'reconcile_item',
+            warehouseId: selectedWarehouseId || manifest?.package.warehouseId || null,
+            ...input,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to save item check');
+        await refreshActiveBag();
+        return data.result;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [manifest, refreshActiveBag, selectedWarehouseId]
+  );
+
+  const completeBag = useCallback(
+    async (notes?: string | null) => {
+      if (!manifest?.package.id) throw new Error('No active bag');
+      setBusy(true);
+      try {
+        const res = await fetch('/api/inventory/pdd/unbox', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'complete_package',
+            packageId: manifest.package.id,
+            notes: notes || null,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to complete bag');
+        await refreshActiveBag();
+        return data.result as { status: string; missing_parcels_count: number };
+      } finally {
+        setBusy(false);
+      }
+    },
+    [manifest, refreshActiveBag]
+  );
+
+  const saveOuterPhoto = useCallback(
+    async (outerPhotoPath: string) => {
+      if (!manifest?.package.id) return;
+      const res = await fetch('/api/inventory/pdd/unbox', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'update_outer_photo',
+          packageId: manifest.package.id,
+          outerPhotoPath,
+        }),
+      });
+      if (res.ok) await refreshActiveBag();
+    },
+    [manifest, refreshActiveBag]
+  );
+
+  const searchPos = useCallback(async (q: string): Promise<UnboxBindablePo[]> => {
+    const res = await fetch(`/api/inventory/pdd/unbox?searchPo=${encodeURIComponent(q)}`, { cache: 'no-store' });
+    const data = await res.json();
+    if (!res.ok) return [];
+    const list = data.bindablePos || [];
+    setBindablePos(list);
+    return list;
+  }, []);
+
+  return {
+    packages,
+    warehouses,
+    selectedWarehouseId,
+    setSelectedWarehouseId,
+    bindablePos,
+    manifest,
+    setManifest,
+    isManagement,
+    loading,
+    busy,
+    error,
+    loadOverview,
+    openBag,
+    bindParcel,
+    reconcileItem,
+    completeBag,
+    saveOuterPhoto,
+    searchPos,
+  };
+}

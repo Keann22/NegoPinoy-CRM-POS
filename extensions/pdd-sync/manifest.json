@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "NegoPinoy PDD Order Sync",
+  "version": "1.0.0",
+  "description": "Passively captures Pinduoduo Order #s, split China tracking numbers, and merged PH waybills while you browse and syncs them to NegoPinoy CRM.",
+  "permissions": ["storage", "tabs", "scripting"],
+  "host_permissions": [
+    "https://*.yangkeduo.com/*",
+    "https://*.pinduoduo.com/*",
+    "http://localhost:9002/*",
+    "https://*.vercel.app/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "NegoPinoy PDD Order Sync"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://*.yangkeduo.com/*", "https://*.pinduoduo.com/*"],
+      "js": ["pdd-page-hook.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://*.yangkeduo.com/*", "https://*.pinduoduo.com/*"],
+      "js": ["pdd-content.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

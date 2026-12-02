@@ -1,0 +1,155 @@
+const DEFAULT_CRM_URL = 'http://localhost:9002';
+let syncTimer = null;
+
+function mergeOrders(existingMap, incoming) {
+  for (const o of incoming || []) {
+    if (!o || !o.platformOrderNo) continue;
+    const prev = existingMap[o.platformOrderNo] || {
+      platformOrderNo: o.platformOrderNo,
+      chinaTrackingNos: [],
+      phTrackingNos: [],
+      statusText: null,
+      itemTitle: null,
+      isDelivered: false,
+      latestEvent: null,
+    };
+    const china = new Set([...(prev.chinaTrackingNos || []), ...(o.chinaTrackingNos || [])]);
+    const ph = new Set([...(prev.phTrackingNos || []), ...(o.phTrackingNos || [])]);
+    existingMap[o.platformOrderNo] = {
+      platformOrderNo: o.platformOrderNo,
+      chinaTrackingNos: Array.from(china),
+      phTrackingNos: Array.from(ph),
+      statusText: o.statusText || prev.statusText,
+      itemTitle: o.itemTitle || prev.itemTitle,
+      isDelivered: Boolean(prev.isDelivered || o.isDelivered),
+      latestEvent: o.latestEvent || prev.latestEvent,
+    };
+  }
+  return existingMap;
+}
+
+async function callCrmViaOpenTab(crmUrl, path, method, body) {
+  const origin = crmUrl.replace(/\/+$/, '');
+  const tabs = await chrome.tabs.query({ url: `${origin}/*` });
+  if (!tabs || tabs.length === 0) {
+    throw new Error(`Please open ${origin} in a Chrome tab and log in as Owner/Admin.`);
+  }
+  const results = await chrome.scripting.executeScript({
+    target: { tabId: tabs[0].id },
+    func: async (reqPath, reqMethod, reqBody) => {
+      const res = await fetch(reqPath, {
+        method: reqMethod,
+        credentials: 'include',
+        headers: reqBody ? { 'Content-Type': 'application/json' } : undefined,
+        body: reqBody ? JSON.stringify(reqBody) : undefined,
+      });
+      const text = await res.text();
+      let data = null;
+      try { data = JSON.parse(text); } catch { data = { error: text }; }
+      return { ok: res.ok, status: res.status, data };
+    },
+    args: [path, method, body || null],
+  });
+  const first = results?.[0]?.result;
+  if (!first) throw new Error('Could not reach CRM tab.');
+  if (!first.ok) throw new Error(first.data?.error || `HTTP ${first.status}`);
+  return first.data;
+}
+
+async function requestCrm(crmUrl, path, method, body) {
+  const base = (crmUrl || DEFAULT_CRM_URL).replace(/\/+$/, '');
+  try {
+    const res = await fetch(`${base}${path}`, {
+      method,
+      credentials: 'include',
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (res.ok) return await res.json();
+    if (res.status === 401 || res.status === 403) {
+      return await callCrmViaOpenTab(base, path, method, body);
+    }
+    const errJson = await res.json().catch(() => ({}));
+    throw new Error(errJson.error || `HTTP ${res.status}`);
+  } catch (err) {
+    return await callCrmViaOpenTab(base, path, method, body);
+  }
+}
+
+async function syncToCrm() {
+  const state = await chrome.storage.local.get(['crmUrl', 'capturedOrders']);
+  const crmUrl = state.crmUrl || DEFAULT_CRM_URL;
+  const orders = Object.values(state.capturedOrders || {});
+  if (orders.length === 0) {
+    return { skipped: true, message: 'No captured orders yet.' };
+  }
+
+  try {
+    const result = await requestCrm(crmUrl, '/api/inventory/pdd/extension-sync', 'POST', {
+      orders: orders.slice(0, 200),
+    });
+    await chrome.storage.local.set({
+      lastSyncResult: result,
+      lastSyncAt: new Date().toISOString(),
+      lastSyncError: null,
+    });
+    await chrome.action.setBadgeText({ text: String(result.matchedPoCount || orders.length) });
+    await chrome.action.setBadgeBackgroundColor({ color: '#059669' });
+    return result;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Sync failed';
+    await chrome.storage.local.set({ lastSyncError: msg });
+    await chrome.action.setBadgeText({ text: '!' });
+    await chrome.action.setBadgeBackgroundColor({ color: '#dc2626' });
+    throw err;
+  }
+}
+
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (!msg) return;
+
+  if (msg.type === 'PDD_CAPTURED') {
+    chrome.storage.local.get(['capturedOrders', 'inspectorLogs', 'autoSync']).then(async (state) => {
+      const updated = mergeOrders({ ...(state.capturedOrders || {}) }, msg.orders);
+      const logs = Array.isArray(state.inspectorLogs) ? state.inspectorLogs : [];
+      if (msg.inspector) {
+        logs.unshift(msg.inspector);
+      }
+      await chrome.storage.local.set({
+        capturedOrders: updated,
+        inspectorLogs: logs.slice(0, 10),
+      });
+      const count = Object.keys(updated).length;
+      if (count > 0) {
+        await chrome.action.setBadgeText({ text: String(count) });
+        await chrome.action.setBadgeBackgroundColor({ color: '#4f46e5' });
+      }
+      if (state.autoSync !== false && count > 0) {
+        if (syncTimer) clearTimeout(syncTimer);
+        syncTimer = setTimeout(() => {
+          syncToCrm().catch(() => {});
+        }, 2500);
+      }
+    });
+    return;
+  }
+
+  if (msg.type === 'SYNC_NOW') {
+    syncToCrm()
+      .then((res) => sendResponse({ ok: true, result: res }))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+
+  if (msg.type === 'TEST_CONNECTION') {
+    chrome.storage.local.get(['crmUrl']).then(async (state) => {
+      try {
+        const res = await requestCrm(state.crmUrl || DEFAULT_CRM_URL, '/api/inventory/pdd/extension-sync', 'GET');
+        sendResponse({ ok: true, user: res.user });
+      } catch (err) {
+        sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Connection failed' });
+      }
+    });
+    return true;
+  }
+});

@@ -1,9 +1,10 @@
 "use client";
 
 import React from "react";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { PlusCircle, RefreshCw, Receipt, ClipboardList, Truck, Search } from "lucide-react";
+import { PlusCircle, RefreshCw, Receipt, ClipboardList, Truck, Search, ShieldAlert, Clock } from "lucide-react";
 
 interface ProcurementHeaderActionsProps {
   onRefresh: () => void;
@@ -86,6 +87,16 @@ export function ProcurementHeaderActions({
         className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-4 py-2 flex items-center justify-center gap-2"
       >
         <PlusCircle className="w-5 h-5" /> Add Missing Item
+      </Button>
+      <Button asChild variant="outline" className="font-bold px-3 py-2 border-red-200 text-red-700 hover:bg-red-50">
+        <Link href="/dashboard/inventory/pdd-disputes">
+          <ShieldAlert className="w-4 h-4 mr-1.5 text-red-600" /> PDD Refund Guard
+        </Link>
+      </Button>
+      <Button asChild variant="outline" className="font-bold px-3 py-2 border-amber-200 text-amber-800 hover:bg-amber-50">
+        <Link href="/dashboard/inventory/pdd-aging">
+          <Clock className="w-4 h-4 mr-1.5 text-amber-600" /> PDD Aging Radar
+        </Link>
       </Button>
     </div>
   );

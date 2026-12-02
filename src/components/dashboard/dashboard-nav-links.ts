@@ -108,7 +108,7 @@ export function buildDashboardNavLinks(opts: {
     links.push({ href: '/dashboard/packed-orders', label: 'Packed Orders', icon: PackageCheck });
     links.push({ href: '/dashboard/for-shipping', label: 'For Shipping', icon: Truck });
     links.push({ href: '/dashboard/for-pick-up', label: 'For Pick-up', icon: PackageCheck });
-    links.push({ href: '/dashboard/bus-shipping', label: 'Bus Shipping', icon: Bus });
+    links.push({ href: '/dashboard/bus-shipping', label: 'Bus & Cargo Shipping', icon: Bus });
     links.push({ href: '/dashboard/photo-review', label: 'Photo Orders Review', icon: ClipboardList });
   }
 
@@ -128,6 +128,7 @@ export function buildDashboardNavLinks(opts: {
       { href: '/dashboard/inventory/audit', label: 'Out of Stock Audit', icon: ListChecks },
       { href: '/dashboard/inventory/transfers', label: '3C ⇄ 4A Transfers', icon: ArrowRightLeft },
       { href: '/dashboard/inventory/receive', label: 'Receiving', icon: Truck },
+      { href: '/dashboard/inventory/pdd-unbox', label: 'PDD Scan-to-Unbox', icon: Package },
       { href: '/dashboard/inventory/restock', label: 'Restock / Purchase', icon: ArrowDownUp },
       { href: '/dashboard/inventory/batches', label: 'Stock Batch List', icon: ListChecks },
       { href: '/dashboard/inventory/movements', label: 'Inventory History', icon: History },
@@ -142,7 +143,11 @@ export function buildDashboardNavLinks(opts: {
         { href: '/dashboard/inventory/snap-receipt', label: 'Snap Receipt', icon: Camera },
         { href: '/dashboard/inventory/purchases-receipts', label: 'Purchases & Receipts', icon: Receipt }
       );
-      inventorySubItems.push({ href: '/dashboard/inventory/pending-costs', label: 'Encode Costs', icon: PhilippinePeso });
+      inventorySubItems.push(
+        { href: '/dashboard/inventory/pdd-disputes', label: 'PDD Refund Guard', icon: ShieldAlert },
+        { href: '/dashboard/inventory/pdd-aging', label: 'PDD Aging Radar', icon: Clock },
+        { href: '/dashboard/inventory/pending-costs', label: 'Encode Costs', icon: PhilippinePeso }
+      );
     }
 
     links.push({
