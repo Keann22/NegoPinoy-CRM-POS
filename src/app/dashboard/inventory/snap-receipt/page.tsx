@@ -1,5 +1,6 @@
 'use client';
 
+import { Suspense } from 'react';
 import { Loader2 } from 'lucide-react';
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useRoleCheck } from '@/hooks/useRoleCheck';
@@ -22,5 +23,9 @@ export default function SnapReceiptPage() {
       </Card>
     );
   }
-  return <SnapReceiptView />;
+  return (
+    <Suspense fallback={<div className="flex justify-center p-8"><Loader2 className="h-8 w-8 animate-spin" /></div>}>
+      <SnapReceiptView />
+    </Suspense>
+  );
 }
