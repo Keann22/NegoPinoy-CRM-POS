@@ -26,8 +26,10 @@ interface RawAuditOrder {
   total_amount: number | string | null;
   amount_paid: number | string | null;
   balance_due: number | string | null;
+  subtotal: number | string | null;
   total_discount: number | string | null;
-  credit_applied: number | string | null;
+  insurance_fee: number | string | null;
+  shipping_fee: number | string | null;
   tracking_number: string | null;
   notes: string | null;
   sales_person_name: string | null;
@@ -45,7 +47,7 @@ async function allAuditOrders(supabase: SupabaseClient): Promise<RawAuditOrder[]
     const { data, error } = await supabase
       .from('orders')
       .select(
-        'id, customer_id, order_date, created_at, shipped_at, status, payment_method, shipping_payment_type, total_amount, amount_paid, balance_due, total_discount, credit_applied, tracking_number, notes, sales_person_name, boxes_config, customers(full_name, store_credit), payments(amount, status)',
+        'id, customer_id, order_date, created_at, shipped_at, status, payment_method, shipping_payment_type, total_amount, amount_paid, balance_due, subtotal, total_discount, insurance_fee, shipping_fee, tracking_number, notes, sales_person_name, boxes_config, customers(full_name, store_credit), payments(amount, status)',
       )
       .gte('created_at', AUDIT_START_DATE)
       .neq('status', 'Cancelled')
@@ -104,7 +106,9 @@ export async function getPaymentAuditData(supabase: SupabaseClient): Promise<Pay
     const paid = Number(o.amount_paid || 0);
     const balance = Number(o.balance_due || 0);
     const discount = Number(o.total_discount || 0);
-    const creditApplied = Number(o.credit_applied || 0);
+    const expectedBeforeCredit =
+      Number(o.subtotal || 0) - discount + Number(o.insurance_fee || 0) + Number(o.shipping_fee || 0);
+    const legacyCreditApplied = Number(o.subtotal || 0) > 0 ? Math.max(0, expectedBeforeCredit - total) : 0;
     const shortId = o.id.substring(0, 7).toUpperCase();
     const orderDate = o.order_date || o.created_at;
 
@@ -137,7 +141,7 @@ export async function getPaymentAuditData(supabase: SupabaseClient): Promise<Pay
         .filter((p) => p.status !== 'Rejected')
         .reduce((s, p) => s + Number(p.amount || 0), 0);
 
-      if (balance <= 0.01 && verifiedPaySum <= 0.01 && creditApplied <= 0.01 && discount < total) {
+      if (balance <= 0.01 && verifiedPaySum <= 0.01 && legacyCreditApplied <= 0.01 && discount < total) {
         zeroPaymentAnomalies.push({
           id: o.id,
           shortId,
