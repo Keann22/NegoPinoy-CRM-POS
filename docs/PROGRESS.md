@@ -27,6 +27,8 @@ Both must keep this file current. Dates and times are Philippine time (UTC+8).
 
 Format: `- **Task** (Agent, started YYYY-MM-DD). Files/area. Status.`
 
+- **Snap Receipt Counter-Check tab** (Antigravity, started 2026-12-02). `snap-receipt` page/view, `purchase-receipt-check-service.ts`, `counter-check/route.ts`, `2026-12-02_purchase_receipt_counter_check.sql`. In progress.
+
 Other uncommitted files seen 2026-11-25: `.claude/launch.json`,
 `docs/staff-guides/connect-messenger-chat.html`, `scripts/reports/1-week-buy-list.html`,
 and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
@@ -93,6 +95,8 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 ## Done recently
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
+
+- **2026-12-02** Messenger AI Copilot — Smart order lookup & 4 verified payment links (Antigravity): added `findExtraCopilotOrders` (`messenger-card-helpers.ts` + `messenger-context-builder.ts`) to resolve `#XXXXXXX` order IDs mentioned in chat, unpaid `Completed`/`Shipped` orders (`balance_due > 0`), and duplicate-name customer records; linked 4 verified pending `payment_proof` cards (`#A364A77`, `#3EE80FF`, `#C8ECF5E`, `#3A4EA7E`) to their exact orders & agents.
 
 - **2026-12-02** Messenger AI Copilot — Ignore SPX/courier remittances in auto-grader & superseder (Antigravity): updated `gradePaymentProof` (`messenger-sales-grader.ts`) and `isActionSuperseded` (`messenger-action-executor.ts`) to ignore `SPX COD Remittance`, `COD Payed`, `Store Credit`, and auto-synced remittance rows (plus mismatched 8+ digit refs); re-opened 8 falsely graded Nov GCash cards and deleted their 8 bogus mistake lessons.
 

@@ -12,6 +12,7 @@ import type {
   MessengerAiLesson,
   VariantSearchResult,
 } from '@/types';
+import { findExtraCopilotOrders } from './messenger-card-helpers';
 import { loadCustomerPhase2Context } from './messenger-phase2-context';
 
 export class CopilotError extends Error {
@@ -251,6 +252,16 @@ export async function buildBurstContext(
       };
     });
   }
+
+  const chatTexts = [burst.chatExcerpt, ...(threadRows ?? []).map((t) => String(t.message_text || ''))];
+  const extra = await findExtraCopilotOrders(supabase, {
+    customerId: custRow?.id ? String(custRow.id) : null,
+    customerName: custRow?.full_name ? String(custRow.full_name) : null,
+    existingIds: openOrders.map((o) => o.id),
+    chatTexts,
+  }).catch(() => ({ orders: [], salesNames: [] }));
+  openOrders = [...openOrders, ...extra.orders];
+  salesNames.push(...extra.salesNames);
 
   const openOrderIds = openOrders.map((o) => o.id);
   const { waitingPrompts, recentClosedOrders } = await loadCustomerPhase2Context(

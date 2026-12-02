@@ -137,3 +137,102 @@ export function assertCanShipTo(cust: { mobile_number?: string | null; address_l
     );
   }
 }
+
+const EXTRA_ORDER_SELECT =
+  'id, status, order_date, created_at, payment_method, total_amount, balance_due, is_printed, sales_person_name, customers(full_name), order_items(product_id, product_name, quantity, selling_price_at_sale, unit_price)';
+
+function mapExtraOrderOption(o: Record<string, unknown>, includeCustName: boolean): CopilotOpenOrderOption {
+  const c = (Array.isArray(o.customers) ? o.customers[0] : o.customers) as { full_name?: string } | null;
+  const items = ((o.order_items ?? []) as Array<Record<string, unknown>>)
+    .filter((it) => Boolean(it.product_id))
+    .map((it) => ({
+      productId: String(it.product_id),
+      productName: String(it.product_name || 'Item'),
+      quantity: Number(it.quantity || 1),
+      unitPrice: Number(it.selling_price_at_sale ?? it.unit_price ?? 0),
+    }));
+  return {
+    id: String(o.id),
+    shortId: shortOrderId(String(o.id)),
+    status: String(o.status || 'Processing'),
+    orderDate: String(o.order_date || o.created_at).slice(0, 10),
+    paymentMethod: String(o.payment_method || 'COD'),
+    totalAmount: Number(o.total_amount || 0),
+    balanceDue: Math.round(Number(o.balance_due || 0) * 100) / 100,
+    isPrinted: Boolean(o.is_printed),
+    itemsSummary: items.map((i) => `${i.quantity}x ${i.productName}`).join(', ') || 'No items',
+    items,
+    customerName: includeCustName && c?.full_name ? String(c.full_name) : undefined,
+  };
+}
+
+/**
+ * Finds orders missed by the standard open-orders query:
+ * 1) #XXXXXXX order IDs mentioned in the chat,
+ * 2) unpaid Completed/Shipped orders (e.g. installments/COD with balance_due > 0),
+ * 3) duplicate CRM customer records with the same first & last name when none were found.
+ */
+export async function findExtraCopilotOrders(
+  supabase: SupabaseClient,
+  opts: { customerId: string | null; customerName: string | null; existingIds: string[]; chatTexts: string[] }
+): Promise<{ orders: CopilotOpenOrderOption[]; salesNames: string[] }> {
+  const seen = new Set(opts.existingIds);
+  const orders: CopilotOpenOrderOption[] = [];
+  const salesNames: string[] = [];
+
+  const pushRows = (rows: unknown[] | null | undefined, includeCustName: boolean) => {
+    for (const raw of (rows ?? []) as Array<Record<string, unknown>>) {
+      const id = String(raw.id || '');
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      if (raw.sales_person_name) salesNames.push(String(raw.sales_person_name));
+      orders.push(mapExtraOrderOption(raw, includeCustName));
+    }
+  };
+
+  // 1. Short order #XXXXXXX mentioned in chat
+  const hexes = Array.from(
+    new Set(Array.from(opts.chatTexts.join('\n').matchAll(/#([0-9a-f]{6,8})\b/gi), (m) => m[1].toLowerCase()))
+  ).slice(0, 4);
+  for (const hex of hexes) {
+    const { data } = await supabase
+      .from('orders')
+      .select(EXTRA_ORDER_SELECT)
+      .gte('id', `${hex.padEnd(8, '0')}-0000-0000-0000-000000000000`)
+      .lte('id', `${hex.padEnd(8, 'f')}-ffff-ffff-ffff-ffffffffffff`)
+      .neq('status', 'Cancelled')
+      .limit(2);
+    pushRows(data, true);
+  }
+
+  // 2. Unpaid Completed / Shipped orders on this customer record
+  if (opts.customerId) {
+    const { data } = await supabase
+      .from('orders')
+      .select(EXTRA_ORDER_SELECT)
+      .eq('customer_id', opts.customerId)
+      .neq('status', 'Cancelled')
+      .gt('balance_due', 0.01)
+      .order('created_at', { ascending: false })
+      .limit(6);
+    pushRows(data, false);
+  }
+
+  // 3. Duplicate-customer-name fallback if still zero orders found
+  if (seen.size === 0 && opts.customerName) {
+    const words = opts.customerName.trim().split(/\s+/).filter((w) => w.length >= 3);
+    if (words.length >= 2) {
+      const { data } = await supabase
+        .from('orders')
+        .select('id, status, order_date, created_at, payment_method, total_amount, balance_due, is_printed, sales_person_name, customers!inner(full_name), order_items(product_id, product_name, quantity, selling_price_at_sale, unit_price)')
+        .ilike('customers.full_name', `%${words[0]}%${words[words.length - 1]}%`)
+        .neq('status', 'Cancelled')
+        .gt('balance_due', 0.01)
+        .order('created_at', { ascending: false })
+        .limit(4);
+      pushRows(data, true);
+    }
+  }
+
+  return { orders, salesNames };
+}
