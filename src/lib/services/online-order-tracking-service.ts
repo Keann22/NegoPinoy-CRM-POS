@@ -98,7 +98,7 @@ export async function updatePoTracking(
 
 /** One shipment with its items and stage history, for the tracking dialog. */
 export async function getPoTracking(supabase: SupabaseClient, poId: string) {
-  const [{ data: po, error: poErr }, { data: items, error: iErr }, { data: events, error: eErr }] = await Promise.all([
+  const [{ data: po, error: poErr }, { data: items, error: iErr }, { data: events, error: eErr }, { data: parcels }] = await Promise.all([
     supabase
       .from('purchase_orders')
       .select('id, created_at, notes, tracking_route, platform_order_no, tracking_no, tracking_stage, tracking_stage_at, expected_arrival')
@@ -113,6 +113,11 @@ export async function getPoTracking(supabase: SupabaseClient, poId: string) {
       .select('id, stage, note, created_by_name, created_at')
       .eq('po_id', poId)
       .order('created_at', { ascending: false }),
+    supabase
+      .from('inbound_parcels')
+      .select('id, china_tracking_no, status, scanned_at, inbound_packages(id, ph_tracking_no, courier, status, delivered_at)')
+      .eq('po_id', poId)
+      .order('created_at', { ascending: true }),
   ]);
   if (poErr || !po) throw new Error('Purchase order not found');
   if (iErr) throw iErr;
@@ -153,6 +158,18 @@ export async function getPoTracking(supabase: SupabaseClient, poId: string) {
       by: e.created_by_name,
       at: e.created_at,
     })),
+    parcels: (parcels || []).map((p: any) => {
+      const pkg = Array.isArray(p.inbound_packages) ? p.inbound_packages[0] : p.inbound_packages;
+      return {
+        id: p.id,
+        chinaTrackingNo: p.china_tracking_no || null,
+        status: p.status,
+        phTrackingNo: pkg?.ph_tracking_no || null,
+        courier: pkg?.courier || null,
+        packageStatus: pkg?.status || null,
+        deliveredAt: pkg?.delivered_at || null,
+      };
+    }),
   };
 }
 

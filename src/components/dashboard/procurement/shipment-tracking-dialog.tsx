@@ -18,6 +18,7 @@ import {
   type LineEditDraft,
   type NewLineDraft,
 } from "./shipment-tracking-items-section";
+import { ShipmentTrackingParcelsSection } from "./shipment-tracking-parcels-section";
 
 function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -307,6 +308,14 @@ export function ShipmentTrackingDialog({
                 </Button>
               )}
             </div>
+
+            {(route === "china_import" || (data.parcels && data.parcels.length > 0)) && (
+              <ShipmentTrackingParcelsSection
+                poId={data.po.id}
+                parcels={data.parcels || []}
+                onLinked={reload}
+              />
+            )}
 
             {route && (
               <ShipmentTrackingStagesChecklist

@@ -30,6 +30,16 @@ export interface TrackingEvent {
   at: string;
 }
 
+export interface TrackingParcel {
+  id: string;
+  chinaTrackingNo: string | null;
+  status: string;
+  phTrackingNo: string | null;
+  courier: string | null;
+  packageStatus: string | null;
+  deliveredAt: string | null;
+}
+
 export interface TrackingData {
   po: {
     id: string;
@@ -43,6 +53,7 @@ export interface TrackingData {
   };
   items: TrackingItem[];
   events: TrackingEvent[];
+  parcels?: TrackingParcel[];
 }
 
 export type TrackingSavePatch = {
