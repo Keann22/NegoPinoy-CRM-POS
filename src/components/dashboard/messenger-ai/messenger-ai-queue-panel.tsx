@@ -151,7 +151,7 @@ export function MessengerAiQueuePanel({
           <p className="text-xs text-muted-foreground max-w-md mx-auto">{emptyHint}</p>
         </div>
       ) : (
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {visible.map((a) => (
             <MessengerAiActionCard
               key={a.id}

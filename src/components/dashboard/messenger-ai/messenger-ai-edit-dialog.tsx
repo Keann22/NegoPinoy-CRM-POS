@@ -73,7 +73,7 @@ export function MessengerAiEditDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+      <DialogContent className="w-[calc(100vw-1.5rem)] max-w-lg max-h-[88dvh] overflow-y-auto overflow-x-hidden p-4 sm:p-6 rounded-xl">
         <DialogHeader>
           <DialogTitle>Edit AI Proposal — {action.customerName || 'Customer'}</DialogTitle>
           <DialogDescription>
@@ -81,7 +81,7 @@ export function MessengerAiEditDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="space-y-4 text-xs">
+        <form onSubmit={handleSubmit} className="min-w-0 space-y-4 text-xs">
           {/* Target Order Selector */}
           {orders.length > 0 && draft.kind !== 'payment_proof' && (
             <div className="space-y-1">
@@ -148,7 +148,7 @@ export function MessengerAiEditDialog({
                       <option value="swap">Swap</option>
                       <option value="remove">Remove</option>
                     </select>
-                    <div className="flex-1 truncate font-medium">{it.productName}</div>
+                    <div className="min-w-0 flex-1 truncate font-medium">{it.productName}</div>
                     <Input
                       type="number"
                       min={1}
@@ -201,7 +201,7 @@ export function MessengerAiEditDialog({
                         }}
                         className="w-full text-left px-2.5 py-1.5 hover:bg-muted flex items-center justify-between gap-2"
                       >
-                        <span className="truncate flex items-center gap-1">
+                        <span className="min-w-0 truncate flex items-center gap-1">
                           <Plus className="w-3 h-3 text-blue-500 shrink-0" /> {v.name}
                         </span>
                         <span className="text-muted-foreground shrink-0">₱{v.sellingPrice} ({v.shelfStock})</span>
@@ -298,7 +298,7 @@ export function MessengerAiEditDialog({
                   const share = draft.shares.find((s) => s.orderId === o.id)?.amount ?? 0;
                   return (
                     <div key={o.id} className="flex items-center justify-between gap-2 border border-border rounded-lg p-2">
-                      <div className="truncate">
+                      <div className="min-w-0 flex-1 truncate">
                         <strong>{o.shortId}</strong> ({o.paymentMethod} • Bal ₱{o.balanceDue.toLocaleString()})
                         {o.customerName ? <span className="text-muted-foreground"> • {o.customerName}</span> : null}
                       </div>
@@ -312,7 +312,7 @@ export function MessengerAiEditDialog({
                           const rest = draft.shares.filter((s) => s.orderId !== o.id);
                           setDraft({ ...draft, shares: amt > 0 ? [...rest, { orderId: o.id, amount: amt }] : rest });
                         }}
-                        className="w-24 h-7 text-xs"
+                        className="w-24 h-7 text-xs shrink-0"
                       />
                     </div>
                   );

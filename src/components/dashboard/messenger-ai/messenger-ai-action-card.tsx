@@ -75,10 +75,10 @@ export function MessengerAiActionCard({
   };
 
   return (
-    <div className="border border-border rounded-2xl bg-card p-3.5 sm:p-4 space-y-3 text-xs shadow-2xs">
+    <div className="min-w-0 overflow-hidden border border-border rounded-2xl bg-card p-3 sm:p-4 space-y-2.5 sm:space-y-3 text-xs shadow-2xs">
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="space-y-1 min-w-0">
+        <div className="space-y-1 min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${meta.badgeClass}`}>
               {meta.shortLabel}
@@ -91,7 +91,7 @@ export function MessengerAiActionCard({
               {action.status === 'auto_applied_pending_check' ? 'Auto-Applied (Check / Undo)' : 'Approval First'}
             </span>
           </div>
-          <div className="text-[11px] font-medium text-foreground/90">{action.summaryTaglish}</div>
+          <div className="text-[11px] font-medium text-foreground/90 break-words">{action.summaryTaglish}</div>
         </div>
 
         <Link
@@ -108,7 +108,7 @@ export function MessengerAiActionCard({
         <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
           Customer Message Burst
         </div>
-        <p className="text-[11px] text-foreground whitespace-pre-wrap leading-relaxed">
+        <p className="text-[11px] text-foreground whitespace-pre-wrap break-words leading-relaxed">
           &ldquo;{action.chatExcerpt}&rdquo;
         </p>
         {action.attachmentUrl && <MessengerAiPhotoPreview url={action.attachmentUrl} />}
@@ -116,7 +116,7 @@ export function MessengerAiActionCard({
 
       {/* Multi-Order 1-Tap Switcher */}
       {showOrderSwitcher && openOrders.length > 0 && (
-        <div className="border border-border/70 rounded-xl p-2.5 space-y-1.5 bg-background">
+        <div className="min-w-0 border border-border/70 rounded-xl p-2.5 space-y-1.5 bg-background">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
               {action.ambiguousOrder && <AlertTriangle className="w-3 h-3 text-amber-500" />}
@@ -131,7 +131,7 @@ export function MessengerAiActionCard({
               return (
                 <label
                   key={o.id}
-                  className={`flex items-start gap-2 p-1.5 rounded-lg border cursor-pointer text-[11px] transition-colors ${
+                  className={`min-w-0 flex items-start gap-2 p-1.5 rounded-lg border cursor-pointer text-[11px] transition-colors ${
                     selected ? 'bg-blue-500/10 border-blue-500/40' : 'border-transparent hover:bg-muted/50'
                   }`}
                 >
@@ -140,14 +140,14 @@ export function MessengerAiActionCard({
                     name={`order-${action.id}`}
                     checked={selected}
                     onChange={() => switchTargetOrder(o.id, false)}
-                    className="mt-0.5"
+                    className="mt-0.5 shrink-0"
                   />
                   <div className="min-w-0 flex-1">
-                    <div className="font-semibold text-foreground">
+                    <div className="font-semibold text-foreground break-words">
                       {o.shortId} • {o.paymentMethod} • {o.status}
                       {o.isPrinted ? ' (Printed)' : ''} • Bal ₱{o.balanceDue.toLocaleString()}
                     </div>
-                    <div className="text-[10px] text-muted-foreground truncate">{o.itemsSummary}</div>
+                    <div className="text-[10px] text-muted-foreground line-clamp-2 break-words">{o.itemsSummary}</div>
                   </div>
                 </label>
               );
@@ -174,7 +174,7 @@ export function MessengerAiActionCard({
       )}
 
       {/* Proposed Change Preview */}
-      <div className="bg-blue-500/5 border border-blue-500/20 rounded-xl p-2.5 space-y-1 text-[11px]">
+      <div className="min-w-0 break-words bg-blue-500/5 border border-blue-500/20 rounded-xl p-2.5 space-y-1 text-[11px]">
         <div className="text-[10px] font-bold uppercase tracking-wider text-blue-700 dark:text-blue-300 flex items-center gap-1">
           <Sparkles className="w-3 h-3" /> Proposed CRM Action
         </div>
@@ -248,26 +248,26 @@ export function MessengerAiActionCard({
           </div>
         )}
         <MessengerAiPhase2Preview payload={payload} hasAttachment={Boolean(action.attachmentUrl)} />
-        <div className="text-[10px] text-muted-foreground pt-0.5">AI note: {action.aiReasoning}</div>
+        <div className="text-[10px] text-muted-foreground pt-0.5 break-words">AI note: {action.aiReasoning}</div>
       </div>
 
       {/* Draft Reply (Copy-Paste for Meta Business Suite) */}
       {action.draftReply && (
-        <div className="bg-muted/30 border border-border/60 rounded-xl p-2.5 space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0 bg-muted/30 border border-border/60 rounded-xl p-2.5 space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
               Draft Reply (copy &amp; send in Business Suite)
             </span>
             <button
               type="button"
               onClick={() => void copyReply()}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-background hover:bg-muted border border-border text-[10px] font-semibold"
+              className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-background hover:bg-muted border border-border text-[10px] font-semibold"
             >
               {copiedReply ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
               <span>{copiedReply ? 'Copied!' : 'Copy Reply'}</span>
             </button>
           </div>
-          <p className="text-[11px] text-foreground leading-relaxed">{action.draftReply}</p>
+          <p className="text-[11px] text-foreground whitespace-pre-wrap break-words leading-relaxed">{action.draftReply}</p>
         </div>
       )}
 

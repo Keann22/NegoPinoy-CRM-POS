@@ -35,7 +35,7 @@ export function MessengerAiRejectDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="w-[calc(100vw-1.5rem)] max-w-md max-h-[88dvh] overflow-y-auto overflow-x-hidden p-4 sm:p-6 rounded-xl">
         <DialogHeader>
           <DialogTitle>Bakit mali? (Teach the AI)</DialogTitle>
           <DialogDescription>

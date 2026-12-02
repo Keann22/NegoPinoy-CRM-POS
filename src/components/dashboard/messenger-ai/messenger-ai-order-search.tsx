@@ -61,12 +61,12 @@ export function MessengerAiOrderSearch({
             setQuery('');
             setResults([]);
           }}
-          className="w-full text-left border border-border rounded-lg p-2 hover:bg-muted/60"
+          className="w-full min-w-0 overflow-hidden text-left border border-border rounded-lg p-2 hover:bg-muted/60"
         >
           <div className="font-semibold">
             {o.shortId} • {o.customerName || 'Customer'} • {o.status} • Bal ₱{o.balanceDue.toLocaleString()}
           </div>
-          <div className="text-[10px] text-muted-foreground truncate">
+          <div className="text-[10px] text-muted-foreground line-clamp-2 break-words">
             {o.orderDate} • {o.paymentMethod} • {o.itemsSummary}
           </div>
         </button>

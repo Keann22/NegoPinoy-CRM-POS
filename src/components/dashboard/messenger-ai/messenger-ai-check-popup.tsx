@@ -152,20 +152,20 @@ export function MessengerAiCheckPopup() {
     <>
       <Dialog open={!editing && !rejecting} onOpenChange={(o) => { if (!o) setMinimized(true); }}>
         <DialogContent
-          className="max-h-[90vh] max-w-xl overflow-y-auto"
+          className="w-[calc(100vw-1.5rem)] max-w-lg sm:max-w-xl max-h-[85dvh] overflow-y-auto overflow-x-hidden p-3.5 sm:p-5 rounded-xl gap-3"
           onPointerDownOutside={(e) => e.preventDefault()}
           onEscapeKeyDown={(e) => e.preventDefault()}
         >
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-blue-700 dark:text-blue-400">
-              <Bot className="h-5 w-5" /> Messenger AI Check ({sorted.length})
+          <DialogHeader className="min-w-0 pr-7 text-left space-y-1">
+            <DialogTitle className="flex items-center gap-2 text-base sm:text-lg text-blue-700 dark:text-blue-400">
+              <Bot className="h-5 w-5 shrink-0" /> Messenger AI Check ({sorted.length})
             </DialogTitle>
-            <DialogDescription>
+            <DialogDescription className="text-xs sm:text-sm break-words">
               Check the AI&apos;s proposed CRM action from Messenger. Nothing is applied or sent until you tap <b>Tama</b> or <b>Edit</b>.
               {remaining > 0 ? ` Showing top ${visibleActions.length} (payment screenshots first).` : ''}
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-3">
+          <div className="space-y-3 min-w-0">
             {visibleActions.map((a) => (
               <MessengerAiActionCard
                 key={a.id}
