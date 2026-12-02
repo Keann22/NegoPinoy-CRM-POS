@@ -25,7 +25,9 @@ import { WaybillSummaryDialog } from '@/components/dashboard/waybill-summary-dia
 import { OnHoldReasonDialog } from '@/components/dashboard/on-hold-reason-dialog';
 import { OpenReturnDialog } from '@/components/dashboard/customer-returns/open-return-dialog';
 import { CancelOrderDialog, type CancelOrderTarget } from '@/components/dashboard/orders/cancel-order-dialog';
+import { DispatchPaymentGateDialog } from '@/components/dashboard/orders/dispatch-payment-gate-dialog';
 import type { CustomerReturnSource } from '@/types/customer-returns.types';
+import { evaluateDispatchPaymentGate, type DispatchGateResult } from '@/lib/services/shipping/dispatch-payment-guard';
 
 import { OrdersFilterBar } from '@/components/dashboard/orders/OrdersFilterBar';
 import { OrdersTable } from '@/components/dashboard/orders/OrdersTable';
@@ -64,6 +66,7 @@ export default function OrdersPage() {
   const [onHoldOrder, setOnHoldOrder] = useState<Order | null>(null);
   const [processReturnOrder, setProcessReturnOrder] = useState<{ order: Order; source: CustomerReturnSource } | null>(null);
   const [cancelOrderTarget, setCancelOrderTarget] = useState<CancelOrderTarget | null>(null);
+  const [dispatchGateTarget, setDispatchGateTarget] = useState<{ order: Order; gate: DispatchGateResult } | null>(null);
 
   // ── Filter/selection state ─────────────────────────────────────────────────
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
@@ -148,8 +151,27 @@ export default function OrdersPage() {
   const handleStatusChange = async (orderId: string, newStatus: OrderStatus) => {
     if (!supabase) return;
     try {
-      const currentStatus = orders?.find(o => o.id === orderId)?.orderStatus;
-      await applyOrderStatusChange(orderId, currentStatus, newStatus);
+      const targetOrder = orders?.find(o => o.id === orderId);
+      if (newStatus === 'Completed' && targetOrder) {
+        const gate = evaluateDispatchPaymentGate({
+          id: targetOrder.id,
+          paymentType: targetOrder.paymentType,
+          totalAmount: targetOrder.totalAmount,
+          amountPaid: targetOrder.amountPaid,
+          balanceDue: targetOrder.balanceDue,
+          shippingFee: targetOrder.shipping_fee ?? targetOrder.shippingFee,
+          installmentMonths: targetOrder.installmentMonths,
+          monthlyPayment: targetOrder.monthlyPayment,
+          trackingNumber: targetOrder.tracking_number || targetOrder.trackingNumber,
+          notes: targetOrder.notes,
+          shippingPaymentType: targetOrder.shipping_payment_type,
+        }, 'Completed');
+        if (!gate.allowed) {
+          setDispatchGateTarget({ order: targetOrder, gate });
+          return;
+        }
+      }
+      await applyOrderStatusChange(orderId, targetOrder?.orderStatus, newStatus);
       toast({ title: 'Order Status Updated', description: `Order has been set to "${newStatus}".` });
       refetch();
     } catch (error: any) {
@@ -168,11 +190,36 @@ export default function OrdersPage() {
       return;
     }
     try {
+      let skippedUnpaid = 0;
       for (const orderId of selectedOrderIds) {
-        const currentStatus = orders?.find(o => o.id === orderId)?.orderStatus;
-        await applyOrderStatusChange(orderId, currentStatus, newStatus);
+        const targetOrder = orders?.find(o => o.id === orderId);
+        if (newStatus === 'Completed' && targetOrder) {
+          const gate = evaluateDispatchPaymentGate({
+            id: targetOrder.id,
+            paymentType: targetOrder.paymentType,
+            totalAmount: targetOrder.totalAmount,
+            amountPaid: targetOrder.amountPaid,
+            balanceDue: targetOrder.balanceDue,
+            shippingFee: targetOrder.shipping_fee ?? targetOrder.shippingFee,
+            installmentMonths: targetOrder.installmentMonths,
+            monthlyPayment: targetOrder.monthlyPayment,
+            trackingNumber: targetOrder.tracking_number || targetOrder.trackingNumber,
+            notes: targetOrder.notes,
+            shippingPaymentType: targetOrder.shipping_payment_type,
+          }, 'Completed');
+          if (!gate.allowed) {
+            skippedUnpaid++;
+            continue;
+          }
+        }
+        await applyOrderStatusChange(orderId, targetOrder?.orderStatus, newStatus);
       }
-      toast({ title: 'Bulk Update Successful', description: `${selectedOrderIds.length} orders updated to "${newStatus}".` });
+      toast({
+        title: skippedUnpaid > 0 ? 'Bulk Update Completed (Some Skipped)' : 'Bulk Update Successful',
+        description: skippedUnpaid > 0
+          ? `Updated ${selectedOrderIds.length - skippedUnpaid} orders; skipped ${skippedUnpaid} unpaid Walk-In/non-SPX order(s).`
+          : `${selectedOrderIds.length} orders updated to "${newStatus}".`,
+      });
       setSelectedOrderIds([]);
       refetch();
     } catch (error: any) {
@@ -203,6 +250,32 @@ export default function OrdersPage() {
         onOpenChange={(open) => !open && setCancelOrderTarget(null)}
         source="orders list"
         onCancelled={() => refetch()}
+      />
+
+      <DispatchPaymentGateDialog
+        open={!!dispatchGateTarget}
+        onOpenChange={(open) => { if (!open) setDispatchGateTarget(null); }}
+        orderShortId={dispatchGateTarget?.order.id.substring(0, 7).toUpperCase() || ''}
+        customerName={dispatchGateTarget ? customerMap.get(dispatchGateTarget.order.customerId) : null}
+        targetStatus="Completed"
+        gate={dispatchGateTarget?.gate || null}
+        isManagement={isAdminOrOwner}
+        onLogPayment={() => {
+          if (dispatchGateTarget) setLogPaymentOrder(dispatchGateTarget.order);
+        }}
+        onProceedConfirmed={async (reason) => {
+          if (!dispatchGateTarget || !supabase) return;
+          const actor = `${userProfile?.firstName || ''} ${userProfile?.lastName || ''}`.trim() || userProfile?.email || 'Staff';
+          await supabase.from('order_logs').insert({
+            order_id: dispatchGateTarget.order.id,
+            status: 'Dispatch Payment Gate Confirmed',
+            user_name: actor,
+            snapshot_data: { reason },
+          });
+          await applyOrderStatusChange(dispatchGateTarget.order.id, dispatchGateTarget.order.orderStatus, 'Completed');
+          toast({ title: 'Order Status Updated', description: 'Order has been set to "Completed".' });
+          refetch();
+        }}
       />
 
       <Card>

@@ -10,7 +10,8 @@ export type OwnerTodoKey =
   | 'supplier_returns'
   | 'staff_waiting'
   | 'costs'
-  | 'unpaid_other';
+  | 'unpaid_other'
+  | 'payment_audit';
 
 export type OwnerUploadKind = 'gcash_statement' | 'spx_remittance';
 

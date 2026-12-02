@@ -1,24 +1,38 @@
 import ExcelJS from 'exceljs';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { RemittanceResult } from '@/types/accounting.types';
+import type { OrderBoxConfig } from '@/types/order.types';
 
 export interface TrackingItem {
   originalTrackingNo: string;
   cod: number;
   shippingFee: number;
   processingFee: number;
+  sfRefund: number;
+  codFeeRefund: number;
+  hasRtsRefund: boolean;
 }
 
-export interface MatchedOrderWork {
-  order: any;
-  joinedTracking: string;
-  shortOrderId: string;
-  totalCod: number;
-  totalAvailableCod: number;
-  totalShippingFee: number;
-  totalProcessingFee: number;
-  isAlreadySettled: boolean;
-  settledMessage: string;
+export interface RemittanceOrderRow {
+  id: string;
+  tracking_number: string | null;
+  balance_due: number | null;
+  amount_paid: number | null;
+  status: string;
+  total_amount: number | null;
+  payment_method: string | null;
+  installment_months: number | null;
+  monthly_payment: number | null;
+  shipping_payment_type: string | null;
+  boxes_config: OrderBoxConfig[] | null;
+  customer_id: string | null;
+  customers: { full_name?: string | null } | Array<{ full_name?: string | null }> | null;
+  payments: Array<{ id: string; payment_method: string; amount: number }> | null;
+}
+
+export interface TrackingOwnerRef {
+  id: string;
+  shortId: string;
+  status: string;
 }
 
 /**
@@ -63,7 +77,15 @@ export async function parseSPXRemittanceWorkbook(fileBuffer: ArrayBuffer): Promi
     const amount = parseFloat(row.getCell(amountCol).value?.toString().replace(/,/g, '') || '0');
 
     if (!trackingData.has(key)) {
-      trackingData.set(key, { originalTrackingNo: rawTracking, cod: 0, shippingFee: 0, processingFee: 0 });
+      trackingData.set(key, {
+        originalTrackingNo: rawTracking,
+        cod: 0,
+        shippingFee: 0,
+        processingFee: 0,
+        sfRefund: 0,
+        codFeeRefund: 0,
+        hasRtsRefund: false,
+      });
     }
     const item = trackingData.get(key)!;
 
@@ -71,10 +93,18 @@ export async function parseSPXRemittanceWorkbook(fileBuffer: ArrayBuffer): Promi
       item.cod += amount;
     } else if (type.includes('shipping fee refund')) {
       item.shippingFee += amount; // Offsets shipping fee deductions
+      if (amount > 0) {
+        item.sfRefund += amount;
+        item.hasRtsRefund = true;
+      }
     } else if (type.includes('shipping fee')) {
       item.shippingFee += amount; // Courier shipping charge (negative)
     } else if (type.includes('cod service fee refund')) {
       item.processingFee += amount; // Offsets processing fee deductions
+      if (amount > 0) {
+        item.codFeeRefund += amount;
+        item.hasRtsRefund = true;
+      }
     } else if (amount < 0) {
       item.processingFee += amount; // Other negative adjustments/fees
     }
@@ -89,22 +119,22 @@ export async function parseSPXRemittanceWorkbook(fileBuffer: ArrayBuffer): Promi
 export async function fetchAllOrdersWithTracking(
   supabase: SupabaseClient,
   onProgress?: (count: number) => void
-): Promise<any[]> {
-  const allOrders: any[] = [];
+): Promise<RemittanceOrderRow[]> {
+  const allOrders: RemittanceOrderRow[] = [];
   const pageSize = 1000;
   let page = 0;
 
   while (true) {
     const { data, error } = await supabase
       .from('orders')
-      .select('id, tracking_number, balance_due, amount_paid, status, total_amount, payment_method, installment_months, monthly_payment, payments(id, payment_method, amount)')
+      .select('id, tracking_number, balance_due, amount_paid, status, total_amount, payment_method, installment_months, monthly_payment, shipping_payment_type, boxes_config, customer_id, customers(full_name), payments(id, payment_method, amount)')
       .not('tracking_number', 'is', null)
       .range(page * pageSize, (page + 1) * pageSize - 1);
 
     if (error) throw error;
     if (!data || data.length === 0) break;
 
-    allOrders.push(...data);
+    allOrders.push(...(data as RemittanceOrderRow[]));
     onProgress?.(allOrders.length);
 
     if (data.length < pageSize) break;
@@ -112,6 +142,31 @@ export async function fetchAllOrdersWithTracking(
   }
 
   return allOrders;
+}
+
+/**
+ * Maps each uppercase tracking token across non-cancelled orders so duplicate
+ * tracking numbers can be flagged before posting any remittance money.
+ */
+export function buildTrackingOwnerMap(allOrders: RemittanceOrderRow[]): Map<string, TrackingOwnerRef[]> {
+  const map = new Map<string, TrackingOwnerRef[]>();
+  for (const order of allOrders) {
+    if (!order.tracking_number || order.status === 'Cancelled') continue;
+    const tokens = order.tracking_number
+      .split(/[\s,\/]+/)
+      .map((t) => t.trim().toUpperCase())
+      .filter(Boolean);
+    for (const token of Array.from(new Set(tokens))) {
+      const list = map.get(token) || [];
+      list.push({
+        id: order.id,
+        shortId: order.id.substring(0, 7).toUpperCase(),
+        status: order.status,
+      });
+      map.set(token, list);
+    }
+  }
+  return map;
 }
 
 /**

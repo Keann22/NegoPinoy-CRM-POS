@@ -42,6 +42,22 @@ export type PaymentMethod =
   | 'Downpayment'
   | 'Other';
 
+export interface OrderBoxConfig {
+  id: string;
+  name: string;
+  items?: Array<{ id?: string; product_name?: string; quantity?: number }>;
+  width?: number;
+  height?: number;
+  length?: number;
+  weight?: number;
+  cod_amount?: number;
+  tracking_number?: string;
+  remittance_status?: 'pending' | 'remitted' | 'rts';
+  cod_remitted?: number;
+  sf_refunded?: number;
+  remitted_at?: string;
+}
+
 export type Order = {
   id: string;
   customerId: string;

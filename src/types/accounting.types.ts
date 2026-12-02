@@ -58,11 +58,27 @@ export type SpxRemittanceOrder = {
   codAmount: number;
 };
 
-export type RemittanceCategory = 'success' | 'already_paid' | 'not_found' | 'error';
+export type RemittanceCategory =
+  | 'success'
+  | 'already_paid'
+  | 'rts_detected'
+  | 'sf_only_unpaid'
+  | 'duplicate_tracking'
+  | 'not_found'
+  | 'error';
 
 export type RemittanceResult = {
   trackingNumber: string;
   orderId?: string;
+  fullOrderId?: string;
+  customerName?: string;
+  orderStatus?: string;
+  balanceDue?: number;
+  isPartialRts?: boolean;
+  rtsTrackingNumbers?: string[];
+  rtsBoxIds?: string[];
+  refundAmount?: number;
+  duplicateOrderIds?: string[];
   codAmount: number;
   shippingFee: number;
   category: RemittanceCategory;

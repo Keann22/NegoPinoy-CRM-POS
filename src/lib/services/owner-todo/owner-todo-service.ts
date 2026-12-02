@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { listCustomerReturns } from '@/lib/services/customer-returns/customer-return-service';
 import { listSupplierReturns } from '@/lib/services/supplier-return-service';
+import { paymentAuditTodoRow } from '@/lib/services/owner-todo/payment-audit-todo';
 import { PAYMENT_REVIEW_START_UTC } from '@/lib/services/payments/payment-review-cutoff';
 import type { FlaggedPayment, OwnerTodoItem, OwnerTodoResponse, OwnerUploadKind } from '@/types/owner-todo.types';
 
@@ -372,6 +373,7 @@ export async function getOwnerTodo(supabase: SupabaseClient): Promise<OwnerTodoR
     flaggedRow(supabase),
     spxRow(supabase, now),
     returnsRow(supabase, now),
+    paymentAuditTodoRow(supabase, now),
     staffWaitingRow(supabase),
     supplierReturnsRow(supabase),
     paymentFixRow(supabase),

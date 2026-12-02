@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useSupabase } from '@/lib/supabase/hooks';
+import { useUserProfile } from '@/hooks/useUserProfile';
 import { useToast } from '@/hooks/use-toast';
 import { Order } from '@/app/dashboard/orders/page';
 import { useAddressData } from '@/lib/address-data';
@@ -14,6 +15,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { VerifyShippingBoxes } from './verify-shipping-boxes';
 import { collectsItemCod, suggestedItemCod } from '@/lib/services/shipping/courier-cod';
 import { SfPaidWarning } from './verify-shipping-sf-warning';
+import { hasUnpaidCodShortfall, VerifyShippingCodGuard } from './verify-shipping-cod-guard';
 
 interface VerifyShippingDialogProps {
   order: Order | null;
@@ -25,8 +27,10 @@ interface VerifyShippingDialogProps {
 export function VerifyShippingDialog({ order, open, onOpenChange, onSuccess }: VerifyShippingDialogProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const supabase = useSupabase();
+  const { userProfile } = useUserProfile();
   const { toast } = useToast();
   const { addressData, isLoaded: isAddressLoaded } = useAddressData(open);
+  const isManagement = Boolean(userProfile?.roles?.some((r) => r === 'Owner' || r === 'Admin'));
 
   const [shippingName, setShippingName] = useState('');
   const [shippingPhone, setShippingPhone] = useState('');
@@ -44,6 +48,9 @@ export function VerifyShippingDialog({ order, open, onOpenChange, onSuccess }: V
   const [boxCodAmounts, setBoxCodAmounts] = useState<Record<string, string>>({});
   const [saveAsSecondary, setSaveAsSecondary] = useState(false);
   const [deliveryInstructions, setDeliveryInstructions] = useState('Kuya wag nyo po sabihin na galing Shopee! Sabihin nyo po galing ng Negosyanteng Pinoy. Thankyou po! :)');
+  const [customerStoreCredit, setCustomerStoreCredit] = useState(0);
+  const [codOverrideChecked, setCodOverrideChecked] = useState(false);
+  const [codOverrideReason, setCodOverrideReason] = useState('');
   const isMultiBox = !!(order?.boxes_config && Array.isArray(order.boxes_config) && order.boxes_config.length > 1);
 
 
@@ -93,6 +100,7 @@ export function VerifyShippingDialog({ order, open, onOpenChange, onSuccess }: V
           setBarangay(validBarangay);
           setPostalCode(data.postal_code || '');
           setStreetAddress(data.street_address || '');
+          setCustomerStoreCredit(Number(data.store_credit) || 0);
         }
       });
       // Replacement orders from Customer Returns come with the owner's choice already set.
@@ -114,6 +122,8 @@ export function VerifyShippingDialog({ order, open, onOpenChange, onSuccess }: V
           setBoxCodAmounts({});
       }
       setSaveAsSecondary(false);
+      setCodOverrideChecked(false);
+      setCodOverrideReason('');
       setDeliveryInstructions('Kuya wag nyo po sabihin na galing Shopee! Sabihin nyo po galing ng Negosyanteng Pinoy. Thankyou po! :)');
     }
   }, [open, order, supabase, isAddressLoaded, addressData]);
@@ -144,12 +154,38 @@ export function VerifyShippingDialog({ order, open, onOpenChange, onSuccess }: V
     }
   };
 
+  const plannedCod = !collectsItemCod(paymentType)
+    ? 0
+    : isMultiBox && Array.isArray(order?.boxes_config)
+      ? order.boxes_config.reduce((sum: number, b: { id: string }) => sum + (parseFloat(boxCodAmounts[b.id] || '0') || 0), 0)
+      : (parseFloat(balanceDue) || 0);
+
   const handleSubmit = async () => {
     if (!order || !supabase) return;
     
     if (!shippingName || !region || !province || !city || !barangay || !streetAddress) {
       toast({ variant: 'destructive', title: 'Incomplete Details', description: 'Please fill in all required shipping fields.' });
       return;
+    }
+
+    const codCheck = hasUnpaidCodShortfall(order, plannedCod);
+    if (codCheck.blocked) {
+      if (!isManagement) {
+        toast({
+          variant: 'destructive',
+          title: 'Payment Required Before SF-Only',
+          description: `Customer still owes ₱${codCheck.expectedCod.toFixed(2)}. Log the payment or apply Store Credit first.`,
+        });
+        return;
+      }
+      if (!codOverrideChecked || codOverrideReason.trim().length < 3) {
+        toast({
+          variant: 'destructive',
+          title: 'Override Reason Required',
+          description: 'Check the Owner/Admin override box and enter a short reason (at least 3 characters).',
+        });
+        return;
+      }
     }
 
     setIsSubmitting(true);
@@ -200,6 +236,21 @@ export function VerifyShippingDialog({ order, open, onOpenChange, onSuccess }: V
         .eq('id', order.id);
 
       if (orderError) throw orderError;
+
+      if (codCheck.blocked && isManagement && codOverrideChecked) {
+        const actor = `${userProfile?.firstName || ''} ${userProfile?.lastName || ''}`.trim() || userProfile?.email || 'Owner/Admin';
+        await supabase.from('order_logs').insert({
+          order_id: order.id,
+          status: 'Verify Shipping COD Override',
+          user_name: actor,
+          snapshot_data: {
+            expectedCod: codCheck.expectedCod,
+            plannedCod,
+            shortfall: codCheck.shortfall,
+            reason: codOverrideReason.trim(),
+          },
+        });
+      }
 
       // 2. Optional: Save to Customer
       if (saveAsSecondary) {
@@ -341,6 +392,19 @@ export function VerifyShippingDialog({ order, open, onOpenChange, onSuccess }: V
                     : 'Items already paid: the courier collects nothing for the items.'}
                 </p>
               </div>
+            )}
+
+            {order && (
+              <VerifyShippingCodGuard
+                order={order}
+                plannedCod={plannedCod}
+                customerStoreCredit={customerStoreCredit}
+                isManagement={isManagement}
+                overrideChecked={codOverrideChecked}
+                onOverrideChange={setCodOverrideChecked}
+                overrideReason={codOverrideReason}
+                onOverrideReasonChange={setCodOverrideReason}
+              />
             )}
 
             <div className="space-y-2 col-span-2 mt-2">

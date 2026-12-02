@@ -252,12 +252,13 @@ export function useOrderDialog(props: UseOrderDialogProps) {
     const totalAmount = isEditing ? rawTotal - overpaymentApplied : rawTotal;
 
     useEffect(() => {
+        if (isEditing) return;
         if (watchedPaymentType === 'Full Payment') {
             form.setValue('amountPaid', totalAmount);
         } else if (watchedPaymentType === 'COD' || watchedPaymentType === 'Pending') {
             form.setValue('amountPaid', 0);
         }
-    }, [totalAmount, form, watchedPaymentType]);
+    }, [isEditing, totalAmount, form, watchedPaymentType]);
 
     async function onSubmit(values: OrderFormValues) {
         if (isEditing) {

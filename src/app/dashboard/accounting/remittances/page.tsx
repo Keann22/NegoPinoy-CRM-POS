@@ -10,7 +10,17 @@ import { RemittanceResultsTabs } from '@/components/dashboard/accounting/remitta
 
 export default function SPXRemittancesPage() {
   const { userProfile } = useUserProfile();
-  const { loading, statusText, results, fileInputRef, handleRemittanceUpload } = useSPXRemittance();
+  const {
+    loading,
+    statusText,
+    results,
+    fileInputRef,
+    handleRemittanceUpload,
+    openedRtsOrderIds,
+    openingRtsIds,
+    openRtsCaseForResult,
+    openAllFullRtsCases,
+  } = useSPXRemittance();
 
   const isManagement = useMemo(() => {
     return userProfile?.roles?.some(r => ['Admin', 'Owner'].includes(r));
@@ -101,7 +111,11 @@ export default function SPXRemittancesPage() {
             </div>
           ) : (
             <RemittanceResultsTabs 
-              results={results} 
+              results={results}
+              openedRtsOrderIds={openedRtsOrderIds}
+              openingRtsIds={openingRtsIds}
+              onOpenRtsCase={openRtsCaseForResult}
+              onOpenAllFullRts={openAllFullRtsCases}
             />
           )}
         </CardContent>

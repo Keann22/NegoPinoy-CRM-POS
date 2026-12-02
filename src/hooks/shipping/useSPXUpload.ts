@@ -2,10 +2,12 @@ import { useRef } from 'react';
 import ExcelJS from 'exceljs';
 import { useSupabase } from '@/lib/supabase/hooks';
 import { useToast } from '@/hooks/use-toast';
+import { findDuplicateTrackingConflicts } from '@/lib/services/shipping/tracking-validation';
 import type { ShippingOrder } from '../useForShipping';
 
 export type OrderUpdate = {
   tracking_numbers: string[];
+  box_trackings: Record<number, string>;
   cod_amount: number;
   estimated_shipping_fee: number;
   basic_shipping_fee: number;
@@ -31,6 +33,8 @@ export function useSPXUpload(orders: ShippingOrder[], setLoading: (val: boolean)
       const worksheet = workbook.worksheets[0];
       
       const orderUpdates: Record<string, OrderUpdate> = {};
+      const seenTrackingToOrder = new Map<string, string>();
+      const duplicateSkipped: string[] = [];
       
       let trackingCol = -1;
       let refCol = -1;
@@ -90,14 +94,25 @@ export function useSPXUpload(orders: ShippingOrder[], setLoading: (val: boolean)
           }
           
           if (rawPrefix) {
+              const boxMatch = rawPrefix.match(/-b(\d+)$/i);
+              const boxIndex = boxMatch ? Math.max(0, parseInt(boxMatch[1], 10) - 1) : 0;
               const orderIdPrefix = rawPrefix.replace(/-b\d+$/i, '');
               
               const matchingOrder = orders.find(o => o.id.toLowerCase().startsWith(orderIdPrefix));
               if (matchingOrder) {
                   const fullId = matchingOrder.id;
+                  const trackKey = trackingNo.toUpperCase();
+                  const prevOwner = seenTrackingToOrder.get(trackKey);
+                  if (prevOwner && prevOwner !== fullId) {
+                      duplicateSkipped.push(`${trackingNo} (Orders #${prevOwner.substring(0, 7).toUpperCase()} & #${fullId.substring(0, 7).toUpperCase()})`);
+                      return;
+                  }
+                  seenTrackingToOrder.set(trackKey, fullId);
+
                   if (!orderUpdates[fullId]) {
                       orderUpdates[fullId] = {
                           tracking_numbers: [],
+                          box_trackings: {},
                           cod_amount: 0,
                           estimated_shipping_fee: 0,
                           basic_shipping_fee: 0,
@@ -110,6 +125,9 @@ export function useSPXUpload(orders: ShippingOrder[], setLoading: (val: boolean)
                   
                   if (trackingNo && !orderUpdates[fullId].tracking_numbers.includes(trackingNo)) {
                       orderUpdates[fullId].tracking_numbers.push(trackingNo);
+                  }
+                  if (trackingNo) {
+                      orderUpdates[fullId].box_trackings[boxIndex] = trackingNo;
                   }
                   orderUpdates[fullId].cod_amount += codAmount;
                   orderUpdates[fullId].estimated_shipping_fee += estShippingFee;
@@ -127,30 +145,53 @@ export function useSPXUpload(orders: ShippingOrder[], setLoading: (val: boolean)
          return;
       }
       
-      const updatePromises = Object.entries(orderUpdates).map(async ([fullId, data]) => {
-          return supabase.from('orders').update({
-               status: 'For Pick-up',
-               tracking_number: data.tracking_numbers.join(', '),
-               spx_sync_data: {
-                   scheduled_pickup_time: data.scheduled_pickup_time,
-                   estimated_shipping_fee: data.estimated_shipping_fee,
-                   basic_shipping_fee: data.basic_shipping_fee,
-                   insurance_fee: data.insurance_fee,
-                   cod_service_fee: data.cod_service_fee,
-                   cod_amount: data.cod_amount,
-                   payment_role: data.payment_role,
-                   service_type: 'Standard Service',
-                   collect_type: 'Pickup',
-                   payment_type: 'Pay by Cycle'
-               }
-           }).eq('id', fullId);
-      });
-      
-      for (const updateFn of updatePromises) {
-          await updateFn;
+      let updatedCount = 0;
+      const orderById = new Map(orders.map((o) => [o.id, o]));
+
+      for (const [fullId, data] of Object.entries(orderUpdates)) {
+          const joined = data.tracking_numbers.join(', ');
+          const conflicts = await findDuplicateTrackingConflicts(supabase, joined, fullId);
+          if (conflicts.length > 0) {
+              duplicateSkipped.push(`${joined} (already on #${conflicts[0].shortId})`);
+              continue;
+          }
+
+          const existingBoxes = orderById.get(fullId)?.boxesConfig;
+          const nextBoxes = Array.isArray(existingBoxes)
+              ? existingBoxes.map((b: Record<string, unknown>, idx: number) => ({
+                    ...b,
+                    tracking_number: data.box_trackings[idx] || b.tracking_number || undefined,
+                }))
+              : undefined;
+
+          const payload: Record<string, unknown> = {
+              status: 'For Pick-up',
+              tracking_number: joined,
+              spx_sync_data: {
+                  scheduled_pickup_time: data.scheduled_pickup_time,
+                  estimated_shipping_fee: data.estimated_shipping_fee,
+                  basic_shipping_fee: data.basic_shipping_fee,
+                  insurance_fee: data.insurance_fee,
+                  cod_service_fee: data.cod_service_fee,
+                  cod_amount: data.cod_amount,
+                  payment_role: data.payment_role,
+                  service_type: 'Standard Service',
+                  collect_type: 'Pickup',
+                  payment_type: 'Pay by Cycle'
+              }
+          };
+          if (nextBoxes) payload.boxes_config = nextBoxes;
+
+          const { error } = await supabase.from('orders').update(payload).eq('id', fullId);
+          if (error) throw error;
+          updatedCount++;
       }
-      
-      toast({ title: 'Upload Successful', description: `Synced ${Object.keys(orderUpdates).length} orders to SPX tracking and moved to For Pick-up.` });
+
+      toast({
+          title: duplicateSkipped.length > 0 ? 'Upload Completed with Duplicate Warnings' : 'Upload Successful',
+          description: `Synced ${updatedCount} orders to SPX tracking and moved to For Pick-up.${duplicateSkipped.length > 0 ? ` Skipped ${duplicateSkipped.length} duplicate(s): ${duplicateSkipped.slice(0, 2).join('; ')}` : ''}`,
+          variant: duplicateSkipped.length > 0 && updatedCount === 0 ? 'destructive' : 'default',
+      });
       fetchForShippingOrders();
     } catch (err: any) {
       console.error(err);

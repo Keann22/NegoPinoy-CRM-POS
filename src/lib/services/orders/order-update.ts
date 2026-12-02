@@ -10,6 +10,7 @@ import {
 } from '../order-issues-service';
 import { computeOrderTotals, readOrderCarriedAmounts, saveOrderItemPriceTypes } from './order-utils';
 import { diffOrderItems } from './order-change-rules';
+import { findDuplicateTrackingConflicts, formatTrackingConflictMessage } from '@/lib/services/shipping/tracking-validation';
 
 // ---------------------------------------------------------------------------
 // Cancellation stock effects
@@ -149,10 +150,9 @@ export async function editOrder(
     values.includeInsurance ?? true
   );
 
-  let actualAmountPaid = context.originalAmountPaid;
-  if ((values.amountPaid ?? 0) > actualAmountPaid) {
-    actualAmountPaid = values.amountPaid ?? 0;
-  }
+  // Payments must always be recorded through Log Payment / Store Credit (which insert rows in `payments`),
+  // never by raising amount_paid inside Edit Order.
+  const actualAmountPaid = context.originalAmountPaid;
 
   // Keep the store credit used at creation and any bus shipping fee: the RPC
   // recomputes the total from the items only.
@@ -173,6 +173,13 @@ export async function editOrder(
   // Auto-correct status if they previously logged a COD payment but then edited the order to Full Payment
   if (balanceDue <= 0 && values.paymentType === 'Full Payment' && finalOrderStatus === 'Payment Received (COD)') {
     finalOrderStatus = 'Completed';
+  }
+
+  if (values.trackingNumber?.trim()) {
+    const conflicts = await findDuplicateTrackingConflicts(supabase, values.trackingNumber, context.orderId);
+    if (conflicts.length > 0) {
+      throw new Error(formatTrackingConflictMessage(conflicts));
+    }
   }
 
   const wasOldOrder = new Date(context.originalOrderDate) < new Date('2026-06-01T00:00:00+08:00');

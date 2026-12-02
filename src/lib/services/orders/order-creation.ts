@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { OrderFormValues } from '@/lib/schemas/order';
 import { computeOrderTotals, saveOrderItemPriceTypes, uploadProofOfPayment } from './order-utils';
 import { applyStoreCredit } from '@/lib/services/payments/store-credit-service';
+import { findDuplicateTrackingConflicts, formatTrackingConflictMessage } from '@/lib/services/shipping/tracking-validation';
 
 export interface CreateOrderContext {
   userId: string;
@@ -54,6 +55,13 @@ export async function createOrder(
   // Order total is the full price of goods + insurance (not lowered by store credit)
   const totalAmount = subtotal - totalDiscount + insuranceFee;
   const balanceDue = totalAmount - actualAmountPaid;
+
+  if (values.trackingNumber?.trim()) {
+    const conflicts = await findDuplicateTrackingConflicts(supabase, values.trackingNumber);
+    if (conflicts.length > 0) {
+      throw new Error(formatTrackingConflictMessage(conflicts));
+    }
+  }
 
   // Upload proof of payment if present
   let proofUrl: string | null = null;

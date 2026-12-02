@@ -4,6 +4,7 @@ import { useSupabase } from '@/lib/supabase/hooks';
 import ExcelJS from 'exceljs';
 import { useUserProfile } from '@/hooks/useUserProfile';
 import { openCasesForCourierReturns } from '@/hooks/useCustomerReturns';
+import { extractCourierWaybills } from '@/lib/services/shipping/tracking-validation';
 
 export type SyncCategory = 'success' | 'already_updated' | 'partial_match' | 'not_found' | 'error';
 
@@ -119,6 +120,7 @@ export function useCourierSync() {
       if (fetchError) throw fetchError;
 
       const orderMap = new Map();
+      const trackingToOrders = new Map<string, Set<string>>();
       allOrders?.forEach(o => {
         orderMap.set(o.id.toLowerCase(), o);
         const uuidPrefix = o.id.split('-')[0].toLowerCase();
@@ -130,6 +132,13 @@ export function useCourierSync() {
         orderMap.set(shortId, o);
         orderMap.set(`order #${shortId}`, o);
         orderMap.set(`order#${shortId}`, o);
+
+        if (o.status !== 'Cancelled') {
+          for (const w of extractCourierWaybills(o.tracking_number)) {
+            if (!trackingToOrders.has(w)) trackingToOrders.set(w, new Set());
+            trackingToOrders.get(w)!.add(o.id);
+          }
+        }
       });
 
       const syncResults: SyncResult[] = [];
@@ -232,6 +241,25 @@ export function useCourierSync() {
         }
 
         let newTracking = matchedOrder.tracking_number || '';
+        const incomingWaybills = extractCourierWaybills(rawTracking);
+        const conflictingOrderIds = new Set<string>();
+        for (const w of incomingWaybills) {
+          for (const ownerId of Array.from(trackingToOrders.get(w) || [])) {
+            if (ownerId !== matchedOrder.id) conflictingOrderIds.add(ownerId);
+          }
+        }
+        if (conflictingOrderIds.size > 0) {
+          const conflictLabels = Array.from(conflictingOrderIds).map((id) => `#${id.substring(0, 7).toUpperCase()}`).join(', ');
+          syncResults.push({
+            orderId: matchedOrder.id.substring(0, 7).toUpperCase(),
+            trackingNumber: rawTracking,
+            originalStatus: matchedOrder.status,
+            newStatus: systemStatus,
+            category: 'error',
+            message: `Duplicate tracking number already assigned to Order ${conflictLabels}.`,
+          });
+          return;
+        }
         if (rawTracking && !newTracking.includes(rawTracking)) {
             newTracking = newTracking ? `${newTracking}, ${rawTracking}` : rawTracking;
         }

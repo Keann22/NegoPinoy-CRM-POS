@@ -164,7 +164,7 @@ export function buildDashboardNavLinks(opts: {
       setIsOpen: setOpenAccounting,
       subItems: [
         { href: '/dashboard/accounting/payments', label: 'Payments', icon: CreditCard },
-        { href: '/dashboard/accounting/unpaid-shipped', label: 'Unpaid Shipped Orders', icon: AlertTriangle },
+        { href: '/dashboard/accounting/unpaid-shipped', label: 'Payment & Remittance Audit', icon: AlertTriangle },
         { href: '/dashboard/accounting/remittances', label: 'SPX Remittances', icon: FileText },
         { href: '/dashboard/accounting/expenses', label: 'Expenses', icon: Wallet },
         { href: '/dashboard/accounting/recurring', label: 'Recurring', icon: Repeat },

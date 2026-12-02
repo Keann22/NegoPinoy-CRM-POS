@@ -6,6 +6,7 @@ import { useToast } from '@/hooks/use-toast';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { PackageSearch } from 'lucide-react';
+import { findDuplicateTrackingConflicts, formatTrackingConflictMessage } from '@/lib/services/shipping/tracking-validation';
 import type { MissingTrackingOrder } from './missing-tracking-types';
 import { MissingTrackingFilters } from './missing-tracking-filters';
 import { MissingTrackingTable } from './missing-tracking-table';
@@ -126,6 +127,16 @@ export function MissingTrackingReport() {
 
     setSavingIds((prev) => new Set(prev).add(orderId));
     try {
+      const conflicts = await findDuplicateTrackingConflicts(supabase, trackingValue, orderId);
+      if (conflicts.length > 0) {
+        toast({
+          variant: 'destructive',
+          title: 'Duplicate Tracking Number',
+          description: formatTrackingConflictMessage(conflicts),
+        });
+        return;
+      }
+
       const { error } = await supabase
         .from('orders')
         .update({ tracking_number: trackingValue })
