@@ -1,8 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isBareVariantText } from '@/lib/receipt-ocr';
-import { processProcurementPurchases } from './procurement-purchase-service';
+import { processProcurementPurchases, setSupplierProductCode } from './procurement-purchase-service';
 import { editPurchaseLine } from './purchase-line-edit-service';
-import { textKey, type LineAction, type ReceiptEditor } from './purchase-receipt-service';
+import { safeSupplierCode, textKey, type LineAction, type ReceiptEditor } from './purchase-receipt-service';
 
 const aliasKey = (s: string | null | undefined) => {
   const key = textKey(s);
@@ -146,7 +146,7 @@ export async function resolveReceiptLineForOwner(
 ) {
   const { data: line, error } = await supabase
     .from('purchase_receipt_lines')
-    .select('id, status, description, qty, unit_cost, purchase_receipts!inner(supplier_id)')
+    .select('id, status, description, code, qty, unit_cost, purchase_receipts!inner(supplier_id)')
     .eq('id', lineId)
     .single();
   if (error || !line) throw new Error('Receipt line not found.');
@@ -213,5 +213,13 @@ export async function resolveReceiptLineForOwner(
       { supplier_key: supplierKeyOf(supplierId), text_key: key, product_id: productId, created_by_name: editor.name },
       { onConflict: 'supplier_key,text_key' },
     );
+  }
+  const code = safeSupplierCode(line.code);
+  if (supplierId && code) {
+    try {
+      await setSupplierProductCode(supabase, productId, supplierId, code);
+    } catch (codeErr) {
+      console.warn('Could not save supplier product code (non-fatal):', codeErr);
+    }
   }
 }

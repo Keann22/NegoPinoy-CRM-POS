@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { readReceiptImage, buildCandidates, matchLine, type LineMatch } from '@/lib/receipt-matching';
 import { isBareVariantText } from '@/lib/receipt-ocr';
-import { processProcurementPurchases } from '@/lib/services/procurement-purchase-service';
+import { processProcurementPurchases, setSupplierProductCode } from '@/lib/services/procurement-purchase-service';
 
 /**
  * Snap receipt. The owners photograph a receipt at the store and are done.
@@ -31,6 +31,13 @@ const aliasKey = (s: string | null | undefined) => {
   const key = textKey(s);
   return key && !isBareVariantText(key) ? key : '';
 };
+
+/** Only save printed supplier codes that aren't bare sizes/colors ("32", "RED"). */
+export function safeSupplierCode(code: string | null | undefined): string | null {
+  const trimmed = String(code || '').trim();
+  if (trimmed.length < 2 || isBareVariantText(trimmed)) return null;
+  return trimmed.toUpperCase();
+}
 
 const supplierKeyOf = (supplierId: string | null | undefined) => supplierId || '';
 
@@ -186,7 +193,7 @@ export async function resolveLine(
 ) {
   const { data: line, error } = await supabase
     .from('purchase_receipt_lines')
-    .select('id, status, description, qty, unit_cost, purchase_receipts!inner(supplier_id)')
+    .select('id, status, description, code, qty, unit_cost, purchase_receipts!inner(supplier_id)')
     .eq('id', lineId).single();
   if (error || !line) throw new Error('Receipt line not found');
   if (line.status !== 'unmatched') throw new Error('Someone already handled this line. Refresh the page.');
@@ -220,6 +227,14 @@ export async function resolveLine(
       { supplier_key: supplierKeyOf(supplierId), text_key: key, product_id: productId, created_by_name: editor.name },
       { onConflict: 'supplier_key,text_key' }
     );
+  }
+  const code = safeSupplierCode(line.code);
+  if (supplierId && code) {
+    try {
+      await setSupplierProductCode(supabase, productId, supplierId, code);
+    } catch (codeErr) {
+      console.warn('Could not save supplier product code (non-fatal):', codeErr);
+    }
   }
 }
 
