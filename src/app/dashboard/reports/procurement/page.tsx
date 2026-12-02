@@ -3,7 +3,7 @@
 import { useState, useEffect } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { PurchasedItemsTable } from "@/components/dashboard/procurement/purchased-items-table";
-import { SupplierGroupCard } from "@/components/dashboard/procurement/supplier-group-card";
+import { SupplierGroupsList } from "@/components/dashboard/procurement/supplier-groups-list";
 import { ProcurementHeaderActions } from "@/components/dashboard/procurement/procurement-header-actions";
 import { ProcurementDialogs } from "@/components/dashboard/procurement/procurement-dialogs";
 import { useReceiptDrafts } from "@/hooks/useReceiptDrafts";
@@ -347,43 +347,32 @@ export default function ProcurementSheet() {
 
       <SupplierFlaggedSection items={flaggedItems} onEdit={(item) => { setIssueProduct(item); setIssueDialogOpen(true); }} />
 
-      {needToBuyGroups.length === 0 ? (
-        <div className="p-8 text-center bg-slate-50 border rounded-lg text-slate-500">
-          No items currently out of stock or requested!
-        </div>
-      ) : (
-        <div className="space-y-10">
-          {needToBuyGroups.map(group => (
-            <SupplierGroupCard
-              key={group.id || 'unassigned'}
-              group={group}
-              supplierFlags={supplierFlags}
-              selectedItems={selectedItems}
-              toggleItemSelection={toggleItemSelection}
-              toggleGroupSelection={toggleGroupSelection}
-              handleCopyOrder={handleCopyOrder}
-              handleScanReceipt={handleScanReceipt}
-              openBulkBuyDialog={openBulkBuyDialog}
-              handleProductClick={handleProductClick}
-              isLoadingProduct={isLoadingProduct}
-              handleSyncInventory={handleSyncInventory}
-              suppliers={suppliers}
-              pendingSupplier={pendingSupplier}
-              setPendingSupplier={(productId: string, val: string) => setPendingSupplier(prev => ({ ...prev, [productId]: val }))}
-              handleAssignSupplier={handleAssignSupplier}
-              editedCosts={editedCosts}
-              setEditedCosts={(productId: string, val: string) => setEditedCosts(prev => ({...prev, [productId]: val}))}
-              openBuyDialog={openBuyDialog}
-              setIssueProduct={setIssueProduct}
-              setIssueDialogOpen={setIssueDialogOpen}
-              handleDeleteDraftItem={handleDeleteDraftItem}
-              setViewingAllocatedItem={setViewingAllocatedItem}
-              onRefreshData={fetchData}
-              onOpenTracking={openTracking}
-            />
-          ))}
-        </div>
-      )}
+      <SupplierGroupsList
+        groups={needToBuyGroups}
+        supplierFlags={supplierFlags}
+        selectedItems={selectedItems}
+        toggleItemSelection={toggleItemSelection}
+        toggleGroupSelection={toggleGroupSelection}
+        handleCopyOrder={handleCopyOrder}
+        handleScanReceipt={handleScanReceipt}
+        openBulkBuyDialog={openBulkBuyDialog}
+        handleProductClick={handleProductClick}
+        isLoadingProduct={isLoadingProduct}
+        handleSyncInventory={handleSyncInventory}
+        suppliers={suppliers}
+        pendingSupplier={pendingSupplier}
+        setPendingSupplier={(productId: string, val: string) => setPendingSupplier(prev => ({ ...prev, [productId]: val }))}
+        handleAssignSupplier={handleAssignSupplier}
+        editedCosts={editedCosts}
+        setEditedCosts={(productId: string, val: string) => setEditedCosts(prev => ({...prev, [productId]: val}))}
+        openBuyDialog={openBuyDialog}
+        setIssueProduct={setIssueProduct}
+        setIssueDialogOpen={setIssueDialogOpen}
+        handleDeleteDraftItem={handleDeleteDraftItem}
+        setViewingAllocatedItem={setViewingAllocatedItem}
+        onRefreshData={fetchData}
+        onOpenTracking={openTracking}
+      />
 
       {purchasedItems.length > 0 && (
         <PurchasedItemsTable
