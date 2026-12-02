@@ -1,7 +1,13 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { getRequestEditor } from '@/lib/services/request-editor';
-import { listLinesToMatch, resolveLine, type LineAction } from '@/lib/services/purchase-receipt-service';
+import {
+  listLinesToMatch,
+  resolveLine,
+  splitReceiptLine,
+  type LineAction,
+  type ReceiptLineSplitInput,
+} from '@/lib/services/purchase-receipt-service';
 
 export const dynamic = 'force-dynamic';
 
@@ -29,7 +35,17 @@ export async function POST(req: Request) {
   try {
     const editor = await getRequestEditor();
     if (!editor) return NextResponse.json({ error: 'Not signed in' }, { status: 401 });
-    const { lineId, action, productId } = await req.json();
+    const { lineId, action, productId, splits } = await req.json();
+    if (action === 'split') {
+      if (!lineId || !Array.isArray(splits)) return NextResponse.json({ error: 'Bad request' }, { status: 400 });
+      await splitReceiptLine(supabase, {
+        lineId,
+        splits: splits as ReceiptLineSplitInput[],
+        editor,
+        allowNotInList: false,
+      });
+      return NextResponse.json({ success: true });
+    }
     if (!lineId || !ACTIONS.includes(action)) return NextResponse.json({ error: 'Bad request' }, { status: 400 });
     await resolveLine(supabase, { lineId, action, productId, editor });
     return NextResponse.json({ success: true });

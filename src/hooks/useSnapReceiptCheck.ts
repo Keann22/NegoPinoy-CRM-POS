@@ -6,7 +6,7 @@ import type {
   SnapReceiptPhotoSigned,
 } from '@/types';
 import type { SnapSupplier } from './useSnapReceipt';
-import type { LineAction } from '@/lib/services/purchase-receipt-service';
+import type { LineAction, ReceiptLineSplitInput } from '@/lib/services/purchase-receipt-service';
 
 export function useSnapReceiptCheck(active: boolean) {
   const { toast } = useToast();
@@ -126,6 +126,16 @@ export function useSnapReceiptCheck(active: boolean) {
     [runPatch],
   );
 
+  const splitLine = useCallback(
+    (lineId: string, splits: ReceiptLineSplitInput[]) =>
+      runPatch(
+        `resolve:${lineId}`,
+        { action: 'split_line', lineId, splits },
+        'Line split and recorded as purchase',
+      ),
+    [runPatch],
+  );
+
   return {
     days,
     setDays,
@@ -141,5 +151,6 @@ export function useSnapReceiptCheck(active: boolean) {
     toggleChecked,
     editLine,
     resolveLine,
+    splitLine,
   };
 }

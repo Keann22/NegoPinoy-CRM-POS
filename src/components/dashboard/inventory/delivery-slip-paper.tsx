@@ -6,8 +6,9 @@ import { Copy, Download, Loader2, Printer } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { PendingProductSearch } from '@/components/dashboard/inventory/pending-product-search';
+import { ReceiptLineSplitForm } from '@/components/dashboard/inventory/receipt-line-split-form';
 import { useToast } from '@/hooks/use-toast';
-import type { LineAction } from '@/lib/services/purchase-receipt-service';
+import type { LineAction, ReceiptLineSplitInput } from '@/lib/services/purchase-receipt-service';
 import type { DeliverySlipItem, DeliverySlipLineStatus } from '@/types';
 
 const formatPhtDate = (iso: string) =>
@@ -51,19 +52,39 @@ function LineStatusBadge({
 
 function InlineMatchBar({
   lineId,
+  lineQty,
   busy,
   picked,
+  splitting,
+  canSplit,
   onPick,
   onClear,
+  onToggleSplit,
   onResolve,
+  onSplit,
 }: {
   lineId: string;
+  lineQty: number;
   busy: boolean;
   picked: { id: string; name: string } | undefined;
+  splitting: boolean;
+  canSplit: boolean;
   onPick: (choice: { id: string; name: string }) => void;
   onClear: () => void;
+  onToggleSplit: (open: boolean) => void;
   onResolve: (lineId: string, action: LineAction, productId?: string) => void;
+  onSplit?: (lineId: string, splits: ReceiptLineSplitInput[]) => Promise<boolean>;
 }) {
+  if (splitting && onSplit) {
+    return (
+      <ReceiptLineSplitForm
+        totalQty={lineQty}
+        busy={busy}
+        onConfirm={(splits) => onSplit(lineId, splits)}
+        onCancel={() => onToggleSplit(false)}
+      />
+    );
+  }
   return (
     <div
       data-no-export="true"
@@ -100,6 +121,19 @@ function InlineMatchBar({
           />
         </div>
       )}
+      {canSplit && onSplit && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="h-7 border-indigo-200 bg-white px-2 text-[11px] text-indigo-700 hover:bg-indigo-50"
+          disabled={busy}
+          title="Split this line into 2 or more products/variants"
+          onClick={() => onToggleSplit(true)}
+        >
+          Split
+        </Button>
+      )}
       <Button
         type="button"
         size="sm"
@@ -129,16 +163,19 @@ function InlineMatchBar({
 export function DeliverySlipPaper({
   slip,
   onResolveLine,
+  onSplitLine,
   resolvingLineId = null,
 }: {
   slip: DeliverySlipItem;
   onResolveLine?: (lineId: string, action: LineAction, productId?: string) => Promise<boolean>;
+  onSplitLine?: (lineId: string, splits: ReceiptLineSplitInput[]) => Promise<boolean>;
   resolvingLineId?: string | null;
 }) {
   const { toast } = useToast();
   const slipRef = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState<'copy' | 'download' | null>(null);
   const [picked, setPicked] = useState<Record<string, { id: string; name: string }>>({});
+  const [splittingIds, setSplittingIds] = useState<Record<string, boolean>>({});
 
   const downloadPng = async () => {
     if (!slipRef.current) return;
@@ -270,8 +307,11 @@ export function DeliverySlipPaper({
                 {onResolveLine && line.status === 'unmatched' && (
                   <InlineMatchBar
                     lineId={line.id}
+                    lineQty={line.qty}
                     busy={resolvingLineId === line.id}
                     picked={picked[line.id]}
+                    splitting={!!splittingIds[line.id]}
+                    canSplit={line.qty >= 2}
                     onPick={(choice) => setPicked((prev) => ({ ...prev, [line.id]: choice }))}
                     onClear={() =>
                       setPicked((prev) => {
@@ -280,7 +320,9 @@ export function DeliverySlipPaper({
                         return next;
                       })
                     }
+                    onToggleSplit={(open) => setSplittingIds((prev) => ({ ...prev, [line.id]: open }))}
                     onResolve={onResolveLine}
+                    onSplit={onSplitLine}
                   />
                 )}
               </div>

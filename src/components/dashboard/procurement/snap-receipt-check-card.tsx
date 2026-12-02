@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import type { SnapReceiptCounterCheckItem } from '@/types';
-import type { LineAction } from '@/lib/services/purchase-receipt-service';
+import type { LineAction, ReceiptLineSplitInput } from '@/lib/services/purchase-receipt-service';
 import { SnapReceiptCheckRow } from './snap-receipt-check-row';
 
 const peso = (n: number) =>
@@ -50,6 +50,7 @@ export function SnapReceiptCheckCard({
   onToggleChecked,
   onEditLine,
   onResolveLine,
+  onSplitLine,
 }: {
   receipt: SnapReceiptCounterCheckItem;
   defaultExpanded: boolean;
@@ -61,6 +62,7 @@ export function SnapReceiptCheckCard({
   onToggleChecked: (receiptId: string, checked: boolean, note?: string) => Promise<boolean>;
   onEditLine: (lineId: string, qty: number, unitCost: number) => Promise<boolean>;
   onResolveLine: (lineId: string, action: LineAction, productId?: string, qty?: number, unitCost?: number) => Promise<boolean>;
+  onSplitLine: (lineId: string, splits: ReceiptLineSplitInput[]) => Promise<boolean>;
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [noteMode, setNoteMode] = useState(false);
@@ -244,6 +246,7 @@ export function SnapReceiptCheckCard({
                     busyKey={busyKey}
                     onEditLine={onEditLine}
                     onResolveLine={onResolveLine}
+                    onSplitLine={onSplitLine}
                   />
                 ))}
               </div>

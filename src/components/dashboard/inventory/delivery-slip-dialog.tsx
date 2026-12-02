@@ -8,7 +8,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import type { LineAction } from '@/lib/services/purchase-receipt-service';
+import type { LineAction, ReceiptLineSplitInput } from '@/lib/services/purchase-receipt-service';
 import type { DeliverySlipItem } from '@/types';
 import { DeliverySlipPaper } from './delivery-slip-paper';
 
@@ -17,6 +17,7 @@ export function DeliverySlipDialog({
   slip,
   loading = false,
   onResolveLine,
+  onSplitLine,
   resolvingLineId = null,
   onClose,
 }: {
@@ -24,6 +25,7 @@ export function DeliverySlipDialog({
   slip: DeliverySlipItem | null;
   loading?: boolean;
   onResolveLine?: (lineId: string, action: LineAction, productId?: string) => Promise<boolean>;
+  onSplitLine?: (lineId: string, splits: ReceiptLineSplitInput[]) => Promise<boolean>;
   resolvingLineId?: string | null;
   onClose: () => void;
 }) {
@@ -34,7 +36,7 @@ export function DeliverySlipDialog({
           <DialogTitle>{slip ? `Delivery ${slip.slipLabel}` : 'Delivery Slip'}</DialogTitle>
           <DialogDescription>
             {onResolveLine
-              ? 'Item-and-quantity slip from the uploaded receipt. Match any unclear items right here so they move to Pending Incoming Items.'
+              ? 'Item-and-quantity slip from the uploaded receipt. Match or split unclear items right here so they move to Pending Incoming Items.'
               : 'Clean item-and-quantity slip generated from the receipt. No supplier or price info is shown.'}
           </DialogDescription>
         </DialogHeader>
@@ -46,6 +48,7 @@ export function DeliverySlipDialog({
           <DeliverySlipPaper
             slip={slip}
             onResolveLine={onResolveLine}
+            onSplitLine={onSplitLine}
             resolvingLineId={resolvingLineId}
           />
         ) : (

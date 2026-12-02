@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useToast } from '@/hooks/use-toast';
 import { useDeliverySlips } from '@/hooks/useDeliverySlips';
-import type { LineAction } from '@/lib/services/purchase-receipt-service';
+import type { LineAction, ReceiptLineSplitInput } from '@/lib/services/purchase-receipt-service';
 import type { DeliverySlipDaysOption, DeliverySlipItem } from '@/types';
 import { DeliverySlipDialog } from './delivery-slip-dialog';
 
@@ -85,6 +85,32 @@ export function DeliverySlipsSection({
         variant: 'destructive',
         title: 'Could not save',
         description: e instanceof Error ? e.message : 'Failed to update line',
+      });
+      return false;
+    } finally {
+      setResolvingLineId(null);
+    }
+  };
+
+  const splitLine = async (lineId: string, splits: ReceiptLineSplitInput[]): Promise<boolean> => {
+    setResolvingLineId(lineId);
+    try {
+      const res = await fetch('/api/inventory/receipt-lines', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lineId, action: 'split', splits }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not split line');
+      toast({ title: 'Split and moved to Pending Incoming Items' });
+      await reload();
+      onMatched?.();
+      return true;
+    } catch (e: unknown) {
+      toast({
+        variant: 'destructive',
+        title: 'Could not split',
+        description: e instanceof Error ? e.message : 'Failed to split line',
       });
       return false;
     } finally {
@@ -186,6 +212,7 @@ export function DeliverySlipsSection({
         open={!!activeSlip}
         slip={activeSlip}
         onResolveLine={resolveLine}
+        onSplitLine={splitLine}
         resolvingLineId={resolvingLineId}
         onClose={() => setActiveSlipId(null)}
       />

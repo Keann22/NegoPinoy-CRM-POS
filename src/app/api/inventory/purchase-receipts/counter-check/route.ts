@@ -2,7 +2,11 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import type { SnapReceiptDaysOption } from '@/types';
 import { getRequestEditor } from '@/lib/services/request-editor';
-import type { LineAction } from '@/lib/services/purchase-receipt-service';
+import {
+  splitReceiptLine,
+  type LineAction,
+  type ReceiptLineSplitInput,
+} from '@/lib/services/purchase-receipt-service';
 import { getSignedReceiptPhotos, listReceiptsForCounterCheck } from '@/lib/services/purchase-receipt-check-service';
 import {
   editReceiptLineForOwner,
@@ -92,6 +96,20 @@ export async function PATCH(req: Request) {
         qty: body.qty !== undefined ? Number(body.qty) : undefined,
         unitCost: body.unitCost !== undefined ? Number(body.unitCost) : undefined,
         editor,
+      });
+      return NextResponse.json({ success: true });
+    }
+
+    if (action === 'split_line') {
+      const lineId = typeof body.lineId === 'string' ? body.lineId : '';
+      if (!lineId || !Array.isArray(body.splits)) {
+        return NextResponse.json({ error: 'Invalid split request' }, { status: 400 });
+      }
+      await splitReceiptLine(supabase, {
+        lineId,
+        splits: body.splits as ReceiptLineSplitInput[],
+        editor,
+        allowNotInList: true,
       });
       return NextResponse.json({ success: true });
     }

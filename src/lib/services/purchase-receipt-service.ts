@@ -20,6 +20,7 @@ const AUTO_NAME_THRESHOLD = 0.6;
 
 export type ReceiptEditor = { id: string; name: string; isManagement: boolean };
 export type LineAction = 'product' | 'not_product' | 'not_in_list';
+export type ReceiptLineSplitInput = { productId: string; qty: number };
 
 export const textKey = (s: string | null | undefined) =>
   String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -219,6 +220,105 @@ export async function resolveLine(
       { supplier_key: supplierKeyOf(supplierId), text_key: key, product_id: productId, created_by_name: editor.name },
       { onConflict: 'supplier_key,text_key' }
     );
+  }
+}
+
+/**
+ * Split one receipt line (e.g. "5x flower fruit tray 4blue 1green") into
+ * multiple products/variants at the same unit cost, sharing one PO.
+ * Deliberately does NOT save an alias so mixed lines don't pollute future reads.
+ */
+export async function splitReceiptLine(
+  supabase: SupabaseClient,
+  {
+    lineId,
+    splits,
+    editor,
+    allowNotInList = false,
+  }: {
+    lineId: string;
+    splits: ReceiptLineSplitInput[];
+    editor: ReceiptEditor;
+    allowNotInList?: boolean;
+  },
+) {
+  const { data: line, error } = await supabase
+    .from('purchase_receipt_lines')
+    .select('id, receipt_id, photo_id, raw_text, description, code, qty, unit_cost, status, purchase_receipts!inner(supplier_id)')
+    .eq('id', lineId)
+    .single();
+  if (error || !line) throw new Error('Receipt line not found');
+  const allowedStatuses = allowNotInList ? ['unmatched', 'not_in_list'] : ['unmatched'];
+  if (!allowedStatuses.includes(line.status)) {
+    throw new Error('Someone already handled this line. Refresh the page.');
+  }
+
+  const expectedTotal = wholeQty(line.qty);
+  const byProduct = new Map<string, number>();
+  for (const s of splits || []) {
+    const pid = typeof s.productId === 'string' ? s.productId.trim() : '';
+    const q = Math.round(Number(s.qty) || 0);
+    if (!pid) throw new Error('Pick a product for every split row.');
+    if (q < 1) throw new Error('Each split quantity must be at least 1.');
+    byProduct.set(pid, (byProduct.get(pid) || 0) + q);
+  }
+  const aggregated = Array.from(byProduct, ([productId, qty]) => ({ productId, qty }));
+  if (aggregated.length < 2) throw new Error('Pick at least 2 different products to split.');
+  const sumQty = aggregated.reduce((s, x) => s + x.qty, 0);
+  if (sumQty !== expectedTotal) {
+    throw new Error(`Split quantities must add up to ${expectedTotal} (got ${sumQty}).`);
+  }
+
+  const bundles = await bundleIds(supabase, aggregated.map((x) => x.productId));
+  if (bundles.size > 0) {
+    throw new Error('Bundles cannot be received directly. Pick the actual items that arrived.');
+  }
+
+  const supplierId: string | null =
+    ((line as unknown as { purchase_receipts?: { supplier_id?: string | null } }).purchase_receipts?.supplier_id) || null;
+  const unitCost = Number(line.unit_cost) || 0;
+  const poId = await recordPurchases(
+    supabase,
+    aggregated.map((x) => ({ productId: x.productId, qty: x.qty, cost: unitCost })),
+    supplierId,
+    editor.name,
+  );
+
+  const now = new Date().toISOString();
+  const [first, ...rest] = aggregated;
+  const { error: uErr } = await supabase
+    .from('purchase_receipt_lines')
+    .update({
+      qty: first.qty,
+      status: 'recorded',
+      product_id: first.productId,
+      po_id: poId,
+      matched_by: 'staff',
+      resolved_by_name: editor.name,
+      resolved_at: now,
+    })
+    .eq('id', lineId);
+  if (uErr) throw uErr;
+
+  if (rest.length > 0) {
+    const { error: insErr } = await supabase.from('purchase_receipt_lines').insert(
+      rest.map((item) => ({
+        receipt_id: line.receipt_id,
+        photo_id: line.photo_id,
+        raw_text: line.raw_text,
+        description: line.description,
+        code: line.code,
+        qty: item.qty,
+        unit_cost: unitCost,
+        status: 'recorded',
+        product_id: item.productId,
+        po_id: poId,
+        matched_by: 'staff',
+        resolved_by_name: editor.name,
+        resolved_at: now,
+      })),
+    );
+    if (insErr) throw insErr;
   }
 }
 
