@@ -28,9 +28,12 @@ export async function getAgingRadar(supabase: SupabaseClient): Promise<AgingRada
         .in('po_id', poIds)
     : { data: [] };
 
-  const parcelByPo = new Map<string, any>();
+  const parcelsByPo = new Map<string, any[]>();
   for (const p of parcels || []) {
-    if (p.po_id && !parcelByPo.has(p.po_id)) parcelByPo.set(p.po_id, p);
+    if (!p.po_id) continue;
+    const list = parcelsByPo.get(p.po_id) || [];
+    list.push(p);
+    parcelsByPo.set(p.po_id, list);
   }
 
   const now = Date.now();
@@ -78,35 +81,48 @@ export async function getAgingRadar(supabase: SupabaseClient): Promise<AgingRada
 
   const rows: AgingRadarRow[] = [];
   const counts: Record<AgingRadarTab, number> = {
+    all_open: 0,
     overdue_eta: 0,
     no_tracking_3d: 0,
     partial_split_waiting: 0,
     in_ph_bag_pending: 0,
+    on_track: 0,
   };
 
   for (const [poId, g] of grouped.entries()) {
     const po = g.po;
-    const parcel = parcelByPo.get(poId);
-    const pkg = parcel?.inbound_packages
-      ? (Array.isArray(parcel.inbound_packages) ? parcel.inbound_packages[0] : parcel.inbound_packages)
-      : null;
+    const poParcels = parcelsByPo.get(poId) || [];
+
+    const chinaTrackingNos = Array.from(
+      new Set(
+        poParcels
+          .map((p) => (p?.china_tracking_no ? String(p.china_tracking_no).trim() : ''))
+          .filter(Boolean)
+      )
+    );
+    const phPackages = poParcels
+      .map((p) => (p?.inbound_packages ? (Array.isArray(p.inbound_packages) ? p.inbound_packages[0] : p.inbound_packages) : null))
+      .filter(Boolean);
+    const phTrackingNos = Array.from(
+      new Set(phPackages.map((pkg: any) => (pkg?.ph_tracking_no ? String(pkg.ph_tracking_no).trim() : '')).filter(Boolean))
+    );
 
     const daysWaiting = Math.max(0, Math.floor((now - new Date(po.created_at).getTime()) / DAY_MS));
     const hasChinaOrPoTracking = Boolean(
-      (parcel?.china_tracking_no && String(parcel.china_tracking_no).trim()) ||
-      (po.tracking_no && String(po.tracking_no).trim())
+      chinaTrackingNos.length > 0 || (po.tracking_no && String(po.tracking_no).trim())
     );
-    const hasPhBag = Boolean(parcel?.package_id && pkg?.ph_tracking_no);
+    const hasPendingPhBag = phPackages.some((pkg: any) => pkg?.ph_tracking_no && pkg?.status !== 'completed');
+    const isPartialSplit = poParcels.some((p) => p?.status === 'partial_split');
     const isOverdue = po.expected_arrival ? po.expected_arrival < todayPht : daysWaiting > 30;
 
-    let tab: AgingRadarTab | null = null;
-    if (parcel?.status === 'partial_split') tab = 'partial_split_waiting';
-    else if (hasPhBag && pkg?.status !== 'completed') tab = 'in_ph_bag_pending';
+    let tab: Exclude<AgingRadarTab, 'all_open'> = 'on_track';
+    if (isPartialSplit) tab = 'partial_split_waiting';
+    else if (hasPendingPhBag) tab = 'in_ph_bag_pending';
     else if (isOverdue) tab = 'overdue_eta';
     else if (!hasChinaOrPoTracking && daysWaiting >= 3) tab = 'no_tracking_3d';
 
-    if (!tab) continue;
     counts[tab] += 1;
+    counts.all_open += 1;
 
     rows.push({
       poId,
@@ -116,8 +132,10 @@ export async function getAgingRadar(supabase: SupabaseClient): Promise<AgingRada
       trackingStage: po.tracking_stage || null,
       platformOrderNo: po.platform_order_no || null,
       trackingNo: po.tracking_no || null,
-      chinaTrackingNo: parcel?.china_tracking_no || null,
-      phTrackingNo: pkg?.ph_tracking_no || null,
+      chinaTrackingNo: chinaTrackingNos[0] || null,
+      phTrackingNo: phTrackingNos[0] || null,
+      chinaTrackingNos,
+      phTrackingNos,
       supplierName: g.supplierName,
       itemsSummary: g.names.slice(0, 3).join(', ') + (g.names.length > 3 ? ` +${g.names.length - 3} more` : ''),
       openQty: g.openQty,

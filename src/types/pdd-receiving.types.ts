@@ -191,10 +191,12 @@ export interface PddDisputeKpis {
 }
 
 export type AgingRadarTab =
+  | 'all_open'
   | 'overdue_eta'
   | 'no_tracking_3d'
   | 'partial_split_waiting'
-  | 'in_ph_bag_pending';
+  | 'in_ph_bag_pending'
+  | 'on_track';
 
 export interface AgingRadarRow {
   poId: string;
@@ -206,11 +208,13 @@ export interface AgingRadarRow {
   trackingNo: string | null;
   chinaTrackingNo: string | null;
   phTrackingNo: string | null;
+  chinaTrackingNos: string[];
+  phTrackingNos: string[];
   supplierName: string | null;
   itemsSummary: string;
   openQty: number;
   estimatedValuePhp: number;
-  tab: AgingRadarTab;
+  tab: Exclude<AgingRadarTab, 'all_open'>;
 }
 
 export interface AgingRadarResponse {

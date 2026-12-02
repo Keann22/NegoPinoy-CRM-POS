@@ -6,23 +6,35 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
-import { ArrowLeft, Link2, Loader2, RefreshCw, ShieldAlert } from 'lucide-react';
+import { Input } from '@/components/ui/input';
+import { ArrowLeft, Link2, Loader2, RefreshCw, Search, ShieldAlert, X } from 'lucide-react';
 import { useRoleCheck } from '@/hooks/useRoleCheck';
 import { usePddAging } from '@/hooks/usePddAging';
 import { PddQuickLinkDialog } from '@/components/dashboard/pdd/PddQuickLinkDialog';
-import type { AgingRadarTab } from '@/types';
+import type { AgingRadarRow, AgingRadarTab } from '@/types';
 
 const TABS: { key: AgingRadarTab; label: string }[] = [
+  { key: 'all_open', label: 'All Open' },
   { key: 'overdue_eta', label: 'Overdue Past ETA' },
   { key: 'no_tracking_3d', label: 'No Tracking > 3d' },
   { key: 'partial_split_waiting', label: 'Split-Box Waiting' },
   { key: 'in_ph_bag_pending', label: 'In PH Bag — Pending Unbox' },
+  { key: 'on_track', label: 'On Track' },
 ];
+
+const BUCKET_BADGE: Record<AgingRadarRow['tab'], { label: string; cls: string }> = {
+  overdue_eta: { label: 'Overdue', cls: 'bg-red-100 text-red-800' },
+  no_tracking_3d: { label: 'No Tracking > 3d', cls: 'bg-amber-100 text-amber-800' },
+  partial_split_waiting: { label: 'Split-Box', cls: 'bg-orange-100 text-orange-800' },
+  in_ph_bag_pending: { label: 'In PH Bag', cls: 'bg-indigo-100 text-indigo-800' },
+  on_track: { label: 'On Track', cls: 'bg-emerald-100 text-emerald-800' },
+};
 
 export default function PddAgingPage() {
   const { isManagement, isLoading: roleLoading } = useRoleCheck();
   const { data, loading, saving, error, refresh, linkTracking } = usePddAging();
-  const [activeTab, setActiveTab] = useState<AgingRadarTab>('overdue_eta');
+  const [activeTab, setActiveTab] = useState<AgingRadarTab>('all_open');
+  const [search, setSearch] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [quickLinkOpen, setQuickLinkOpen] = useState(false);
 
@@ -41,7 +53,19 @@ export default function PddAgingPage() {
     );
   }
 
-  const rows = data.rows.filter((r) => r.tab === activeTab);
+  const q = search.trim().toLowerCase();
+  const rows = data.rows.filter((r) => {
+    if (activeTab !== 'all_open' && r.tab !== activeTab) return false;
+    if (!q) return true;
+    return (
+      r.itemsSummary.toLowerCase().includes(q) ||
+      (r.platformOrderNo || '').toLowerCase().includes(q) ||
+      (r.trackingNo || '').toLowerCase().includes(q) ||
+      (r.supplierName || '').toLowerCase().includes(q) ||
+      r.chinaTrackingNos.some((c) => c.toLowerCase().includes(q)) ||
+      r.phTrackingNos.some((p) => p.toLowerCase().includes(q))
+    );
+  });
 
   const toggleSelect = (poId: string) => {
     setSelectedIds((prev) =>
@@ -50,7 +74,7 @@ export default function PddAgingPage() {
   };
 
   return (
-    <div className="max-w-4xl mx-auto space-y-4 pb-16">
+    <div className="max-w-5xl mx-auto space-y-4 pb-16">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Button asChild variant="ghost" size="icon" className="h-9 w-9">
@@ -60,7 +84,7 @@ export default function PddAgingPage() {
           </Button>
           <div>
             <h1 className="text-xl font-bold font-headline">Unarrived Aging Radar</h1>
-            <p className="text-xs text-muted-foreground">Open China import orders needing follow-up or waybill links</p>
+            <p className="text-xs text-muted-foreground">All open China import orders, split boxes, and PH bags</p>
           </div>
         </div>
         <div className="flex gap-2">
@@ -79,8 +103,8 @@ export default function PddAgingPage() {
         </div>
       </div>
 
-      {/* 4 Actionable Tabs */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+      {/* 6 Tabs */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
         {TABS.map((t) => (
           <Button
             key={t.key}
@@ -100,6 +124,27 @@ export default function PddAgingPage() {
         ))}
       </div>
 
+      {/* Search Bar */}
+      <div className="relative">
+        <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
+        <Input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search by item, PDD Order #, China tracking #, PH bag #, or supplier..."
+          className="pl-9 pr-9 h-10 bg-white"
+        />
+        {search && (
+          <button
+            type="button"
+            onClick={() => setSearch('')}
+            className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-slate-900"
+            aria-label="Clear search"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
+      </div>
+
       {error && (
         <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</div>
       )}
@@ -111,13 +156,14 @@ export default function PddAgingPage() {
       ) : rows.length === 0 ? (
         <Card>
           <CardContent className="p-8 text-center text-sm text-muted-foreground">
-            No orders in this bucket.
+            {q ? 'No matching orders found.' : 'No orders in this bucket.'}
           </CardContent>
         </Card>
       ) : (
         <div className="space-y-2.5">
           {rows.map((row) => {
             const checked = selectedIds.includes(row.poId);
+            const bucket = BUCKET_BADGE[row.tab];
             return (
               <Card key={row.poId} className={checked ? 'border-indigo-400 bg-indigo-50/30' : ''}>
                 <CardContent className="p-3 sm:p-4 flex items-start gap-3">
@@ -126,12 +172,17 @@ export default function PddAgingPage() {
                     onCheckedChange={() => toggleSelect(row.poId)}
                     className="mt-1"
                   />
-                  <div className="flex-1 min-w-0 space-y-1">
+                  <div className="flex-1 min-w-0 space-y-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="font-semibold text-sm">{row.itemsSummary}</p>
-                      <Badge variant="outline" className="text-xs font-bold">
-                        {row.daysWaiting}d waiting
-                      </Badge>
+                      <div className="flex items-center gap-1.5">
+                        {activeTab === 'all_open' && (
+                          <Badge className={`${bucket.cls} text-[11px]`}>{bucket.label}</Badge>
+                        )}
+                        <Badge variant="outline" className="text-xs font-bold">
+                          {row.daysWaiting}d waiting
+                        </Badge>
+                      </div>
                     </div>
                     <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
                       <span>{row.openQty} pcs open</span>
@@ -139,11 +190,17 @@ export default function PddAgingPage() {
                       {row.supplierName && <span>· {row.supplierName}</span>}
                       {row.expectedArrival && <span>· ETA {row.expectedArrival}</span>}
                     </div>
-                    <div className="flex flex-wrap gap-2 text-[11px] text-slate-600">
+                    <div className="flex flex-wrap gap-1.5 text-[11px] text-slate-600">
                       {row.platformOrderNo && <Badge variant="secondary">Order: {row.platformOrderNo}</Badge>}
-                      {row.chinaTrackingNo && <Badge variant="secondary">CN: {row.chinaTrackingNo}</Badge>}
-                      {row.phTrackingNo && <Badge className="bg-indigo-100 text-indigo-800">PH Bag: {row.phTrackingNo}</Badge>}
-                      {!row.phTrackingNo && row.trackingNo && <Badge variant="outline">Track: {row.trackingNo}</Badge>}
+                      {row.chinaTrackingNos.map((cn) => (
+                        <Badge key={cn} variant="secondary">CN: {cn}</Badge>
+                      ))}
+                      {row.phTrackingNos.map((ph) => (
+                        <Badge key={ph} className="bg-indigo-100 text-indigo-800">PH Bag: {ph}</Badge>
+                      ))}
+                      {row.chinaTrackingNos.length === 0 && row.phTrackingNos.length === 0 && row.trackingNo && (
+                        <Badge variant="outline">Track: {row.trackingNo}</Badge>
+                      )}
                     </div>
                   </div>
                 </CardContent>

@@ -4,10 +4,12 @@ import { useCallback, useEffect, useState } from 'react';
 import type { AgingRadarResponse, AgingRadarTab } from '@/types';
 
 const EMPTY_COUNTS: Record<AgingRadarTab, number> = {
+  all_open: 0,
   overdue_eta: 0,
   no_tracking_3d: 0,
   partial_split_waiting: 0,
   in_ph_bag_pending: 0,
+  on_track: 0,
 };
 
 export function usePddAging() {
