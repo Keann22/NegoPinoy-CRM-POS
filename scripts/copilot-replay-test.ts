@@ -33,6 +33,7 @@ const arg = (name: string, fallback: string) =>
 const DAYS = Number(arg('days', '60'));
 const PER = Number(arg('per', '60'));
 const CONTROLS = Number(arg('controls', '60'));
+const ONLY = arg('only', '');
 const CONCURRENCY = Math.max(1, Math.min(6, Number(arg('concurrency', '4'))));
 const OUT_BASE = arg('out', `scripts/reports/${new Date().toISOString().slice(0, 10)}-copilot-replay-60d`);
 
@@ -70,7 +71,8 @@ async function buildBurstBeforeEvent(
   bucket: ReplayBucket,
   fallbackProofUrl?: string | null
 ): Promise<{ burst: ReadyMessageBurst; asOfIso: string } | null> {
-  const winStart = new Date(new Date(eventAt).getTime() - 48 * 3_600_000).toISOString();
+  const lookbackHours = bucket === 'payment_proof' ? 168 : 48;
+  const winStart = new Date(new Date(eventAt).getTime() - lookbackHours * 3_600_000).toISOString();
   const { data: logs, error } = await supabase
     .from('conversation_logs')
     .select('id, sender_type, message_text, metadata, created_at')
@@ -165,61 +167,107 @@ async function samplePositiveCases(sinceIso: string): Promise<ReplayCase[]> {
     cases.push({ id: `${bucket}:${dedupeId.slice(0, 8)}`, bucket, psid, customerId, customerName, burst: built.burst, asOfIso: built.asOfIso, groundTruth: gt });
   };
 
-  // 1. payment_proof
-  const { data: pays } = await sb
-    .from('payments')
-    .select('id, order_id, amount, payment_method, reference_number, proof_url, created_at, orders(id, customer_id, customers(id, full_name, psid))')
-    .in('payment_method', ['GCash', 'Bank Transfer'])
-    .gte('created_at', sinceIso)
-    .order('created_at', { ascending: false })
-    .limit(400);
-  for (const p of pays ?? []) {
-    if (countBucket('payment_proof') >= PER) break;
-    const o = Array.isArray(p.orders) ? p.orders[0] : p.orders;
-    const c = o ? (Array.isArray(o.customers) ? o.customers[0] : o.customers) : null;
-    await tryAdd(
-      'payment_proof',
-      c?.psid,
-      c?.id ?? null,
-      c?.full_name ?? null,
-      String(p.created_at),
-      {
+  // 1. payment_proof (dedupe by payment.id, name-fallback PSID, and saved proof_url fallback)
+  if (!ONLY || ONLY === 'payment_proof') {
+    const { data: pays } = await sb
+      .from('payments')
+      .select('id, order_id, amount, payment_method, reference_number, proof_url, created_at, orders(id, customer_id, customers(id, full_name, psid))')
+      .in('payment_method', ['GCash', 'Bank Transfer'])
+      .gte('created_at', sinceIso)
+      .order('created_at', { ascending: false })
+      .limit(1000);
+
+    const psidCache = new Map<string, string | null>();
+    const resolvePsid = async (cust: { full_name?: string | null; psid?: string | null } | null): Promise<string | null> => {
+      if (cust?.psid) return String(cust.psid);
+      const name = String(cust?.full_name || '').trim();
+      if (!name) return null;
+      if (psidCache.has(name)) return psidCache.get(name) ?? null;
+      const words = name.split(/\s+/).filter((w) => w.length >= 3);
+      let found: string | null = null;
+      if (words.length >= 2) {
+        const { data: m } = await sb
+          .from('customers')
+          .select('psid')
+          .ilike('full_name', `%${words[0]}%${words[words.length - 1]}%`)
+          .not('psid', 'is', null)
+          .limit(1);
+        found = m?.[0]?.psid ? String(m[0].psid) : null;
+      }
+      psidCache.set(name, found);
+      return found;
+    };
+
+    const proofFallbacks: Array<{ p: NonNullable<typeof pays>[number]; c: { id?: string; full_name?: string; psid?: string } | null; psid: string | null }> = [];
+    for (const p of pays ?? []) {
+      if (countBucket('payment_proof') >= PER) break;
+      const o = Array.isArray(p.orders) ? p.orders[0] : p.orders;
+      const c = o ? (Array.isArray(o.customers) ? o.customers[0] : o.customers) : null;
+      const psid = await resolvePsid(c);
+      const gt: ReplayCase['groundTruth'] = {
         eventAt: String(p.created_at),
         orderId: String(p.order_id),
         amount: Number(p.amount || 0),
         referenceNumber: p.reference_number ? String(p.reference_number) : null,
         paymentMethod: String(p.payment_method),
         summary: `₱${Number(p.amount).toLocaleString()} (${p.payment_method}) on #${String(p.order_id).slice(0, 7).toUpperCase()}`,
-      },
-      String(p.order_id),
-      p.proof_url ? String(p.proof_url) : null
-    );
+      };
+      const beforeCount = cases.length;
+      await tryAdd('payment_proof', psid, c?.id ?? null, c?.full_name ?? null, String(p.created_at), gt, String(p.id), p.proof_url ? String(p.proof_url) : null);
+      if (cases.length === beforeCount && /^https?:\/\//i.test(String(p.proof_url || ''))) {
+        proofFallbacks.push({ p, c, psid });
+      }
+    }
+
+    for (const fb of proofFallbacks) {
+      if (countBucket('payment_proof') >= PER) break;
+      const payId = String(fb.p.id);
+      if (seenKey.has(`payment_proof:${payId}`)) continue;
+      const url = String(fb.p.proof_url);
+      if (!(await isUrlAlive(url))) continue;
+      seenKey.add(`payment_proof:${payId}`);
+      const synPsid = fb.psid || `receipt-only-${payId}`;
+      cases.push({
+        id: `payment_proof:${payId.slice(0, 8)}`, bucket: 'payment_proof', psid: synPsid,
+        customerId: fb.c?.id ? String(fb.c.id) : null, customerName: fb.c?.full_name ? String(fb.c.full_name) : null,
+        asOfIso: String(fb.p.created_at),
+        burst: { psid: synPsid, logIds: [], messages: [{ id: payId, text: '[Customer sent a photo]', createdAt: String(fb.p.created_at), imageUrl: url }], chatExcerpt: '[Customer sent a photo]', attachmentUrl: url },
+        groundTruth: {
+          eventAt: String(fb.p.created_at), orderId: String(fb.p.order_id), amount: Number(fb.p.amount || 0),
+          referenceNumber: fb.p.reference_number ? String(fb.p.reference_number) : null, paymentMethod: String(fb.p.payment_method),
+          summary: `₱${Number(fb.p.amount).toLocaleString()} (${fb.p.payment_method}) on #${String(fb.p.order_id).slice(0, 7).toUpperCase()} [proof_url]`,
+        },
+      });
+    }
+  }
+
+  if (ONLY && !['new_order', 'order_edit_items', 'order_hold_or_reschedule', 'order_cancel', 'bus_shipping_request'].includes(ONLY)) {
+    return cases;
   }
 
   // 2. new_order
-  const { data: newOrds } = await sb
-    .from('orders')
-    .select('id, customer_id, created_at, customers(id, full_name, psid), order_items(product_id, product_name, quantity)')
-    .neq('status', 'Cancelled')
-    .gte('created_at', sinceIso)
-    .order('created_at', { ascending: false })
-    .limit(400);
-  for (const o of newOrds ?? []) {
-    if (countBucket('new_order') >= PER) break;
-    const c = Array.isArray(o.customers) ? o.customers[0] : o.customers;
-    const items: ReplayGroundTruthItem[] = ((o.order_items ?? []) as Array<Record<string, unknown>>)
-      .filter((i) => Boolean(i.product_id))
-      .map((i) => ({ productId: String(i.product_id), productName: String(i.product_name), quantity: Number(i.quantity || 1) }));
-    if (items.length === 0) continue;
-    await tryAdd(
-      'new_order',
-      c?.psid,
-      c?.id ?? null,
-      c?.full_name ?? null,
-      String(o.created_at),
-      { eventAt: String(o.created_at), orderId: String(o.id), items, summary: `New order #${String(o.id).slice(0, 7).toUpperCase()}: ${items.map((i) => `${i.quantity}x ${i.productName}`).join(', ')}` },
-      String(o.id)
-    );
+  if (!ONLY || ONLY === 'new_order') {
+    const { data: newOrds } = await sb
+      .from('orders')
+      .select('id, customer_id, created_at, customers(id, full_name, psid), order_items(product_id, product_name, quantity)')
+      .neq('status', 'Cancelled')
+      .gte('created_at', sinceIso)
+      .order('created_at', { ascending: false })
+      .limit(400);
+    for (const o of newOrds ?? []) {
+      if (countBucket('new_order') >= PER) break;
+      const c = Array.isArray(o.customers) ? o.customers[0] : o.customers;
+      const items: ReplayGroundTruthItem[] = ((o.order_items ?? []) as Array<Record<string, unknown>>)
+        .filter((i) => Boolean(i.product_id))
+        .map((i) => ({ productId: String(i.product_id), productName: String(i.product_name), quantity: Number(i.quantity || 1) }));
+      if (items.length === 0) continue;
+      await tryAdd('new_order', c?.psid, c?.id ?? null, c?.full_name ?? null, String(o.created_at), {
+        eventAt: String(o.created_at),
+        orderId: String(o.id),
+        items,
+        summary: `New order #${String(o.id).slice(0, 7).toUpperCase()}: ${items.map((i) => `${i.quantity}x ${i.productName}`).join(', ')}`,
+      }, String(o.id));
+    }
   }
 
   // 3-6. order_logs buckets (2-step lookup so nested null PSIDs don't starve results)
@@ -228,7 +276,7 @@ async function samplePositiveCases(sinceIso: string): Promise<ReplayCase[]> {
     { status: 'Marked Not Ready to Ship', bucket: 'order_hold_or_reschedule' },
     { status: 'Cancelled', bucket: 'order_cancel' },
     { status: 'Marked for bus shipping', bucket: 'bus_shipping_request' },
-  ];
+  ].filter((lb) => !ONLY || ONLY === lb.bucket);
 
   for (const lb of logBuckets) {
     const { data: logs } = await sb
@@ -351,7 +399,7 @@ async function sampleNegativeControls(sinceIso: string): Promise<ReplayCase[]> {
   console.log(`Sampling cases from last ${DAYS} days (per=${PER}, controls=${CONTROLS})...`);
   const [posCases, negCases, catalog, { data: ruleRows }] = await Promise.all([
     samplePositiveCases(sinceIso),
-    sampleNegativeControls(sinceIso),
+    CONTROLS > 0 ? sampleNegativeControls(sinceIso) : Promise.resolve([]),
     loadSharedCatalogSnapshot(sb),
     sb.from('messenger_ai_action_rules').select('action_type, enabled').eq('enabled', true),
   ]);

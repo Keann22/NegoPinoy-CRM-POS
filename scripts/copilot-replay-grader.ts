@@ -59,6 +59,8 @@ export interface ReplayOutcome {
   aiPayload: CopilotActionPayload | null;
   expectedSummary: string;
   detail: string;
+  amountOk?: boolean;
+  refOk?: boolean;
   candidateAlias?: CandidateAlias;
   candidateLesson?: string;
 }
@@ -106,21 +108,25 @@ export function gradeReplayCase(c: ReplayCase, res: AnalyzedBurstAction): Replay
 
   if (c.bucket === 'payment_proof') {
     if (p.kind !== 'payment_proof') {
-      return { ...base, grade: 'missed', errorCategory: 'wrong_action_type', detail: `Proposed ${p.kind} instead of payment_proof.` };
+      return { ...base, grade: 'missed', errorCategory: 'wrong_action_type', amountOk: false, refOk: false, detail: `Proposed ${p.kind} instead of payment_proof.` };
     }
     const expOrd = c.groundTruth.orderId || '';
     const ordOk = Boolean(expOrd && (p.orderId === expOrd || p.shares.some((s) => s.orderId === expOrd)));
     const expAmt = Number(c.groundTruth.amount || 0);
-    const amtOk = Math.abs(Number(p.totalAmount || 0) - expAmt) <= 1;
-    if (ordOk && amtOk) {
-      return { ...base, grade: 'exact', errorCategory: null, detail: `Matched order & ₱${expAmt}.` };
+    const amountOk = Math.abs(Number(p.totalAmount || 0) - expAmt) <= 1;
+    const hasGtRef = Boolean(c.groundTruth.referenceNumber && String(c.groundTruth.referenceNumber).replace(/\D/g, '').length >= 8);
+    const refOk = hasGtRef ? refMatch(p.referenceNumber, c.groundTruth.referenceNumber) : undefined;
+    if (ordOk && amountOk) {
+      return { ...base, grade: 'exact', errorCategory: null, amountOk, refOk, detail: `Matched order & ₱${expAmt}.` };
     }
     const errCat: MessengerAiErrorCategory = !ordOk ? 'wrong_order' : 'wrong_amount';
-    const refNote = c.groundTruth.referenceNumber && refMatch(p.referenceNumber, c.groundTruth.referenceNumber) ? ' (ref matched)' : '';
+    const refNote = refOk ? ' (ref matched)' : '';
     return {
       ...base,
       grade: 'partial',
       errorCategory: errCat,
+      amountOk,
+      refOk,
       detail: `AI: ₱${p.totalAmount} on ${p.orderId?.slice(0, 7) || 'null'}${refNote}; Expected: ₱${expAmt} on ${expOrd.slice(0, 7)}.`,
       candidateLesson: `Chat "${c.burst.chatExcerpt.slice(0, 100)}" — payment_proof ${errCat}: expected ₱${expAmt} on #${expOrd.slice(0, 7).toUpperCase()}.`,
     };
@@ -212,6 +218,12 @@ export function renderReplayMarkdown(
   const detPos = pos.filter((o) => o.grade === 'exact' || o.grade === 'partial').length;
   const fpNeg = neg.filter((o) => o.grade === 'false_positive').length;
 
+  const pp = outcomes.filter((o) => o.bucket === 'payment_proof');
+  const ppDet = pp.filter((o) => o.grade === 'exact' || o.grade === 'partial').length;
+  const ppAmt = pp.filter((o) => o.amountOk).length;
+  const ppWithRef = pp.filter((o) => typeof o.refOk === 'boolean');
+  const ppRef = ppWithRef.filter((o) => o.refOk).length;
+
   const lines: string[] = [
     `# Messenger AI Copilot — Historical Replay Benchmark`,
     ``,
@@ -219,6 +231,11 @@ export function renderReplayMarkdown(
     `- **Window:** last ${meta.days} days | **Model:** \`${meta.model}\` | **Cases:** ${outcomes.length} (${meta.errors} skipped on API error)`,
     `- **Positive Detection (Exact + Partial):** ${detPos}/${pos.length} (${pos.length ? Math.round((detPos / pos.length) * 100) : 0}%)`,
     `- **Positive Exact Match:** ${exactPos}/${pos.length} (${pos.length ? Math.round((exactPos / pos.length) * 100) : 0}%)`,
+    ...(pp.length > 0
+      ? [
+          `- **Payment Proof Reading:** ${ppDet}/${pp.length} detected (${Math.round((ppDet / pp.length) * 100)}%), ${ppAmt}/${pp.length} exact amount (${Math.round((ppAmt / pp.length) * 100)}%), ${ppRef}/${ppWithRef.length} exact ref (${ppWithRef.length ? Math.round((ppRef / ppWithRef.length) * 100) : 0}%)`,
+        ]
+      : []),
     `- **Inquiry-Only False Positive Rate:** ${fpNeg}/${neg.length} (${neg.length ? Math.round((fpNeg / neg.length) * 100) : 0}%)`,
     ``,
     `## Scorecard by Bucket`,
