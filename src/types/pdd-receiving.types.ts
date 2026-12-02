@@ -48,12 +48,18 @@ export type PddClaimStatus =
   | 'rejected'
   | 'closed';
 
+export type HandoffStatus = 'none' | 'ready_for_3c' | 'transferred_to_3c';
+
 export interface InboundPackageSummary {
   id: string;
   phTrackingNo: string;
   courier: string;
   status: InboundPackageStatus;
   warehouseId: string | null;
+  warehouseCode: string | null;
+  handoffStatus: HandoffStatus;
+  transferredTo3cAt: string | null;
+  transferredTo3cByName: string | null;
   deliveredAt: string | null;
   unboxedAt: string | null;
   unboxedByName: string | null;
@@ -62,6 +68,8 @@ export interface InboundPackageSummary {
   pendingCount: number;
   verifiedCount: number;
   discrepancyCount: number;
+  goodPiecesCount: number;
+  handoffItems: { productName: string; variantName: string | null; qty: number }[];
 }
 
 export interface UnboxVariantOption {
@@ -117,6 +125,10 @@ export interface UnboxManifest {
     courier: string;
     status: InboundPackageStatus;
     warehouseId: string | null;
+    warehouseCode: string | null;
+    handoffStatus: HandoffStatus;
+    transferredTo3cAt: string | null;
+    transferredTo3cByName: string | null;
     outerPhotoPath: string | null;
     outerPhotoUrl: string | null;
     deliveredAt: string | null;

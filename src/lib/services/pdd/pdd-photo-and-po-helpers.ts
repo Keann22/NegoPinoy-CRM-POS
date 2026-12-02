@@ -1,0 +1,109 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type { UnboxBindablePo } from '@/types';
+
+const BUCKET = 'unboxing-proofs';
+
+export async function signUnboxPaths(supabase: SupabaseClient, paths: string[]): Promise<Map<string, string>> {
+  const unique = Array.from(new Set(paths.filter(Boolean)));
+  const map = new Map<string, string>();
+  if (unique.length === 0) return map;
+  const { data, error } = await supabase.storage.from(BUCKET).createSignedUrls(unique, 3600);
+  if (error || !data) return map;
+  for (const row of data) {
+    if (row.path && row.signedUrl) map.set(row.path, row.signedUrl);
+  }
+  return map;
+}
+
+export async function uploadUnboxPhoto(
+  supabase: SupabaseClient,
+  input: { base64: string; folder: string; fileName?: string }
+): Promise<{ path: string; signedUrl: string | null }> {
+  const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(input.base64.trim());
+  const contentType = match ? match[1] : 'image/jpeg';
+  const rawBase64 = match ? match[2] : input.base64.trim();
+  const buffer = Buffer.from(rawBase64, 'base64');
+  if (buffer.byteLength === 0 || buffer.byteLength > 6 * 1024 * 1024) {
+    throw new Error('Photo must be between 1 byte and 6 MB.');
+  }
+  const ext = contentType.includes('png') ? 'png' : contentType.includes('webp') ? 'webp' : 'jpg';
+  const safeFolder = input.folder.replace(/[^a-zA-Z0-9_-]/g, '') || 'general';
+  const path = `${safeFolder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+
+  const { error } = await supabase.storage.from(BUCKET).upload(path, buffer, { contentType, upsert: false });
+  if (error) throw error;
+
+  const { data: signed } = await supabase.storage.from(BUCKET).createSignedUrl(path, 3600);
+  return { path, signedUrl: signed?.signedUrl || null };
+}
+
+export async function searchBindablePos(
+  supabase: SupabaseClient,
+  query: string,
+  isManagement: boolean
+): Promise<UnboxBindablePo[]> {
+  const { data: openItems, error } = await supabase
+    .from('purchase_order_items')
+    .select(`
+      po_id, expected_qty, received_qty,
+      products(name, variant_name),
+      suppliers(name),
+      purchase_orders!inner(id, created_at, notes, tracking_route, tracking_no, platform_order_no)
+    `)
+    .eq('status', 'pending_receipt')
+    .eq('purchase_orders.tracking_route', 'china_import')
+    .order('created_at', { ascending: false })
+    .limit(200);
+
+  if (error) throw error;
+
+  const q = query.trim().toLowerCase();
+  const byPo = new Map<string, UnboxBindablePo & { names: string[] }>();
+
+  for (const row of openItems || []) {
+    const po: any = Array.isArray(row.purchase_orders) ? row.purchase_orders[0] : row.purchase_orders;
+    if (!po || po.notes === 'STAFF_DRAFT') continue;
+    const rem = Math.max(0, Number(row.expected_qty) - Number(row.received_qty || 0));
+    if (rem <= 0) continue;
+
+    const prod: any = Array.isArray(row.products) ? row.products[0] : row.products;
+    const sup: any = Array.isArray(row.suppliers) ? row.suppliers[0] : row.suppliers;
+    const prodLabel = prod?.variant_name && !String(prod?.name || '').includes(prod.variant_name)
+      ? `${prod?.name} [${prod.variant_name}]`
+      : prod?.name || 'Item';
+
+    const cur: UnboxBindablePo & { names: string[] } = byPo.get(po.id) || {
+      poId: po.id,
+      createdAt: po.created_at,
+      trackingNo: po.tracking_no || null,
+      platformOrderNo: isManagement ? (po.platform_order_no || null) : null,
+      supplierName: isManagement ? (sup?.name || null) : null,
+      itemsSummary: '',
+      openQty: 0,
+      names: [],
+    };
+    cur.openQty += rem;
+    cur.names.push(`${prodLabel} ×${rem}`);
+    byPo.set(po.id, cur);
+  }
+
+  return Array.from(byPo.values())
+    .map((p) => ({
+      poId: p.poId,
+      createdAt: p.createdAt,
+      trackingNo: p.trackingNo,
+      platformOrderNo: p.platformOrderNo,
+      supplierName: p.supplierName,
+      itemsSummary: p.names.slice(0, 3).join(', ') + (p.names.length > 3 ? ` +${p.names.length - 3} more` : ''),
+      openQty: p.openQty,
+    }))
+    .filter((p) => {
+      if (!q) return true;
+      return (
+        p.itemsSummary.toLowerCase().includes(q) ||
+        (p.trackingNo || '').toLowerCase().includes(q) ||
+        (isManagement && (p.platformOrderNo || '').toLowerCase().includes(q))
+      );
+    })
+    .slice(0, 30);
+}

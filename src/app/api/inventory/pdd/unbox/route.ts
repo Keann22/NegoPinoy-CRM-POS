@@ -7,6 +7,7 @@ import {
   lookupOrStartPackageUnbox,
   reconcileParcelItem,
   searchBindablePos,
+  transferPackage4aTo3c,
 } from '@/lib/services/pdd/pdd-receiving-service';
 
 export const dynamic = 'force-dynamic';
@@ -93,6 +94,12 @@ export async function POST(req: Request) {
         { packageId: String(body.packageId), notes: body?.notes ?? null },
         caller.editor
       );
+      return NextResponse.json({ result: res });
+    }
+
+    if (action === 'transfer_to_3c') {
+      if (!body?.packageId) return NextResponse.json({ error: 'Missing packageId.' }, { status: 400 });
+      const res = await transferPackage4aTo3c(serviceSupabase, String(body.packageId), caller.editor);
       return NextResponse.json({ result: res });
     }
 

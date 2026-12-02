@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   CheckCircle2,
   Link2,
   Loader2,
@@ -23,6 +24,7 @@ import { PddBarcodeScannerModal } from '@/components/dashboard/pdd/PddBarcodeSca
 import { PddPhotoCaptureButton } from '@/components/dashboard/pdd/PddPhotoCaptureButton';
 import { PddUnboxItemCard } from '@/components/dashboard/pdd/PddUnboxItemCard';
 import { PddBindParcelDialog } from '@/components/dashboard/pdd/PddBindParcelDialog';
+import { PddHandoffQueueCard } from '@/components/dashboard/pdd/PddHandoffQueueCard';
 
 export default function PddUnboxPage() {
   const {
@@ -41,6 +43,7 @@ export default function PddUnboxPage() {
     bindParcel,
     reconcileItem,
     completeBag,
+    transferBagTo3c,
     saveOuterPhoto,
     searchPos,
   } = usePddUnbox();
@@ -260,12 +263,30 @@ export default function PddUnboxPage() {
                   <PackageCheck className="w-5 h-5 mr-2" />
                   Complete Bag Unbox
                 </Button>
+                {manifest.package.handoffStatus === 'ready_for_3c' && (
+                  <Button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => transferBagTo3c(manifest.package.id)}
+                    className="w-full h-11 font-bold bg-indigo-600 hover:bg-indigo-700"
+                  >
+                    <ArrowRight className="w-4 h-4 mr-2" />
+                    Move Bag to 3C (4A → 3C)
+                  </Button>
+                )}
+                {manifest.package.handoffStatus === 'transferred_to_3c' && (
+                  <div className="rounded-md bg-emerald-50 border border-emerald-200 p-2 text-xs text-emerald-800 font-medium text-center">
+                    Transferred to 3C{manifest.package.transferredTo3cByName ? ` by ${manifest.package.transferredTo3cByName}` : ''}.
+                  </div>
+                )}
               </CardContent>
             </Card>
           )}
         </div>
       ) : (
-        <Card>
+        <div className="space-y-4">
+          <PddHandoffQueueCard packages={packages} busy={busy} onTransfer={transferBagTo3c} />
+          <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-base">Recent &amp; Pending PH Bags</CardTitle>
           </CardHeader>
@@ -315,6 +336,7 @@ export default function PddUnboxPage() {
             )}
           </CardContent>
         </Card>
+        </div>
       )}
 
       <PddBarcodeScannerModal

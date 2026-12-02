@@ -31,7 +31,8 @@ export function usePddUnbox() {
       setWarehouses(whs);
       setSelectedWarehouseId((prev) => {
         if (prev && whs.some((w) => w.id === prev)) return prev;
-        return whs.find((w) => w.code === 'UNIT1')?.id || whs[0]?.id || '';
+        // Owners unbox Pinduoduo bags at home (4A = UNIT2) before Al brings them to 3C.
+        return whs.find((w) => w.code === 'UNIT2')?.id || whs[0]?.id || '';
       });
       setBindablePos(data.bindablePos || []);
       setIsManagement(Boolean(data.isManagement));
@@ -181,6 +182,34 @@ export function usePddUnbox() {
     [manifest, refreshActiveBag]
   );
 
+  const transferBagTo3c = useCallback(
+    async (packageId: string) => {
+      setBusy(true);
+      setError(null);
+      try {
+        const res = await fetch('/api/inventory/pdd/unbox', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'transfer_to_3c', packageId }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to transfer bag to 3C');
+        await loadOverview();
+        if (manifest?.package.id === packageId) {
+          await openBag(manifest.package.phTrackingNo, data.result?.warehouse_id || null);
+        }
+        return data.result as { package_id: string; transfer_id: string | null; total_pieces: number; item_count: number };
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : 'Failed to transfer bag to 3C';
+        setError(msg);
+        throw new Error(msg);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [loadOverview, manifest, openBag]
+  );
+
   const searchPos = useCallback(async (q: string): Promise<UnboxBindablePo[]> => {
     const res = await fetch(`/api/inventory/pdd/unbox?searchPo=${encodeURIComponent(q)}`, { cache: 'no-store' });
     const data = await res.json();
@@ -207,6 +236,7 @@ export function usePddUnbox() {
     bindParcel,
     reconcileItem,
     completeBag,
+    transferBagTo3c,
     saveOuterPhoto,
     searchPos,
   };

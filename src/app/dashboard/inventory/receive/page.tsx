@@ -9,6 +9,7 @@ import { PendingPurchases } from '@/components/dashboard/pending-purchases';
 import { TodaysPurchasesDialog } from '@/components/dashboard/procurement/todays-purchases-dialog';
 import { ReceivedToday } from '@/components/dashboard/inventory/received-today';
 import { ReplacementsToReceive } from '@/components/dashboard/inventory/replacements-to-receive';
+import { PddHandoffQueueCard } from '@/components/dashboard/pdd/PddHandoffQueueCard';
 import { DeliverySlipsSection } from '@/components/dashboard/inventory/delivery-slips-section';
 
 // Where staff count and record what arrived. Stock only comes in against a
@@ -67,6 +68,9 @@ export default function ReceivingPage() {
         onOpenChange={setTodaysPurchasesOpen}
         onChanged={() => {}}
       />
+
+      {/* PDD bags already counted by owners at 4A, waiting to be delivered to 3C (no recount). */}
+      <PddHandoffQueueCard onTransferred={() => setReceivedTick(t => t + 1)} />
 
       {/* Clean Delivery Slips generated from snapped receipts (no supplier/prices), with inline matching. */}
       <DeliverySlipsSection refreshKey={pendingTick + receivedTick} onMatched={() => setPendingTick(t => t + 1)} />

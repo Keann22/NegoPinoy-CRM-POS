@@ -5,6 +5,7 @@ import { getReservations } from '@/lib/services/inventory/reservation-service';
 import { leafVariantsOf, splitLineOntoVariants, type VariantCount } from '@/lib/services/variant-receive-service';
 import { getAdminAndInventoryLeadNames, resolveRecipientNames, fanOutStaffNotifications } from '@/lib/services/staff-message-service';
 import { warehouseLabel } from '@/lib/warehouse-labels';
+import { searchBindablePos, signUnboxPaths, uploadUnboxPhoto } from './pdd-photo-and-po-helpers';
 import type {
   InboundPackageSummary,
   UnboxBindablePo,
@@ -14,41 +15,7 @@ import type {
   UnboxWarehouseOption,
 } from '@/types';
 
-const BUCKET = 'unboxing-proofs';
-
-export async function signUnboxPaths(supabase: SupabaseClient, paths: string[]): Promise<Map<string, string>> {
-  const unique = Array.from(new Set(paths.filter(Boolean)));
-  const map = new Map<string, string>();
-  if (unique.length === 0) return map;
-  const { data, error } = await supabase.storage.from(BUCKET).createSignedUrls(unique, 3600);
-  if (error || !data) return map;
-  for (const row of data) {
-    if (row.path && row.signedUrl) map.set(row.path, row.signedUrl);
-  }
-  return map;
-}
-
-export async function uploadUnboxPhoto(
-  supabase: SupabaseClient,
-  input: { base64: string; folder: string; fileName?: string }
-): Promise<{ path: string; signedUrl: string | null }> {
-  const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(input.base64.trim());
-  const contentType = match ? match[1] : 'image/jpeg';
-  const rawBase64 = match ? match[2] : input.base64.trim();
-  const buffer = Buffer.from(rawBase64, 'base64');
-  if (buffer.byteLength === 0 || buffer.byteLength > 6 * 1024 * 1024) {
-    throw new Error('Photo must be between 1 byte and 6 MB.');
-  }
-  const ext = contentType.includes('png') ? 'png' : contentType.includes('webp') ? 'webp' : 'jpg';
-  const safeFolder = input.folder.replace(/[^a-zA-Z0-9_-]/g, '') || 'general';
-  const path = `${safeFolder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
-
-  const { error } = await supabase.storage.from(BUCKET).upload(path, buffer, { contentType, upsert: false });
-  if (error) throw error;
-
-  const { data: signed } = await supabase.storage.from(BUCKET).createSignedUrl(path, 3600);
-  return { path, signedUrl: signed?.signedUrl || null };
-}
+export { searchBindablePos, signUnboxPaths, uploadUnboxPhoto };
 
 export async function getUnboxOverview(
   supabase: SupabaseClient,
@@ -62,7 +29,7 @@ export async function getUnboxOverview(
     await Promise.all([
       supabase
         .from('inbound_packages')
-        .select('id, ph_tracking_no, courier, status, warehouse_id, delivered_at, unboxed_at, unboxed_by_name, completed_at')
+        .select('id, ph_tracking_no, courier, status, warehouse_id, handoff_status, transferred_to_3c_at, transferred_to_3c_by_name, delivered_at, unboxed_at, unboxed_by_name, completed_at')
         .order('created_at', { ascending: false })
         .limit(40),
       supabase
@@ -72,7 +39,7 @@ export async function getUnboxOverview(
         .order('is_fulfillment_hub', { ascending: false }),
       supabase
         .from('inbound_parcels')
-        .select('id, package_id, status, inbound_parcel_items(condition)')
+        .select('id, package_id, status, inbound_parcel_items(condition, received_qty, products(name, variant_name))')
         .not('package_id', 'is', null),
     ]);
 
@@ -80,13 +47,38 @@ export async function getUnboxOverview(
   if (whErr) throw whErr;
   if (parErr) throw parErr;
 
-  const statsByPkg = new Map<string, { parcelCount: number; pendingCount: number; verifiedCount: number; discrepancyCount: number }>();
+  const whCodeById = new Map<string, string>((whRows || []).map((w: any) => [w.id, w.code]));
+  const statsByPkg = new Map<string, {
+    parcelCount: number;
+    pendingCount: number;
+    verifiedCount: number;
+    discrepancyCount: number;
+    goodPiecesCount: number;
+    handoffItems: { productName: string; variantName: string | null; qty: number }[];
+  }>();
   for (const p of parcels || []) {
     const pid = p.package_id as string;
-    const cur = statsByPkg.get(pid) || { parcelCount: 0, pendingCount: 0, verifiedCount: 0, discrepancyCount: 0 };
+    const cur = statsByPkg.get(pid) || {
+      parcelCount: 0,
+      pendingCount: 0,
+      verifiedCount: 0,
+      discrepancyCount: 0,
+      goodPiecesCount: 0,
+      handoffItems: [],
+    };
     cur.parcelCount += 1;
-    const items = (p.inbound_parcel_items || []) as { condition: string }[];
+    const items = (p.inbound_parcel_items || []) as any[];
     for (const it of items) {
+      const qty = Math.max(0, Number(it.received_qty || 0));
+      cur.goodPiecesCount += qty;
+      if (qty > 0) {
+        const prod = Array.isArray(it.products) ? it.products[0] : it.products;
+        cur.handoffItems.push({
+          productName: prod?.name || 'Item',
+          variantName: prod?.variant_name || null,
+          qty,
+        });
+      }
       if (it.condition === 'pending') cur.pendingCount += 1;
       else if (['short', 'damaged', 'wrong_item'].includes(it.condition)) cur.discrepancyCount += 1;
       else cur.verifiedCount += 1;
@@ -95,13 +87,24 @@ export async function getUnboxOverview(
   }
 
   const packages: InboundPackageSummary[] = (pkgs || []).map((pkg: any) => {
-    const s = statsByPkg.get(pkg.id) || { parcelCount: 0, pendingCount: 0, verifiedCount: 0, discrepancyCount: 0 };
+    const s = statsByPkg.get(pkg.id) || {
+      parcelCount: 0,
+      pendingCount: 0,
+      verifiedCount: 0,
+      discrepancyCount: 0,
+      goodPiecesCount: 0,
+      handoffItems: [],
+    };
     return {
       id: pkg.id,
       phTrackingNo: pkg.ph_tracking_no,
       courier: pkg.courier,
       status: pkg.status,
       warehouseId: pkg.warehouse_id,
+      warehouseCode: pkg.warehouse_id ? whCodeById.get(pkg.warehouse_id) || null : null,
+      handoffStatus: pkg.handoff_status || 'none',
+      transferredTo3cAt: pkg.transferred_to_3c_at || null,
+      transferredTo3cByName: pkg.transferred_to_3c_by_name || null,
       deliveredAt: pkg.delivered_at,
       unboxedAt: pkg.unboxed_at,
       unboxedByName: pkg.unboxed_by_name,
@@ -120,77 +123,6 @@ export async function getUnboxOverview(
 
   const bindablePos = await searchBindablePos(supabase, '', isManagement);
   return { packages, warehouses, bindablePos };
-}
-
-export async function searchBindablePos(
-  supabase: SupabaseClient,
-  query: string,
-  isManagement: boolean
-): Promise<UnboxBindablePo[]> {
-  const { data: openItems, error } = await supabase
-    .from('purchase_order_items')
-    .select(`
-      po_id, expected_qty, received_qty,
-      products(name, variant_name),
-      suppliers(name),
-      purchase_orders!inner(id, created_at, notes, tracking_route, tracking_no, platform_order_no)
-    `)
-    .eq('status', 'pending_receipt')
-    .eq('purchase_orders.tracking_route', 'china_import')
-    .order('created_at', { ascending: false })
-    .limit(200);
-
-  if (error) throw error;
-
-  const q = query.trim().toLowerCase();
-  const byPo = new Map<string, UnboxBindablePo & { names: string[] }>();
-
-  for (const row of openItems || []) {
-    const po: any = Array.isArray(row.purchase_orders) ? row.purchase_orders[0] : row.purchase_orders;
-    if (!po || po.notes === 'STAFF_DRAFT') continue;
-    const rem = Math.max(0, Number(row.expected_qty) - Number(row.received_qty || 0));
-    if (rem <= 0) continue;
-
-    const prod: any = Array.isArray(row.products) ? row.products[0] : row.products;
-    const sup: any = Array.isArray(row.suppliers) ? row.suppliers[0] : row.suppliers;
-    const prodLabel = prod?.variant_name && !String(prod?.name || '').includes(prod.variant_name)
-      ? `${prod?.name} [${prod.variant_name}]`
-      : prod?.name || 'Item';
-
-    const cur: UnboxBindablePo & { names: string[] } = byPo.get(po.id) || {
-      poId: po.id,
-      createdAt: po.created_at,
-      trackingNo: po.tracking_no || null,
-      platformOrderNo: isManagement ? (po.platform_order_no || null) : null,
-      supplierName: isManagement ? (sup?.name || null) : null,
-      itemsSummary: '',
-      openQty: 0,
-      names: [],
-    };
-    cur.openQty += rem;
-    cur.names.push(`${prodLabel} ×${rem}`);
-    byPo.set(po.id, cur);
-  }
-
-  return Array.from(byPo.values())
-    .map((p) => ({
-      poId: p.poId,
-      createdAt: p.createdAt,
-      trackingNo: p.trackingNo,
-      platformOrderNo: p.platformOrderNo,
-      supplierName: p.supplierName,
-      itemsSummary: p.names.slice(0, 3).join(', ') + (p.names.length > 3 ? ` +${p.names.length - 3} more` : ''),
-      openQty: p.openQty,
-    }))
-    .filter((p) => {
-      if (!q) return true;
-      return (
-        p.itemsSummary.toLowerCase().includes(q) ||
-        (p.trackingNo || '').toLowerCase().includes(q) ||
-        (isManagement && (p.platformOrderNo || '').toLowerCase().includes(q))
-      );
-    })
-    .slice(0, 30);
 }
 
 export async function lookupOrStartPackageUnbox(
@@ -219,11 +151,14 @@ export async function lookupOrStartPackageUnbox(
     }
   }
 
-  const [pickerCounts, reservations, variantsMap, signedUrls] = await Promise.all([
+  const [pickerCounts, reservations, variantsMap, signedUrls, whRes] = await Promise.all([
     getRecentPickerCounts(supabase, allProductIds),
     getReservations(supabase, { productIds: allProductIds }),
     leafVariantsOf(supabase, allProductIds),
     signUnboxPaths(supabase, allPaths),
+    raw.package?.warehouse_id
+      ? supabase.from('warehouses').select('code').eq('id', raw.package.warehouse_id).maybeSingle()
+      : Promise.resolve({ data: null }),
   ]);
 
   const parcels: UnboxParcel[] = (raw.parcels || []).map((p: any) => ({
@@ -278,6 +213,10 @@ export async function lookupOrStartPackageUnbox(
       courier: raw.package.courier,
       status: raw.package.status,
       warehouseId: raw.package.warehouse_id || null,
+      warehouseCode: whRes?.data?.code || null,
+      handoffStatus: raw.package.handoff_status || 'none',
+      transferredTo3cAt: raw.package.transferred_to_3c_at || null,
+      transferredTo3cByName: raw.package.transferred_to_3c_by_name || null,
       outerPhotoPath: raw.package.outer_photo_path || null,
       outerPhotoUrl: raw.package.outer_photo_path ? (signedUrls.get(raw.package.outer_photo_path) || null) : null,
       deliveredAt: raw.package.delivered_at || null,
@@ -425,4 +364,17 @@ export async function completePackageUnbox(
     }
   }
   return result;
+}
+
+export async function transferPackage4aTo3c(
+  supabase: SupabaseClient,
+  packageId: string,
+  editor: Editor
+) {
+  const { data, error } = await supabase.rpc('transfer_package_4a_to_3c', {
+    p_package_id: packageId,
+    p_staff_name: editor.name,
+  });
+  if (error) throw error;
+  return data as { package_id: string; transfer_id: string | null; total_pieces: number; item_count: number };
 }
