@@ -587,6 +587,10 @@ receipt). One save:
   honorific, its drafts use the first name + "po", and all 2,009 guessed values were cleared
   (backup local: scripts/reports/2026-12-03-guessed-honorifics-backup.json). The chatbot uses
   Ma'am/Sir only when the customer uses it about themself in the chat.
+  The persona texts had the same guesses ("Si Ma'am Marilyn ay...", drafts "Hi Ma'am Carmen!",
+  tips "Address her using 'Ma'am'"; 2,778 profiles, Lloyd among them): cleaned to the first name,
+  and honorific tips removed (backup local: scripts/reports/2026-12-03-persona-honorific-text-backup.json).
+  The chatbot also strips "Ma'am/Sir + name" and drops honorific tips from any persona text it reads.
 - **Open question for the owners:** should an installment that was delivered
   but still owes count as overdue (payment follow-up, no pitch)? Today only
   lay-aways and installments not yet shipped count. Found 2026-11-25: Marilyn

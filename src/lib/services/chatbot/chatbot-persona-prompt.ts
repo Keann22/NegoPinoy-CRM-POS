@@ -42,14 +42,18 @@ export function buildChatbotPrompt(input: PromptInput): string {
     cust?.paydayPattern ? `Payday=${cust.paydayPattern}` : null,
   ].filter(Boolean);
 
+  // Persona texts written before 2026-12-03 guessed honorifics ("Si Ma'am Marilyn...", tips like
+  // "Address her as Ma'am"); the chatbot copied them (rule 6: never guess). Strip them here too.
+  const noHonorific = (s: string) => s.replace(/\b(?:Ma'?am|Mam|Madam|Sir)\s+(?=[A-Z])/g, '');
+  const tipsWithoutHonorific = (tips: string[]) => tips.filter((t) => !/\b(?:ma'?am|mam|madam|sir)\b/i.test(t));
   const personaLines = cust
     ? [
-        cust.personaSummary ? `- Persona Summary: ${cust.personaSummary}` : null,
+        cust.personaSummary ? `- Persona Summary: ${noHonorific(cust.personaSummary)}` : null,
         cust.interests.length ? `- Interests: ${cust.interests.join(', ')}` : null,
-        cust.lifeClues.length ? `- Life Clues: ${cust.lifeClues.join('; ')}` : null,
-        cust.objectionsAndPainPoints.length ? `- Concerns / Pain Points: ${cust.objectionsAndPainPoints.join('; ')}` : null,
+        cust.lifeClues.length ? `- Life Clues: ${noHonorific(cust.lifeClues.join('; '))}` : null,
+        cust.objectionsAndPainPoints.length ? `- Concerns / Pain Points: ${noHonorific(cust.objectionsAndPainPoints.join('; '))}` : null,
         cust.unboughtInquiries.length ? `- Previously Asked (Unbought): ${cust.unboughtInquiries.join(', ')}` : null,
-        cust.salesTips.length ? `- Sales Tips: ${cust.salesTips.join('; ')}` : null,
+        tipsWithoutHonorific(cust.salesTips).length ? `- Sales Tips: ${noHonorific(tipsWithoutHonorific(cust.salesTips).join('; '))}` : null,
       ].filter(Boolean).join('\n')
     : '';
 
