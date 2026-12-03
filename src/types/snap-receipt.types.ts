@@ -149,3 +149,10 @@ export type DeliverySlipItem = {
   notInListCount: number;
   lines: DeliverySlipLine[];
 };
+
+export type DeliverySlipSuggestion = {
+  productId: string;
+  productName: string;
+  isParent: boolean;
+  onBuyList: boolean;
+};

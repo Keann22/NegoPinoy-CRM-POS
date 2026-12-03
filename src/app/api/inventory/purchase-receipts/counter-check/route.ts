@@ -8,6 +8,7 @@ import {
   type ReceiptLineSplitInput,
 } from '@/lib/services/purchase-receipt-service';
 import { getSignedReceiptPhotos, listReceiptsForCounterCheck } from '@/lib/services/purchase-receipt-check-service';
+import { getSuggestionsForReceiptLines } from '@/lib/services/receipt-suggestion-service';
 import {
   editReceiptLineForOwner,
   resolveReceiptLineForOwner,
@@ -30,6 +31,13 @@ export async function GET(req: Request) {
     if (!editor?.isManagement) return NextResponse.json({ error: 'Owners only' }, { status: 403 });
 
     const { searchParams } = new URL(req.url);
+    const suggestionsFor = searchParams.get('suggestionsFor');
+    if (suggestionsFor) {
+      const suggestionsByLine = await getSuggestionsForReceiptLines(supabase, suggestionsFor, {
+        includeNotInList: true,
+      });
+      return NextResponse.json({ suggestionsByLine });
+    }
     const photoReceiptId = searchParams.get('photoReceiptId');
     if (photoReceiptId) {
       const photos = await getSignedReceiptPhotos(supabase, photoReceiptId);

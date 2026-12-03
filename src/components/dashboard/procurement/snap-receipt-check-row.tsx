@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { PendingProductSearch } from '@/components/dashboard/inventory/pending-product-search';
 import { ReceiptLineSplitForm } from '@/components/dashboard/inventory/receipt-line-split-form';
-import type { SnapReceiptCounterCheckLine, SnapReceiptLineCheckStatus } from '@/types';
+import type { DeliverySlipSuggestion, SnapReceiptCounterCheckLine, SnapReceiptLineCheckStatus } from '@/types';
 import type { LineAction, ReceiptLineSplitInput } from '@/lib/services/purchase-receipt-service';
 
 const peso = (n: number) =>
@@ -45,12 +45,16 @@ function StatusPill({ status, diff }: { status: SnapReceiptLineCheckStatus; diff
 export function SnapReceiptCheckRow({
   line,
   busyKey,
+  suggestions = [],
+  loadingSuggestions = false,
   onEditLine,
   onResolveLine,
   onSplitLine,
 }: {
   line: SnapReceiptCounterCheckLine;
   busyKey: string | null;
+  suggestions?: DeliverySlipSuggestion[];
+  loadingSuggestions?: boolean;
   onEditLine: (lineId: string, qty: number, unitCost: number) => Promise<boolean>;
   onResolveLine: (lineId: string, action: LineAction, productId?: string, qty?: number, unitCost?: number) => Promise<boolean>;
   onSplitLine: (lineId: string, splits: ReceiptLineSplitInput[]) => Promise<boolean>;
@@ -177,38 +181,63 @@ export function SnapReceiptCheckRow({
                   </Button>
                 </div>
               ) : (
-                <div className="flex flex-wrap items-center gap-1">
-                  <div className="w-[180px]">
-                    <PendingProductSearch
-                      label="Match product…"
-                      onProductSelect={(p) =>
-                        setPicked({
-                          id: p.id,
-                          name: p.variant_name && !p.name.includes(p.variant_name) ? `${p.name} [${p.variant_name}]` : p.name,
-                        })
-                      }
-                    />
-                  </div>
-                  {line.boughtQty >= 2 && (
+                <div className="space-y-1.5">
+                  {(loadingSuggestions || suggestions.length > 0) && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="text-[10px] text-slate-400">
+                        {loadingSuggestions ? 'Finding suggestions…' : 'Suggested:'}
+                      </span>
+                      {suggestions.map((s) => (
+                        <button
+                          key={s.productId}
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => setPicked({ id: s.productId, name: s.productName })}
+                          className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-800 hover:bg-indigo-100"
+                        >
+                          <span className="max-w-[160px] truncate">{s.productName}</span>
+                          {s.onBuyList && (
+                            <span className="rounded bg-emerald-100 px-1 text-[9px] font-semibold text-emerald-800">
+                              Buy list
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-1">
+                    <div className="w-[180px]">
+                      <PendingProductSearch
+                        label="Match product…"
+                        onProductSelect={(p) =>
+                          setPicked({
+                            id: p.id,
+                            name: p.variant_name && !p.name.includes(p.variant_name) ? `${p.name} [${p.variant_name}]` : p.name,
+                          })
+                        }
+                      />
+                    </div>
+                    {line.boughtQty >= 2 && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 border-indigo-200 px-2 text-[11px] text-indigo-700 hover:bg-indigo-50"
+                        disabled={isBusy}
+                        onClick={() => setSplitting(true)}
+                      >
+                        Split
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       variant="outline"
-                      className="h-7 border-indigo-200 px-2 text-[11px] text-indigo-700 hover:bg-indigo-50"
+                      className="h-7 px-2 text-[11px]"
                       disabled={isBusy}
-                      onClick={() => setSplitting(true)}
+                      onClick={() => onResolveLine(line.id, 'not_product')}
                     >
-                      Split
+                      Not a product
                     </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-7 px-2 text-[11px]"
-                    disabled={isBusy}
-                    onClick={() => onResolveLine(line.id, 'not_product')}
-                  >
-                    Not a product
-                  </Button>
+                  </div>
                 </div>
               )}
               {line.resolvedByName && (

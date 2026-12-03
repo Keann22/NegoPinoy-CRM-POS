@@ -73,8 +73,11 @@ export function SnapReceiptCheckTab({
     busyKey,
     photosByReceipt,
     loadingPhotoId,
+    suggestionsByReceipt,
+    loadingSuggestionsId,
     load,
     loadPhotos,
+    loadSuggestions,
     toggleChecked,
     editLine,
     resolveLine,
@@ -274,6 +277,9 @@ export function SnapReceiptCheckTab({
               focused={focusedReceiptId === r.id}
               busyKey={busyKey}
               loadingPhoto={loadingPhotoId === r.id}
+              suggestionsByLine={suggestionsByReceipt[r.id] || {}}
+              loadingSuggestions={loadingSuggestionsId === r.id}
+              onLoadSuggestions={() => loadSuggestions(r.id)}
               onOpenPhotos={() => openPhotoModal(r)}
               onOpenStaffSlip={() => setStaffSlip(toStaffSlip(r))}
               onToggleChecked={toggleChecked}

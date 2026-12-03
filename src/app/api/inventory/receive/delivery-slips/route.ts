@@ -4,6 +4,7 @@ import type { DeliverySlipDaysOption } from '@/types';
 import { createClient as createSessionClient } from '@/lib/supabase/server';
 import { staffRolesOf } from '@/lib/auth/staff-roles';
 import { listDeliverySlips } from '@/lib/services/delivery-slip-service';
+import { getSuggestionsForReceiptLines } from '@/lib/services/receipt-suggestion-service';
 
 export const dynamic = 'force-dynamic';
 
@@ -33,6 +34,14 @@ export async function GET(req: Request) {
     if (!allowed) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
     const { searchParams } = new URL(req.url);
+    const suggestionsFor = searchParams.get('suggestionsFor');
+    if (suggestionsFor) {
+      const suggestionsByLine = await getSuggestionsForReceiptLines(supabaseAdmin, suggestionsFor, {
+        includeNotInList: false,
+      });
+      return NextResponse.json({ suggestionsByLine });
+    }
+
     const receiptId = searchParams.get('receiptId') || undefined;
     const rawDays = searchParams.get('days') as DeliverySlipDaysOption | null;
     const days: DeliverySlipDaysOption = rawDays && VALID_DAYS.has(rawDays) ? rawDays : '7';

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useToast } from '@/hooks/use-toast';
 import type {
+  DeliverySlipSuggestion,
   SnapReceiptCounterCheckItem,
   SnapReceiptDaysOption,
   SnapReceiptPhotoSigned,
@@ -18,6 +19,10 @@ export function useSnapReceiptCheck(active: boolean) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [photosByReceipt, setPhotosByReceipt] = useState<Record<string, SnapReceiptPhotoSigned[]>>({});
   const [loadingPhotoId, setLoadingPhotoId] = useState<string | null>(null);
+  const [suggestionsByReceipt, setSuggestionsByReceipt] = useState<
+    Record<string, Record<string, DeliverySlipSuggestion[]>>
+  >({});
+  const [loadingSuggestionsId, setLoadingSuggestionsId] = useState<string | null>(null);
 
   const load = useCallback(
     async (silent = false) => {
@@ -69,6 +74,28 @@ export function useSnapReceiptCheck(active: boolean) {
       }
     },
     [photosByReceipt, toast],
+  );
+
+  const loadSuggestions = useCallback(
+    async (receiptId: string) => {
+      if (suggestionsByReceipt[receiptId]) return;
+      setLoadingSuggestionsId(receiptId);
+      try {
+        const res = await fetch(
+          `/api/inventory/purchase-receipts/counter-check?suggestionsFor=${encodeURIComponent(receiptId)}`,
+          { cache: 'no-store' },
+        );
+        const data = await res.json();
+        if (res.ok && data?.suggestionsByLine) {
+          setSuggestionsByReceipt((prev) => ({ ...prev, [receiptId]: data.suggestionsByLine }));
+        }
+      } catch {
+        // Non-fatal: manual search still works
+      } finally {
+        setLoadingSuggestionsId((prev) => (prev === receiptId ? null : prev));
+      }
+    },
+    [suggestionsByReceipt],
   );
 
   const runPatch = useCallback(
@@ -146,8 +173,11 @@ export function useSnapReceiptCheck(active: boolean) {
     busyKey,
     photosByReceipt,
     loadingPhotoId,
+    suggestionsByReceipt,
+    loadingSuggestionsId,
     load,
     loadPhotos,
+    loadSuggestions,
     toggleChecked,
     editLine,
     resolveLine,

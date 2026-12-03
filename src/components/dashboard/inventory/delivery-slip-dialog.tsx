@@ -9,13 +9,15 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import type { LineAction, ReceiptLineSplitInput } from '@/lib/services/purchase-receipt-service';
-import type { DeliverySlipItem } from '@/types';
+import type { DeliverySlipItem, DeliverySlipSuggestion } from '@/types';
 import { DeliverySlipPaper } from './delivery-slip-paper';
 
 export function DeliverySlipDialog({
   open,
   slip,
   loading = false,
+  suggestionsByLine = {},
+  loadingSuggestions = false,
   onResolveLine,
   onSplitLine,
   resolvingLineId = null,
@@ -24,6 +26,8 @@ export function DeliverySlipDialog({
   open: boolean;
   slip: DeliverySlipItem | null;
   loading?: boolean;
+  suggestionsByLine?: Record<string, DeliverySlipSuggestion[]>;
+  loadingSuggestions?: boolean;
   onResolveLine?: (lineId: string, action: LineAction, productId?: string) => Promise<boolean>;
   onSplitLine?: (lineId: string, splits: ReceiptLineSplitInput[]) => Promise<boolean>;
   resolvingLineId?: string | null;
@@ -47,6 +51,8 @@ export function DeliverySlipDialog({
         ) : slip ? (
           <DeliverySlipPaper
             slip={slip}
+            suggestionsByLine={suggestionsByLine}
+            loadingSuggestions={loadingSuggestions}
             onResolveLine={onResolveLine}
             onSplitLine={onSplitLine}
             resolvingLineId={resolvingLineId}

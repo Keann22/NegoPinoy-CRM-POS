@@ -76,12 +76,20 @@ export async function buildCandidates(
   }
 
   if (supplierId) {
-    const { data: supplierProducts } = await supabase
-      .from('products')
-      .select('id, name, sku, supplier_pricing')
-      .contains('supplier_pricing', [{ supplierId }]);
+    const [{ data: pricedProducts }, { data: directProducts }] = await Promise.all([
+      supabase
+        .from('products')
+        .select('id, name, sku, supplier_pricing')
+        .contains('supplier_pricing', [{ supplierId }])
+        .not('name', 'ilike', '[DELETED]%'),
+      supabase
+        .from('products')
+        .select('id, name, sku, supplier_pricing')
+        .eq('supplier_id', supplierId)
+        .not('name', 'ilike', '[DELETED]%'),
+    ]);
 
-    for (const p of supplierProducts || []) {
+    for (const p of [...(pricedProducts || []), ...(directProducts || [])]) {
       const entry = (p.supplier_pricing || []).find((sp: any) => sp.supplierId === supplierId);
       const existingCode: string | null = entry?.supplierCode || null;
       codeByProduct.set(p.id, existingCode);
@@ -90,7 +98,7 @@ export async function buildCandidates(
         candidates.push({ productId: p.id, productName: p.name, sku: p.sku ?? null, existingCode });
       } else {
         const existing = candidates.find((c) => c.productId === p.id);
-        if (existing) existing.existingCode = existingCode;
+        if (existing && !existing.existingCode && existingCode) existing.existingCode = existingCode;
       }
     }
   }

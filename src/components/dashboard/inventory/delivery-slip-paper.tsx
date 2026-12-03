@@ -2,14 +2,13 @@
 
 import { useRef, useState } from 'react';
 import * as htmlToImage from 'html-to-image';
-import { Copy, Download, Loader2, Printer } from 'lucide-react';
+import { Copy, Download, Printer } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { PendingProductSearch } from '@/components/dashboard/inventory/pending-product-search';
-import { ReceiptLineSplitForm } from '@/components/dashboard/inventory/receipt-line-split-form';
+import { DeliverySlipMatchBar } from '@/components/dashboard/inventory/delivery-slip-match-bar';
 import { useToast } from '@/hooks/use-toast';
 import type { LineAction, ReceiptLineSplitInput } from '@/lib/services/purchase-receipt-service';
-import type { DeliverySlipItem, DeliverySlipLineStatus } from '@/types';
+import type { DeliverySlipItem, DeliverySlipLineStatus, DeliverySlipSuggestion } from '@/types';
 
 const formatPhtDate = (iso: string) =>
   new Date(iso).toLocaleString('en-PH', {
@@ -50,123 +49,17 @@ function LineStatusBadge({
   }
 }
 
-function InlineMatchBar({
-  lineId,
-  lineQty,
-  busy,
-  picked,
-  splitting,
-  canSplit,
-  onPick,
-  onClear,
-  onToggleSplit,
-  onResolve,
-  onSplit,
-}: {
-  lineId: string;
-  lineQty: number;
-  busy: boolean;
-  picked: { id: string; name: string } | undefined;
-  splitting: boolean;
-  canSplit: boolean;
-  onPick: (choice: { id: string; name: string }) => void;
-  onClear: () => void;
-  onToggleSplit: (open: boolean) => void;
-  onResolve: (lineId: string, action: LineAction, productId?: string) => void;
-  onSplit?: (lineId: string, splits: ReceiptLineSplitInput[]) => Promise<boolean>;
-}) {
-  if (splitting && onSplit) {
-    return (
-      <ReceiptLineSplitForm
-        totalQty={lineQty}
-        busy={busy}
-        onConfirm={(splits) => onSplit(lineId, splits)}
-        onCancel={() => onToggleSplit(false)}
-      />
-    );
-  }
-  return (
-    <div
-      data-no-export="true"
-      className="mt-2 flex flex-wrap items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50/70 p-2 font-sans"
-    >
-      {picked ? (
-        <>
-          <span className="max-w-[190px] truncate rounded border bg-white px-2 py-1 text-xs font-medium" title={picked.name}>
-            {picked.name}
-          </span>
-          <Button
-            type="button"
-            size="sm"
-            className="h-7 bg-emerald-600 px-2.5 text-xs text-white hover:bg-emerald-700"
-            disabled={busy}
-            onClick={() => onResolve(lineId, 'product', picked.id)}
-          >
-            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Confirm'}
-          </Button>
-          <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={busy} onClick={onClear}>
-            Change
-          </Button>
-        </>
-      ) : (
-        <div className="w-[195px]">
-          <PendingProductSearch
-            label="Pick the product"
-            onProductSelect={(p) =>
-              onPick({
-                id: p.id,
-                name: p.variant_name && !p.name.includes(p.variant_name) ? `${p.name} [${p.variant_name}]` : p.name,
-              })
-            }
-          />
-        </div>
-      )}
-      {canSplit && onSplit && (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          className="h-7 border-indigo-200 bg-white px-2 text-[11px] text-indigo-700 hover:bg-indigo-50"
-          disabled={busy}
-          title="Split this line into 2 or more products/variants"
-          onClick={() => onToggleSplit(true)}
-        >
-          Split
-        </Button>
-      )}
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        className="h-7 bg-white px-2 text-[11px]"
-        disabled={busy}
-        title="Bag, discount, delivery fee, etc."
-        onClick={() => onResolve(lineId, 'not_product')}
-      >
-        Not a product
-      </Button>
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        className="h-7 bg-white px-2 text-[11px]"
-        disabled={busy}
-        title="We don't have this product yet. The owners will add it."
-        onClick={() => onResolve(lineId, 'not_in_list')}
-      >
-        Not in our list
-      </Button>
-    </div>
-  );
-}
-
 export function DeliverySlipPaper({
   slip,
+  suggestionsByLine = {},
+  loadingSuggestions = false,
   onResolveLine,
   onSplitLine,
   resolvingLineId = null,
 }: {
   slip: DeliverySlipItem;
+  suggestionsByLine?: Record<string, DeliverySlipSuggestion[]>;
+  loadingSuggestions?: boolean;
   onResolveLine?: (lineId: string, action: LineAction, productId?: string) => Promise<boolean>;
   onSplitLine?: (lineId: string, splits: ReceiptLineSplitInput[]) => Promise<boolean>;
   resolvingLineId?: string | null;
@@ -305,13 +198,15 @@ export function DeliverySlipPaper({
                 </div>
 
                 {onResolveLine && line.status === 'unmatched' && (
-                  <InlineMatchBar
+                  <DeliverySlipMatchBar
                     lineId={line.id}
                     lineQty={line.qty}
                     busy={resolvingLineId === line.id}
                     picked={picked[line.id]}
                     splitting={!!splittingIds[line.id]}
                     canSplit={line.qty >= 2}
+                    suggestions={suggestionsByLine[line.id]}
+                    loadingSuggestions={loadingSuggestions}
                     onPick={(choice) => setPicked((prev) => ({ ...prev, [line.id]: choice }))}
                     onClear={() =>
                       setPicked((prev) => {
@@ -342,12 +237,10 @@ export function DeliverySlipPaper({
           <Printer className="mr-1.5 h-4 w-4" /> Print
         </Button>
         <Button type="button" size="sm" variant="outline" onClick={downloadPng} disabled={busy !== null}>
-          {busy === 'download' ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Download className="mr-1.5 h-4 w-4" />}
-          Save PNG
+          <Download className="mr-1.5 h-4 w-4" /> Save PNG
         </Button>
         <Button type="button" size="sm" onClick={copyImage} disabled={busy !== null}>
-          {busy === 'copy' ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Copy className="mr-1.5 h-4 w-4" />}
-          Copy Image
+          <Copy className="mr-1.5 h-4 w-4" /> Copy Image
         </Button>
       </div>
     </div>

@@ -5,7 +5,7 @@ import { CheckCircle2, ChevronDown, ChevronRight, FileText, Image as ImageIcon, 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import type { SnapReceiptCounterCheckItem } from '@/types';
+import type { DeliverySlipSuggestion, SnapReceiptCounterCheckItem } from '@/types';
 import type { LineAction, ReceiptLineSplitInput } from '@/lib/services/purchase-receipt-service';
 import { SnapReceiptCheckRow } from './snap-receipt-check-row';
 
@@ -45,6 +45,9 @@ export function SnapReceiptCheckCard({
   focused,
   busyKey,
   loadingPhoto,
+  suggestionsByLine = {},
+  loadingSuggestions = false,
+  onLoadSuggestions,
   onOpenPhotos,
   onOpenStaffSlip,
   onToggleChecked,
@@ -57,6 +60,9 @@ export function SnapReceiptCheckCard({
   focused: boolean;
   busyKey: string | null;
   loadingPhoto: boolean;
+  suggestionsByLine?: Record<string, DeliverySlipSuggestion[]>;
+  loadingSuggestions?: boolean;
+  onLoadSuggestions?: () => void;
   onOpenPhotos: () => void;
   onOpenStaffSlip: () => void;
   onToggleChecked: (receiptId: string, checked: boolean, note?: string) => Promise<boolean>;
@@ -71,6 +77,11 @@ export function SnapReceiptCheckCard({
   useEffect(() => {
     if (focused) setExpanded(true);
   }, [focused]);
+
+  const hasUnresolved = receipt.summary.unmatched > 0 || receipt.summary.notInList > 0;
+  useEffect(() => {
+    if (expanded && hasUnresolved) onLoadSuggestions?.();
+  }, [expanded, hasUnresolved, onLoadSuggestions]);
 
   const { summary } = receipt;
   const checking = busyKey === `check:${receipt.id}`;
@@ -244,6 +255,8 @@ export function SnapReceiptCheckCard({
                     key={line.id}
                     line={line}
                     busyKey={busyKey}
+                    suggestions={suggestionsByLine[line.id]}
+                    loadingSuggestions={loadingSuggestions}
                     onEditLine={onEditLine}
                     onResolveLine={onResolveLine}
                     onSplitLine={onSplitLine}

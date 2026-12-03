@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, FileText, Loader2, RefreshCw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -8,7 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { useToast } from '@/hooks/use-toast';
 import { useDeliverySlips } from '@/hooks/useDeliverySlips';
 import type { LineAction, ReceiptLineSplitInput } from '@/lib/services/purchase-receipt-service';
-import type { DeliverySlipDaysOption, DeliverySlipItem } from '@/types';
+import type { DeliverySlipDaysOption, DeliverySlipItem, DeliverySlipSuggestion } from '@/types';
 import { DeliverySlipDialog } from './delivery-slip-dialog';
 
 const timeOf = (iso: string) =>
@@ -55,9 +55,34 @@ export function DeliverySlipsSection({
   const [open, setOpen] = useState(true);
   const [activeSlipId, setActiveSlipId] = useState<string | null>(null);
   const [resolvingLineId, setResolvingLineId] = useState<string | null>(null);
+  const [suggestionsBySlip, setSuggestionsBySlip] = useState<Record<string, Record<string, DeliverySlipSuggestion[]>>>({});
+  const [loadingSuggestionsId, setLoadingSuggestionsId] = useState<string | null>(null);
 
   const activeSlip = slips.find((s) => s.id === activeSlipId) || null;
   const totalToMatch = slips.reduce((sum, s) => sum + s.unmatchedCount, 0);
+
+  useEffect(() => {
+    if (!activeSlip || activeSlip.unmatchedCount === 0) return;
+    if (suggestionsBySlip[activeSlip.id]) return;
+    let cancelled = false;
+    setLoadingSuggestionsId(activeSlip.id);
+    fetch(`/api/inventory/receive/delivery-slips?suggestionsFor=${encodeURIComponent(activeSlip.id)}`, {
+      cache: 'no-store',
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (!cancelled && data?.suggestionsByLine) {
+          setSuggestionsBySlip((prev) => ({ ...prev, [activeSlip.id]: data.suggestionsByLine }));
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingSuggestionsId(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSlip, suggestionsBySlip]);
 
   const resolveLine = async (lineId: string, action: LineAction, productId?: string): Promise<boolean> => {
     setResolvingLineId(lineId);
@@ -211,6 +236,8 @@ export function DeliverySlipsSection({
       <DeliverySlipDialog
         open={!!activeSlip}
         slip={activeSlip}
+        suggestionsByLine={activeSlip ? suggestionsBySlip[activeSlip.id] || {} : {}}
+        loadingSuggestions={!!activeSlip && loadingSuggestionsId === activeSlip.id}
         onResolveLine={resolveLine}
         onSplitLine={splitLine}
         resolvingLineId={resolvingLineId}
