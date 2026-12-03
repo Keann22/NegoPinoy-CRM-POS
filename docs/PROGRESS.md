@@ -94,6 +94,8 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **2026-12-03** Messenger AI Copilot accuracy upgrades & alias cleanup (Antigravity, `2d091cd`): improved short model-code matching (`v8`/`v12`/`8l`), expanded thread lookback (24 non-system messages), sharpened multi-order payment & add-on `createNewOrder` rules, added `isValidProductAliasPhrase` hygiene guard (`messenger-learning-service.ts`), hardened replay/Colab retries (`copilot-replay-test.ts`, `copilot-replay-checkpoint.ts`, `colab-llm.ts`), and cleaned `messenger_product_aliases` in Supabase (5 polluted rows deleted, 11 Taglish aliases seeded). Verified `npm run typecheck` and `npm run check:lines`.
+
 - **2026-12-03** Colab notebook picks the strongest model for the GPU (Claude): `scripts/colab/negopinoy-ollama-tunnel.ipynb`,
   MODEL "auto" = qwen2.5:72b on an 80 GB A100, 32b on an L4 / 40 GB A100, 14b on a T4; requests-at-once lowered to
   what fits. Test scripts only (live chatbot stays on Gemini). Colab calls now wait up to 3 min (COLAB_LLM_TIMEOUT_MS).
