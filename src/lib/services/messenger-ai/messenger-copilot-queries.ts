@@ -13,6 +13,7 @@ import type {
   VariantSearchResult,
 } from '@/types';
 import { isActionSuperseded } from './messenger-action-executor';
+import { fetchAllPendingActionRows } from './messenger-card-helpers';
 import { gradeActionFromSales } from './messenger-sales-grader';
 import { buildAccuracySummary, mapAliasRow, mapLessonRow } from './messenger-learning-service';
 
@@ -68,14 +69,9 @@ export function toAction(r: Record<string, unknown>): MessengerAiAction {
 }
 
 export async function getCopilotDashboardData(supabase: SupabaseClient): Promise<MessengerAiDashboardData> {
-  const [rulesRes, pendingRes, reviewedRes, handledRes, statsRes, lessonsRes, aliasesRes] = await Promise.all([
+  const [rulesRes, pendingRows, reviewedRes, handledRes, statsRes, lessonsRes, aliasesRes] = await Promise.all([
     supabase.from('messenger_ai_action_rules').select('*').order('phase').order('action_type'),
-    supabase
-      .from('messenger_ai_actions')
-      .select('*')
-      .in('status', ['pending_confirm', 'auto_applied_pending_check'])
-      .order('created_at', { ascending: false })
-      .limit(250),
+    fetchAllPendingActionRows(supabase),
     supabase
       .from('messenger_ai_actions')
       .select('*')
@@ -129,7 +125,7 @@ export async function getCopilotDashboardData(supabase: SupabaseClient): Promise
     rules,
     accuracyByAction,
     topErrorCategories,
-    pendingActions: (pendingRes.data ?? []).map((r) => toAction(r as Record<string, unknown>)),
+    pendingActions: pendingRows.map((r) => toAction(r)),
     recentReviewed: (reviewedRes.data ?? []).map((r) => toAction(r as Record<string, unknown>)),
     recentHandled: (handledRes.data ?? []).map((r) => toAction(r as Record<string, unknown>)),
     lessons: (lessonsRes.data ?? []).map((r) => mapLessonRow(r as Record<string, unknown>)),
@@ -176,16 +172,10 @@ async function fetchVisibleOpenActions(
   caller: { id: string; isManagement: boolean },
   showAllForManagement: boolean
 ): Promise<MessengerAiAction[]> {
-  const [{ data: ruleRows }, { data: actionRows, error }] = await Promise.all([
+  const [{ data: ruleRows }, actionRows] = await Promise.all([
     supabase.from('messenger_ai_action_rules').select('action_type, show_sales_popup'),
-    supabase
-      .from('messenger_ai_actions')
-      .select('*')
-      .in('status', ['pending_confirm', 'auto_applied_pending_check'])
-      .order('created_at', { ascending: false })
-      .limit(250),
+    fetchAllPendingActionRows(supabase),
   ]);
-  if (error) throw error;
 
   const popupEnabled = new Set(
     (ruleRows ?? []).filter((r) => Boolean(r.show_sales_popup)).map((r) => String(r.action_type))
@@ -216,10 +206,17 @@ async function fetchVisibleOpenActions(
     return new Date(Math.max(...times.map((t) => new Date(t).getTime()))).toISOString();
   };
 
-  // Checked in parallel: the sidebar badge polls this every minute on every open dashboard.
-  const superseded = await Promise.all(
-    candidates.map((a) => (a.status === 'pending_confirm' ? isActionSuperseded(supabase, a, lastMessageAt(a)) : false))
-  );
+  // Checked in bounded batches: the sidebar badge polls this every minute on every open dashboard.
+  const superseded: boolean[] = new Array(candidates.length).fill(false);
+  for (let i = 0; i < candidates.length; i += 25) {
+    const batch = candidates.slice(i, i + 25);
+    const results = await Promise.all(
+      batch.map((a) => (a.status === 'pending_confirm' ? isActionSuperseded(supabase, a, lastMessageAt(a)) : false))
+    );
+    results.forEach((val, idx) => {
+      superseded[i + idx] = val;
+    });
+  }
   const supersededCandidates = candidates.filter((_, i) => superseded[i]);
   const ungradedIds: string[] = [];
   for (const card of supersededCandidates) {

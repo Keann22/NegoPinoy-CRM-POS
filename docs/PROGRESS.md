@@ -94,6 +94,7 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **2026-12-03** Remove 250-item cap on Messenger AI pending checks (Antigravity, uncommitted): replaced `.limit(250)` in `messenger-copilot-queries.ts` and `messenger-sales-grader.ts` with `fetchAllPendingActionRows` (1,000-row `.range()` pagination in `messenger-card-helpers.ts`) so pending checks keep piling past 250 and 1,000; batched `isActionSuperseded` in chunks of 25; added `Show 60 more` / `Show all` progressive rendering in `messenger-ai-queue-panel.tsx`. Verified `npm run typecheck` and `npm run check:lines`.
 - **2026-12-03** Honorifics never guessed (Claude): persona builder no longer saves a guessed Ma'am/Sir on the
   customer; 2,009 guessed values cleared (they came back with the PSID-linked personas). Replay 2026-12-03:
   good 80% (63% Dec 1), but chats with and without a persona scored the same.

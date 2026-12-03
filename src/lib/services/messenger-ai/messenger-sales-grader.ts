@@ -9,6 +9,7 @@ import type {
   ShipHoldPayload,
 } from '@/types';
 import { toAction } from './messenger-copilot-queries';
+import { fetchAllPendingActionRows } from './messenger-card-helpers';
 import { computePayloadDiff, recordReviewLearning } from './messenger-learning-service';
 
 export interface SalesGradeResult {
@@ -398,15 +399,9 @@ export async function gradePendingChecksFromSales(
   supabase: SupabaseClient,
   actorName: string
 ): Promise<SalesGradeResult> {
-  const { data: rows, error } = await supabase
-    .from('messenger_ai_actions')
-    .select('*')
-    .eq('status', 'pending_confirm')
-    .order('created_at', { ascending: false })
-    .limit(250);
-  if (error) throw error;
+  const rows = await fetchAllPendingActionRows(supabase, ['pending_confirm']);
 
-  const actions = (rows ?? []).map((r) => toAction(r as Record<string, unknown>));
+  const actions = rows.map((r) => toAction(r));
   if (actions.length === 0) return { checked: 0, matchedCorrect: 0, matchedEdited: 0, skipped: 0 };
 
   const logIds = [...new Set(actions.flatMap((a) => a.sourceLogIds))];

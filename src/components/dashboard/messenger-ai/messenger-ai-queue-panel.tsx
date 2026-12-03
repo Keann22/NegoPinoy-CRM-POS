@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import { CheckCircle2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
 import type {
   CopilotActionPayload,
@@ -58,6 +59,7 @@ export function MessengerAiQueuePanel({
 }: MessengerAiQueuePanelProps) {
   const { toast } = useToast();
   const [filter, setFilter] = useState<QueueFilterKey>('all');
+  const [displayLimit, setDisplayLimit] = useState(60);
   const [editing, setEditing] = useState<{ action: MessengerAiAction; payload: CopilotActionPayload } | null>(null);
   const [rejecting, setRejecting] = useState<MessengerAiAction | null>(null);
 
@@ -151,18 +153,40 @@ export function MessengerAiQueuePanel({
           <p className="text-xs text-muted-foreground max-w-md mx-auto">{emptyHint}</p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {visible.map((a) => (
-            <MessengerAiActionCard
-              key={a.id}
-              action={a}
-              busy={busyId === a.id}
-              onConfirm={(p) => void handleConfirm(a, p)}
-              onEdit={(p) => setEditing({ action: a, payload: p })}
-              onReject={() => setRejecting(a)}
-              onHandled={(reason) => void handleHandled(a, reason)}
-            />
-          ))}
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {visible.slice(0, displayLimit).map((a) => (
+              <MessengerAiActionCard
+                key={a.id}
+                action={a}
+                busy={busyId === a.id}
+                onConfirm={(p) => void handleConfirm(a, p)}
+                onEdit={(p) => setEditing({ action: a, payload: p })}
+                onReject={() => setRejecting(a)}
+                onHandled={(reason) => void handleHandled(a, reason)}
+              />
+            ))}
+          </div>
+          {visible.length > displayLimit && (
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setDisplayLimit((n) => n + 60)}
+              >
+                Show 60 more ({visible.length - displayLimit} remaining)
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setDisplayLimit(visible.length)}
+              >
+                Show all ({visible.length})
+              </Button>
+            </div>
+          )}
         </div>
       )}
 

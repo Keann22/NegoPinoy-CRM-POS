@@ -237,3 +237,28 @@ export async function findExtraCopilotOrders(
 
   return { orders, salesNames };
 }
+
+/**
+ * Fetches all pending `messenger_ai_actions` rows without hitting the 250-row or
+ * PostgREST 1,000-row per-request cap, ordered newest first.
+ */
+export async function fetchAllPendingActionRows(
+  supabase: SupabaseClient,
+  statuses: string[] = ['pending_confirm', 'auto_applied_pending_check']
+): Promise<Array<Record<string, unknown>>> {
+  const pageSize = 1000;
+  const all: Array<Record<string, unknown>> = [];
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await supabase
+      .from('messenger_ai_actions')
+      .select('*')
+      .in('status', statuses)
+      .order('created_at', { ascending: false })
+      .range(from, from + pageSize - 1);
+    if (error) throw error;
+    const rows = (data ?? []) as Array<Record<string, unknown>>;
+    all.push(...rows);
+    if (rows.length < pageSize) break;
+  }
+  return all;
+}
