@@ -165,7 +165,7 @@ export function SnapReceiptCheckRow({
                 />
               ) : picked ? (
                 <div className="flex flex-wrap items-center gap-1">
-                  <span className="max-w-[180px] truncate rounded border bg-white px-2 py-0.5 text-xs" title={picked.name}>
+                  <span className="max-w-full break-words whitespace-normal rounded border bg-white px-2 py-0.5 text-xs leading-snug">
                     {picked.name}
                   </span>
                   <Button
@@ -193,11 +193,11 @@ export function SnapReceiptCheckRow({
                           type="button"
                           disabled={isBusy}
                           onClick={() => setPicked({ id: s.productId, name: s.productName })}
-                          className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-800 hover:bg-indigo-100"
+                          className="inline-flex max-w-full items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-left text-[11px] font-medium leading-snug text-indigo-800 hover:bg-indigo-100"
                         >
-                          <span className="max-w-[160px] truncate">{s.productName}</span>
+                          <span className="break-words whitespace-normal">{s.productName}</span>
                           {s.onBuyList && (
-                            <span className="rounded bg-emerald-100 px-1 text-[9px] font-semibold text-emerald-800">
+                            <span className="shrink-0 rounded bg-emerald-100 px-1 text-[9px] font-semibold text-emerald-800">
                               Buy list
                             </span>
                           )}

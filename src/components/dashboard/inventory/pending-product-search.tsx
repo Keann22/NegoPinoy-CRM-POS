@@ -95,7 +95,7 @@ export function PendingProductSearch({
                     }}
                     className="flex items-center justify-between gap-2"
                   >
-                    <span className="truncate">{p.name}</span>
+                    <span className="break-words whitespace-normal leading-snug">{p.name}</span>
                     {p.isParent && (
                       <span className="shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
                         Main · splits variants

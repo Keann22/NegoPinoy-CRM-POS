@@ -63,16 +63,16 @@ export function DeliverySlipMatchBar({
               type="button"
               disabled={busy}
               onClick={() => onPick({ id: s.productId, name: s.productName })}
-              className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-white px-2 py-0.5 text-[11px] font-medium text-indigo-800 hover:bg-indigo-50"
+              className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-left text-[11px] font-medium leading-snug text-indigo-800 hover:bg-indigo-50"
             >
-              <span className="max-w-[200px] truncate">{s.productName}</span>
+              <span className="break-words whitespace-normal">{s.productName}</span>
               {s.onBuyList && (
-                <span className="rounded bg-emerald-100 px-1 text-[9px] font-semibold text-emerald-800">
+                <span className="shrink-0 rounded bg-emerald-100 px-1 text-[9px] font-semibold text-emerald-800">
                   Buy list
                 </span>
               )}
               {s.isParent && (
-                <span className="rounded bg-indigo-100 px-1 text-[9px] font-semibold text-indigo-700">
+                <span className="shrink-0 rounded bg-indigo-100 px-1 text-[9px] font-semibold text-indigo-700">
                   Main
                 </span>
               )}
@@ -84,7 +84,7 @@ export function DeliverySlipMatchBar({
       <div className="flex flex-wrap items-center gap-1.5">
         {picked ? (
           <>
-            <span className="max-w-[210px] truncate rounded border bg-white px-2 py-1 text-xs font-medium" title={picked.name}>
+            <span className="max-w-full break-words whitespace-normal rounded border bg-white px-2 py-1 text-xs font-medium leading-snug">
               {picked.name}
             </span>
             <Button

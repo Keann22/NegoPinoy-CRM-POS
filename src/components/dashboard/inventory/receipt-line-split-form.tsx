@@ -71,8 +71,8 @@ export function ReceiptLineSplitForm({
           <div key={row.key} className="flex flex-wrap items-center gap-1.5">
             <div className="min-w-[175px] flex-1">
               {row.productId ? (
-                <div className="flex items-center gap-1">
-                  <span className="max-w-[180px] truncate rounded border bg-white px-2 py-1 font-medium" title={row.productName}>
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="max-w-full break-words whitespace-normal rounded border bg-white px-2 py-1 font-medium leading-snug">
                     {row.productName}
                   </span>
                   <button
