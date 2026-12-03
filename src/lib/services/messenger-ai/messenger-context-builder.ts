@@ -13,6 +13,7 @@ import type {
   VariantSearchResult,
 } from '@/types';
 import { findExtraCopilotOrders } from './messenger-card-helpers';
+import { isValidProductAliasPhrase } from './messenger-learning-service';
 import { loadCustomerPhase2Context } from './messenger-phase2-context';
 
 export class CopilotError extends Error {
@@ -168,7 +169,7 @@ function normTokens(s: string): string[] {
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, ' ')
     .split(/\s+/)
-    .filter((w) => w.length >= 3);
+    .filter((w) => w.length >= 3 || /^(?:[a-z]\d|\d[a-z])$/.test(w));
 }
 
 export async function buildBurstContext(
@@ -190,7 +191,7 @@ export async function buildBurstContext(
         .select('id, full_name, mobile_number, address_line, city, province, store_credit, assigned_agent_id, assigned_agent_name')
         .eq('psid', burst.psid)
         .maybeSingle(),
-      threadQuery.order('created_at', { ascending: false }).limit(16),
+      threadQuery.order('created_at', { ascending: false }).limit(32),
       supabase
         .from('messenger_product_aliases')
         .select('phrase_normalized, product_id, product_name, hit_count')
@@ -275,13 +276,20 @@ export async function buildBurstContext(
     openOrderIds
   );
 
-  const threadSearchText = (threadRows ?? []).slice(0, 8).map((t) => String(t.message_text || '')).join('\n');
+  const cleanThreadRows = (threadRows ?? []).filter((t) => !isMetaSystemNotice(String(t.message_text || ''))).slice(0, 24);
+  const threadSearchText = cleanThreadRows.map((t) => String(t.message_text || '')).join('\n');
   const lowerBurst = burst.chatExcerpt.toLowerCase();
   const lowerCombined = `${lowerBurst}\n${threadSearchText.toLowerCase()}`;
-  const allAliases = (aliasRows ?? []) as Array<{ phrase_normalized: string; product_id: string; product_name: string }>;
-  const burstAliases = allAliases.filter((a) => lowerBurst.includes(a.phrase_normalized.toLowerCase()));
+  const allAliases = ((aliasRows ?? []) as Array<{ phrase_normalized: string; product_id: string; product_name: string }>).filter(
+    (a) => isValidProductAliasPhrase(a.phrase_normalized)
+  );
+  const matchesAlias = (text: string, phrase: string): boolean => {
+    const p = phrase.trim().toLowerCase();
+    return p.length <= 3 ? new RegExp(`\\b${p}\\b`, 'i').test(text) : text.includes(p);
+  };
+  const burstAliases = allAliases.filter((a) => matchesAlias(lowerBurst, a.phrase_normalized));
   const threadAliases = allAliases.filter(
-    (a) => !lowerBurst.includes(a.phrase_normalized.toLowerCase()) && lowerCombined.includes(a.phrase_normalized.toLowerCase())
+    (a) => !matchesAlias(lowerBurst, a.phrase_normalized) && matchesAlias(lowerCombined, a.phrase_normalized)
   );
   const matchedAliases = [...burstAliases, ...threadAliases]
     .slice(0, 8)
@@ -297,9 +305,11 @@ export async function buildBurstContext(
     .filter((p) => !parentIds.has(p.id))
     .map((p) => {
       const nameLow = p.name.toLowerCase();
+      const nameTokenSet = new Set(nameLow.replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean));
+      const hasToken = (t: string) => (t.length < 3 ? nameTokenSet.has(t) : nameLow.includes(t));
       let score = aliasIds.has(p.id) ? 50 : 0;
-      for (const t of burstTokens) if (nameLow.includes(t)) score += 6;
-      for (const t of threadTokens) if (nameLow.includes(t)) score += 3;
+      for (const t of burstTokens) if (hasToken(t)) score += t.length < 3 ? 10 : 6;
+      for (const t of threadTokens) if (hasToken(t)) score += t.length < 3 ? 5 : 3;
       const shelf = shelfNumberOf({ shelf_stock: p.shelf_stock, stock_level: p.stock_level }, 0);
       if (shelf > 0) score += 1;
       return {
@@ -356,7 +366,7 @@ export async function buildBurstContext(
     createdAt: String(r.created_at),
   }));
 
-  const recentThread = [...(threadRows ?? [])]
+  const recentThread = [...cleanThreadRows]
     .reverse()
     .map((m) => ({
       senderType: String(m.sender_type || 'customer'),

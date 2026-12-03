@@ -6,6 +6,7 @@ import type {
 } from '@/types';
 import { CopilotError, type BurstContext } from './messenger-context-builder';
 import { parseAnalyzedPayload } from './messenger-payload-parser';
+import { callColabChatJson, isColabLlmEnabled } from '@/lib/ai/colab-llm';
 
 export interface AnalyzedBurstAction {
   actionType: MessengerAiActionType | 'none';
@@ -120,9 +121,11 @@ ${
 
 CRITICAL RULES:
 1. If the customer is ONLY asking price/availability without confirming an order, change, cancel, hold, payment, complaint, or reply, return action_type="none".
-1b. NEW ORDER (createNewOrder=true) only when the customer clearly says they are buying ("order ko po", "kukunin ko", "mine", "pa-order", "game", or sends their name + address + number for an order). Naming a product, sending a product photo, asking "magkano / available / pwede installment?", or "how to order?" is NOT an order: return action_type="none" and let sales answer. When the customer confirms ("Yes, proceed", "sige order ko") or sends their shipping address/phone, check RECENT THREAD CONTEXT to extract the exact product(s) they agreed to buy. Never return order_edit_items with an empty items array — if no concrete item is identifiable, return action_type="none".
+1b. NEW ORDER (use action_type="order_edit_items" with createNewOrder=true) only when the customer clearly says they are buying ("order ko po", "kukunin ko", "mine", "pa-order", "game", or sends their name + address + number for an order). Naming a product, sending a product photo, asking "magkano / available / pwede installment?", or "how to order?" is NOT an order: return action_type="none" and let sales answer. When the customer confirms ("Yes, proceed", "sige order ko") or sends their shipping address/phone, check RECENT THREAD CONTEXT to extract the exact product(s) they agreed to buy. Never return order_edit_items with an empty items array — if no concrete item is identifiable, return action_type="none".
 1c. INQUIRY & CONDITIONAL GUARD: Asking which items are ready to ship ("ano po ready na ma-ship?"), asking if an order can be combined without confirming a date, or conditionally asking to reserve/pay later when OPEN ORDERS is empty ("pwede ba sa Dec 4 pag nag-pension?") is NOT an order edit or payment_promise — return action_type="none".
-2. MULTI-ORDER RULE: If customer has 2+ open orders and it's unclear which order they mean, set ambiguous_order=true and still pick your best guess in orderId. For add-ons ("pahabol", "dagdag"): if their only open order is already Packed/For Shipping or an older Lay-away and they want a new COD item, set createNewOrder=true.
+2. MULTI-ORDER & ADD-ON RULE:
+   - For payment_proof when the customer has 2+ open orders without naming one: first check if totalAmount matches an open order's exact balanceDue or totalAmount (within ₱10) — if uniquely matched, pick that orderId (ambiguous_order=false); if chat says "layaway"/"hulog"/"hulugan", prefer their open Lay-away order over COD; otherwise pick the newest unpaid order with ambiguous_order=true.
+   - For add-ons ("kuha", "dagdag", "isabay", "pahabol"): if their open order is already Packed/For Shipping or printed=true, OR uses a different payment method (e.g., open order is Lay-away and they ask "pde cod?"), set createNewOrder=true and order_id=null. Otherwise if unsure which open order they mean, set ambiguous_order=true and pick your best guess in orderId.
 3. For payment_proof: ONLY return payment_proof if a REAL payment receipt screenshot is visible OR the text states an explicit peso amount/reference number. Never trigger payment_proof on product photos, chat screenshots, or unloaded images with no amount (if they just say "nagbayad na po" with no visible receipt and no amount, return action_type="none"). Read totalAmount, 13-digit referenceNumber, ocrText snippet (incl. receiver phone), and split shares across open orders if mentioned.
 4. For waiting_prompt_reply: ONLY match if OPEN WAITING PROMPTS has an active prompt for this customer/order; reuse its exact promptId and one of its allowedChoices.
 5. For damage_or_complaint: match against delivered/shipped/open order items ("basag", "sira", "kulang", "maling item").
@@ -158,8 +161,9 @@ export async function analyzeMessengerBurst(
   ctx: BurstContext,
   enabledTypes: MessengerAiActionType[]
 ): Promise<AnalyzedBurstAction> {
+  const useColab = isColabLlmEnabled();
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new CopilotError('GEMINI_API_KEY is not configured on the server.', 500);
+  if (!useColab && !apiKey) throw new CopilotError('GEMINI_API_KEY is not configured on the server.', 500);
   if (enabledTypes.length === 0) {
     return { actionType: 'none', confidence: 0, ambiguousOrder: false, orderId: null, aiReasoning: 'No enabled actions.', summaryTaglish: '', draftReply: null, proposedPayload: null };
   }
@@ -173,7 +177,15 @@ export async function analyzeMessengerBurst(
   const backoffs = [1500, 4000];
   let rawText: string | undefined;
 
-  for (let attempt = 0; attempt < 3; attempt++) {
+  if (useColab) {
+    rawText = await callColabChatJson({
+      promptText,
+      inlineImageBase64: inlineImg?.data,
+      temperature: 0.15,
+      maxTokens: 2048,
+    });
+  } else {
+    for (let attempt = 0; attempt < 3; attempt++) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 28_000);
     try {
@@ -219,6 +231,7 @@ export async function analyzeMessengerBurst(
     } finally {
       clearTimeout(timer);
     }
+    }
   }
 
   if (!rawText) {
@@ -226,7 +239,12 @@ export async function analyzeMessengerBurst(
   }
 
   const parsed = JSON.parse(rawText) as Record<string, unknown>;
-  const rawType = String(parsed.action_type || 'none');
+  let rawType = String(parsed.action_type || 'none').trim().toLowerCase();
+  if ((rawType === 'new_order' || rawType === 'create_order') && enabledTypes.includes('order_edit_items')) {
+    rawType = 'order_edit_items';
+    if (!parsed.payload || typeof parsed.payload !== 'object') parsed.payload = {};
+    (parsed.payload as Record<string, unknown>).createNewOrder = true;
+  }
   if (rawType === 'none' || !enabledTypes.includes(rawType as MessengerAiActionType)) {
     return {
       actionType: 'none',

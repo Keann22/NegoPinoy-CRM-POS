@@ -68,6 +68,17 @@ export function computePayloadDiff(
   return Array.from(diffs);
 }
 
+const SHORT_MODEL_CODE_RE = /^(?:[a-z]\d{1,2}|\d{1,2}[a-z])$/i;
+const GENERIC_ALIAS_RE =
+  /^(confirm|ok|okay|yes|opo|cod(\s+n\s*lng\s*po)?|\d+\s*-?\s*(black|white|green|blue|red|pink|beige|gray|grey|silver|gold))$/i;
+
+/** Guards `messenger_product_aliases` against generic words, color-only strings, and long sentences. */
+export function isValidProductAliasPhrase(raw: string): boolean {
+  const p = raw.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!p || p.split(' ').length > 8 || GENERIC_ALIAS_RE.test(p)) return false;
+  return p.length >= 4 || SHORT_MODEL_CODE_RE.test(p);
+}
+
 export async function learnProductAliases(
   supabase: SupabaseClient,
   payload: OrderEditItemsPayload,
@@ -75,7 +86,7 @@ export async function learnProductAliases(
 ) {
   for (const item of payload.items) {
     const phrase = String(item.phraseUsed || '').trim().toLowerCase().replace(/\s+/g, ' ');
-    if (!phrase || phrase.length < 3 || !item.productId) continue;
+    if (!isValidProductAliasPhrase(phrase) || !item.productId) continue;
 
     // Never store a parent product as an alias.
     const { data: children } = await supabase

@@ -5,41 +5,50 @@
  *
  * Usage: .\node_modules\.bin\tsx.cmd scripts\copilot-replay-test.ts [--days=60] [--per=60] [--controls=60] [--concurrency=4]
  */
+import dns from 'node:dns';
+import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
+dns.setDefaultResultOrder('ipv4first');
+net.setDefaultAutoSelectFamily(false);
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { loadSharedCatalogSnapshot } from '../src/lib/services/customers/customer-profile-context';
 import { analyzeMessengerBurst } from '../src/lib/services/messenger-ai/messenger-ai-analyzer';
 import { buildBurstContext, type ReadyMessageBurst } from '../src/lib/services/messenger-ai/messenger-context-builder';
 import { isMetaSystemNotice } from '../src/lib/meta-system-notice';
+import { assertBulkLlmAllowed, getColabLlmConfig } from '../src/lib/ai/colab-llm';
 import type { MessengerAiActionType } from '../src/types';
 import {
-  gradeReplayCase,
-  renderReplayMarkdown,
-  type ReplayBucket,
-  type ReplayCase,
-  type ReplayGroundTruthItem,
-  type ReplayOutcome,
+  gradeReplayCase, renderReplayMarkdown,
+  type ReplayBucket, type ReplayCase, type ReplayGroundTruthItem, type ReplayOutcome,
 } from './copilot-replay-grader';
+import { appendOutcome, loadCheckpoint, saveCasesSnapshot } from './copilot-replay-checkpoint';
 
 for (const line of fs.readFileSync('.env.local', 'utf8').split(/\r?\n/)) {
   const m = line.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
   if (m && !process.env[m[1]]) process.env[m[1]] = m[2].trim().replace(/^["']|["']$/g, '');
 }
 
-const arg = (name: string, fallback: string) =>
-  process.argv.find((a) => a.startsWith(`--${name}=`))?.split('=')[1] ?? fallback;
+const arg = (name: string, fallback: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.split('=')[1] ?? fallback;
 
 const DAYS = Number(arg('days', '60'));
 const PER = Number(arg('per', '60'));
 const CONTROLS = Number(arg('controls', '60'));
 const ONLY = arg('only', '');
+const SKIP = new Set(arg('skip', '').split(',').map((s) => s.trim()).filter(Boolean));
+const RESUME = process.argv.includes('--resume');
+const wantBucket = (b: ReplayBucket) => (!ONLY || ONLY === b) && !SKIP.has(b);
 const CONCURRENCY = Math.max(1, Math.min(6, Number(arg('concurrency', '4'))));
 const OUT_BASE = arg('out', `scripts/reports/${new Date().toISOString().slice(0, 10)}-copilot-replay-60d`);
 
-const sb = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, {
-  auth: { persistSession: false },
-});
+const retryFetch: typeof fetch = async (input, init) => {
+  for (let i = 0; i < 4; i++) {
+    try { return await fetch(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(4500) }); }
+    catch (e) { if (i === 3 || init?.signal?.aborted) throw e; await sleep(300); }
+  }
+  throw new Error('retryFetch exhausted');
+};
+const sb = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { persistSession: false }, global: { fetch: retryFetch } });
 
 const TRIVIAL_SET = new Set(['ok', 'okay', 'po', 'ty', 'thank you', 'thanks', 'salamat', 'noted', 'oo', 'yes', 'amen']);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -53,15 +62,9 @@ const BUCKET_KEYWORDS: Partial<Record<ReplayBucket, RegExp>> = {
 
 async function isUrlAlive(url: string | null | undefined): Promise<boolean> {
   if (!url || !/^https?:\/\//i.test(url)) return false;
-  try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 3500);
-    const res = await fetch(url, { method: 'HEAD', signal: ctrl.signal });
-    clearTimeout(t);
-    return res.ok;
-  } catch {
-    return false;
-  }
+  if (url.includes('supabase.co/storage')) return true;
+  try { return (await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(1500) })).ok; }
+  catch { return false; }
 }
 
 async function buildBurstBeforeEvent(
@@ -81,7 +84,7 @@ async function buildBurstBeforeEvent(
     .lte('created_at', eventAt)
     .order('created_at', { ascending: true })
     .limit(60);
-  if (error) throw error;
+  if (error) return null;
 
   const custMsgs = (logs ?? [])
     .map((l) => {
@@ -121,8 +124,12 @@ async function buildBurstBeforeEvent(
   const slice = chosen.slice(-8);
   let attachmentUrl = [...slice].reverse().find((m) => Boolean(m.imageUrl))?.imageUrl ?? null;
   if (bucket === 'payment_proof') {
-    if (attachmentUrl && !(await isUrlAlive(attachmentUrl))) attachmentUrl = null;
-    if (!attachmentUrl && fallbackProofUrl && (await isUrlAlive(fallbackProofUrl))) attachmentUrl = fallbackProofUrl;
+    if (fallbackProofUrl && fallbackProofUrl.includes('supabase.co/storage')) {
+      attachmentUrl = fallbackProofUrl;
+    } else {
+      if (attachmentUrl && !(await isUrlAlive(attachmentUrl))) attachmentUrl = null;
+      if (!attachmentUrl && fallbackProofUrl && (await isUrlAlive(fallbackProofUrl))) attachmentUrl = fallbackProofUrl;
+    }
     const hasTextSignal = slice.some((m) => kw!.test(m.text) && /\d/.test(m.text));
     if (!attachmentUrl && !hasTextSignal) return null;
   }
@@ -151,14 +158,8 @@ async function samplePositiveCases(sinceIso: string): Promise<ReplayCase[]> {
   const countBucket = (b: ReplayBucket) => cases.filter((c) => c.bucket === b).length;
 
   const tryAdd = async (
-    bucket: ReplayBucket,
-    psid: string | null | undefined,
-    customerId: string | null,
-    customerName: string | null,
-    eventAt: string,
-    gt: ReplayCase['groundTruth'],
-    dedupeId: string,
-    fallbackProofUrl?: string | null
+    bucket: ReplayBucket, psid: string | null | undefined, customerId: string | null, customerName: string | null,
+    eventAt: string, gt: ReplayCase['groundTruth'], dedupeId: string, fallbackProofUrl?: string | null
   ) => {
     if (!psid || seenKey.has(`${bucket}:${dedupeId}`)) return;
     const built = await buildBurstBeforeEvent(sb, psid, eventAt, bucket, fallbackProofUrl);
@@ -168,7 +169,7 @@ async function samplePositiveCases(sinceIso: string): Promise<ReplayCase[]> {
   };
 
   // 1. payment_proof (dedupe by payment.id, name-fallback PSID, and saved proof_url fallback)
-  if (!ONLY || ONLY === 'payment_proof') {
+  if (wantBucket('payment_proof')) {
     const { data: pays } = await sb
       .from('payments')
       .select('id, order_id, amount, payment_method, reference_number, proof_url, created_at, orders(id, customer_id, customers(id, full_name, psid))')
@@ -198,9 +199,18 @@ async function samplePositiveCases(sinceIso: string): Promise<ReplayCase[]> {
       return found;
     };
 
+    const sortedPays = [...(pays ?? [])].sort((a, b) => {
+      const oa = Array.isArray(a.orders) ? a.orders[0] : a.orders;
+      const ca = oa ? (Array.isArray(oa.customers) ? oa.customers[0] : oa.customers) : null;
+      const ob = Array.isArray(b.orders) ? b.orders[0] : b.orders;
+      const cb = ob ? (Array.isArray(ob.customers) ? ob.customers[0] : ob.customers) : null;
+      return (cb?.psid ? 1 : 0) - (ca?.psid ? 1 : 0);
+    });
     const proofFallbacks: Array<{ p: NonNullable<typeof pays>[number]; c: { id?: string; full_name?: string; psid?: string } | null; psid: string | null }> = [];
-    for (const p of pays ?? []) {
+    for (let i = 0; i < sortedPays.length; i++) {
+      const p = sortedPays[i];
       if (countBucket('payment_proof') >= PER) break;
+      if ((i + 1) % 50 === 0) console.log(`  sampling payment_proof ${i + 1}/${sortedPays.length} (found ${countBucket('payment_proof')})...`);
       const o = Array.isArray(p.orders) ? p.orders[0] : p.orders;
       const c = o ? (Array.isArray(o.customers) ? o.customers[0] : o.customers) : null;
       const psid = await resolvePsid(c);
@@ -246,7 +256,7 @@ async function samplePositiveCases(sinceIso: string): Promise<ReplayCase[]> {
   }
 
   // 2. new_order
-  if (!ONLY || ONLY === 'new_order') {
+  if (wantBucket('new_order')) {
     const { data: newOrds } = await sb
       .from('orders')
       .select('id, customer_id, created_at, customers(id, full_name, psid), order_items(product_id, product_name, quantity)')
@@ -276,7 +286,7 @@ async function samplePositiveCases(sinceIso: string): Promise<ReplayCase[]> {
     { status: 'Marked Not Ready to Ship', bucket: 'order_hold_or_reschedule' },
     { status: 'Cancelled', bucket: 'order_cancel' },
     { status: 'Marked for bus shipping', bucket: 'bus_shipping_request' },
-  ].filter((lb) => !ONLY || ONLY === lb.bucket);
+  ].filter((lb) => wantBucket(lb.bucket));
 
   for (const lb of logBuckets) {
     const { data: logs } = await sb
@@ -322,21 +332,10 @@ async function samplePositiveCases(sinceIso: string): Promise<ReplayCase[]> {
         holdCheckOn = hold?.check_on ? String(hold.check_on) : null;
       }
 
-      await tryAdd(
-        lb.bucket,
-        cust.psid,
-        ord?.customer_id ?? null,
-        cust.full_name,
-        String(l.created_at),
-        {
-          eventAt: String(l.created_at),
-          orderId: String(l.order_id),
-          items: lb.bucket === 'order_edit_items' ? ord?.items : undefined,
-          holdCheckOn,
-          summary: `${lb.status} on #${String(l.order_id).slice(0, 7).toUpperCase()}${holdCheckOn ? ` (check_on ${holdCheckOn})` : ''}`,
-        },
-        String(l.order_id)
-      );
+      await tryAdd(lb.bucket, cust.psid, ord?.customer_id ?? null, cust.full_name, String(l.created_at), {
+        eventAt: String(l.created_at), orderId: String(l.order_id), items: lb.bucket === 'order_edit_items' ? ord?.items : undefined,
+        holdCheckOn, summary: `${lb.status} on #${String(l.order_id).slice(0, 7).toUpperCase()}${holdCheckOn ? ` (check_on ${holdCheckOn})` : ''}`,
+      }, String(l.order_id));
     }
   }
 
@@ -381,14 +380,8 @@ async function sampleNegativeControls(sinceIso: string): Promise<ReplayCase[]> {
     if (!built) continue;
     seenPsid.add(psid);
     controls.push({
-      id: `no_action:${psid.slice(-6)}`,
-      bucket: 'no_action',
-      psid,
-      customerId: String(cust.id),
-      customerName: String(cust.full_name || 'Customer'),
-      burst: built.burst,
-      asOfIso: built.asOfIso,
-      groundTruth: { eventAt: String(r.created_at), summary: 'Inquiry only (no order/payment change within 48h)' },
+      id: `no_action:${psid.slice(-6)}`, bucket: 'no_action', psid, customerId: String(cust.id), customerName: String(cust.full_name || 'Customer'),
+      burst: built.burst, asOfIso: built.asOfIso, groundTruth: { eventAt: String(r.created_at), summary: 'Inquiry only (no order/payment change within 48h)' },
     });
   }
   return controls;
@@ -396,46 +389,59 @@ async function sampleNegativeControls(sinceIso: string): Promise<ReplayCase[]> {
 
 (async () => {
   const sinceIso = new Date(Date.now() - DAYS * 86_400_000).toISOString();
-  console.log(`Sampling cases from last ${DAYS} days (per=${PER}, controls=${CONTROLS})...`);
-  const [posCases, negCases, catalog, { data: ruleRows }] = await Promise.all([
-    samplePositiveCases(sinceIso),
-    CONTROLS > 0 ? sampleNegativeControls(sinceIso) : Promise.resolve([]),
-    loadSharedCatalogSnapshot(sb),
-    sb.from('messenger_ai_action_rules').select('action_type, enabled').eq('enabled', true),
-  ]);
+  const ckpt = RESUME ? loadCheckpoint(OUT_BASE) : { savedCases: null, outcomes: [], doneIds: new Set<string>() };
+  let allCases: ReplayCase[];
+  let catalog: Awaited<ReturnType<typeof loadSharedCatalogSnapshot>>;
+  if (ckpt.savedCases) {
+    allCases = ckpt.savedCases;
+    catalog = await loadSharedCatalogSnapshot(sb);
+    console.log(`Resuming from checkpoint: ${ckpt.doneIds.size}/${allCases.length} already done.`);
+  } else {
+    console.log(`Sampling cases from last ${DAYS} days (per=${PER}, controls=${CONTROLS})...`);
+    const [posCases, negCases, cat] = await Promise.all([samplePositiveCases(sinceIso), CONTROLS > 0 ? sampleNegativeControls(sinceIso) : Promise.resolve([]), loadSharedCatalogSnapshot(sb)]);
+    allCases = [...posCases, ...negCases];
+    catalog = cat;
+    saveCasesSnapshot(OUT_BASE, allCases);
+    if (fs.existsSync(`${OUT_BASE}.jsonl`)) fs.unlinkSync(`${OUT_BASE}.jsonl`);
+  }
+  const { data: ruleRows, error: ruleErr } = await sb.from('messenger_ai_action_rules').select('action_type, enabled').eq('enabled', true);
+  if (ruleErr || !ruleRows?.length) throw new Error(`Failed to load enabled rules: ${ruleErr?.message || 'empty'}`);
 
-  const allCases = [...posCases, ...negCases];
-  const enabledTypes = (ruleRows ?? []).map((r) => String(r.action_type) as MessengerAiActionType);
-  console.log(`Sampled ${allCases.length} cases (${posCases.length} positive, ${negCases.length} controls). Running Gemini replay (concurrency=${CONCURRENCY})...`);
+  const enabledTypes = ruleRows.map((r) => String(r.action_type) as MessengerAiActionType);
+  const pending = allCases.filter((c) => !ckpt.doneIds.has(c.id));
+  assertBulkLlmAllowed({ scriptName: 'copilot-replay-test.ts', callCount: pending.length });
+  const colab = getColabLlmConfig();
+  console.log(`Running ${pending.length} pending cases (${ckpt.doneIds.size} cached, ${enabledTypes.length} rules) on ${colab ? `Colab (${colab.model})` : 'Gemini'} (concurrency=${CONCURRENCY})...`);
 
-  const outcomes: ReplayOutcome[] = [];
-  let idx = 0;
-  let errors = 0;
+  const outcomes: ReplayOutcome[] = [...ckpt.outcomes];
+  let idx = 0, errors = 0;
+  const withTimeout = <T>(p: Promise<T>, ms = 90_000): Promise<T> => Promise.race([p, new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`Timeout after ${ms}ms`)), ms))]);
 
   async function worker() {
-    while (idx < allCases.length) {
+    while (idx < pending.length) {
       const myIdx = idx++;
-      const c = allCases[myIdx];
-      try {
-        const ctx = await buildBurstContext(sb, c.burst, catalog, c.asOfIso);
-        const res = await analyzeMessengerBurst(ctx, enabledTypes);
-        outcomes.push(gradeReplayCase(c, res));
-      } catch (err) {
-        errors++;
-        const msg = err instanceof Error ? err.message : String(err);
-        console.warn(`Case ${c.id} skipped:`, msg.slice(0, 100));
-        if (/402|credit/i.test(msg)) break;
-        await sleep(1000);
+      const c = pending[myIdx];
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const res = await withTimeout((async () => analyzeMessengerBurst(await buildBurstContext(sb, c.burst, catalog, c.asOfIso), enabledTypes))());
+          const out = gradeReplayCase(c, res);
+          outcomes.push(out);
+          appendOutcome(OUT_BASE, out);
+          break;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/402|credit/i.test(msg)) { errors++; console.warn(`Case ${c.id} stopped:`, msg.slice(0, 100)); return; }
+          if (attempt === 0 && /fetch|timeout|ECONNRESET/i.test(msg)) { await sleep(1500); continue; }
+          errors++; console.warn(`Case ${c.id} skipped:`, msg.slice(0, 100)); await sleep(1000);
+        }
       }
-      if ((myIdx + 1) % 25 === 0 || myIdx + 1 === allCases.length) {
-        console.log(`Progress: ${myIdx + 1}/${allCases.length} (outcomes=${outcomes.length}, errors=${errors})`);
-      }
+      if ((myIdx + 1) % 25 === 0 || myIdx + 1 === pending.length) console.log(`Progress: ${myIdx + 1}/${pending.length} (total outcomes=${outcomes.length}, errors=${errors})`);
     }
   }
 
   await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
 
-  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const model = colab ? `colab:${colab.model}` : (process.env.GEMINI_MODEL || 'gemini-2.5-flash');
   const md = renderReplayMarkdown(outcomes, { days: DAYS, model, generatedAt: new Date().toISOString(), errors });
   fs.mkdirSync(path.dirname(OUT_BASE), { recursive: true });
   fs.writeFileSync(`${OUT_BASE}.md`, md, 'utf8');
@@ -443,4 +449,7 @@ async function sampleNegativeControls(sinceIso: string): Promise<ReplayCase[]> {
 
   console.log(`\nSaved:\n  ${OUT_BASE}.md\n  ${OUT_BASE}.json\n`);
   console.log(md.split('## Detailed Failures')[0]);
-})();
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
