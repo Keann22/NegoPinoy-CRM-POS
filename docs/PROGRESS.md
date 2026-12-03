@@ -94,6 +94,8 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **2026-12-03** Colab notebook for free test runs (Claude): `scripts/colab/negopinoy-ollama-tunnel.ipynb` starts Ollama +
+  a Cloudflare tunnel on Colab's GPU and prints `COLAB_LLM_URL` / `COLAB_LLM_MODEL` for `.env.local` (address changes each run).
 - **2026-12-03** Sales grader name-matching for new orders (Antigravity): updated `gradeOrderEditItems` in `src/lib/services/messenger-ai/messenger-sales-grader.ts` so `createNewOrder` proposals without `productId` still match Sales's new order by normalized product name (or grade as `edited` with actual items); ran `gradePendingChecksFromSales` on 257 pending checks (2 matched correct, 7 matched edited, 248 skipped). Verified `npm run typecheck` and `npm run check:lines`.
 - **2026-12-03** Remove 250-item cap on Messenger AI pending checks (Antigravity, `75aafbc`): replaced `.limit(250)` in `messenger-copilot-queries.ts` and `messenger-sales-grader.ts` with `fetchAllPendingActionRows` (1,000-row `.range()` pagination in `messenger-card-helpers.ts`) so pending checks keep piling past 250 and 1,000; batched `isActionSuperseded` in chunks of 25; added `Show 60 more` / `Show all` progressive rendering in `messenger-ai-queue-panel.tsx`. Verified `npm run typecheck` and `npm run check:lines`.
 - **2026-12-03** Honorifics never guessed (Claude): persona builder no longer saves a guessed Ma'am/Sir on the
