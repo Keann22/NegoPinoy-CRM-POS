@@ -579,6 +579,14 @@ receipt). One save:
   Shopee!…") is ours, so it is removed before the AI reads orders (it showed up
   as a customer "clue"). The 24h promo window is worked out from the customer's
   last message each time, not saved. Recommendations use the whole catalog.
+- **Honorifics are never guessed (2026-12-03).** The persona builder guessed a "preferred
+  honorific" from the customer's name and saved it on the customer when empty, so after the
+  PSID linking 1,799 customers had "Ma'am" and 195 "Sir", and the chatbot used them (Ma'am/Sir
+  in 21% of replay drafts, 33 of 49 chats with a persona; it had been 10%). That is the
+  2026-11-30 problem again (men called Ma'am). Now the persona builder doesn't guess or save an
+  honorific, its drafts use the first name + "po", and all 2,009 guessed values were cleared
+  (backup local: scripts/reports/2026-12-03-guessed-honorifics-backup.json). The chatbot uses
+  Ma'am/Sir only when the customer uses it about themself in the chat.
 - **Open question for the owners:** should an installment that was delivered
   but still owes count as overdue (payment follow-up, no pitch)? Today only
   lay-aways and installments not yet shipped count. Found 2026-11-25: Marilyn

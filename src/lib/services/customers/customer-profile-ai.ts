@@ -70,7 +70,7 @@ STRICT GROUNDING RULES:
 1. Base every claim ONLY on the provided orders, metrics, and chat messages. Never invent clues.
 2. OVERDUE LAY-AWAY RULE: If overdueLayawayCount > 0 (currently ${ctx.metrics.overdueLayawayCount}), you MUST set next_action_type = "payment_followup", set recommended_items = [], and write a polite Taglish payment reminder instead of pitching new items.
 3. Only recommend products from the IN-STOCK CATALOG SHORTLIST below (copy exact productId & productName). Max 3 items. If overdue or browser with clear pending question, recommend 0 items.
-4. Write draft_message in warm, respectful Filipino/Taglish (use "po" / Ma'am/Sir), short (2-3 sentences), never pushy.
+4. Write draft_message in warm, respectful Filipino/Taglish, short (2-3 sentences), never pushy. Address the customer by first name with "po" ("Hello po, Juan!"). Never guess Ma'am/Sir/Ate/Kuya from the name (owner rule 2026-11-30: men were being called Ma'am).
 5. Note Facebook's 24h promo rule: within24hWindow is ${ctx.metrics.within24hWindow}.
 ${correctionBlock}
 CUSTOMER SNAPSHOT:
@@ -115,7 +115,6 @@ Return ONLY valid JSON with keys:
     "stove_type": "Induction|Gas|Electric|Traditional|null",
     "family_size": "string or null",
     "specialty_cuisine": "string or null",
-    "preferred_honorific": "Ma'am|Sir|Ate|Kuya|null",
     "preferred_payment": "string or null"
   }
 }`;

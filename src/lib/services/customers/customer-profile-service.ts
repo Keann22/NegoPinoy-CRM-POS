@@ -261,7 +261,9 @@ export async function generateCustomerProfile(
   if (!ctx.customer.stove_type && inf.stoveType) fillUpdates.stove_type = inf.stoveType;
   if (!ctx.customer.family_size && inf.familySize) fillUpdates.family_size = inf.familySize;
   if (!ctx.customer.specialty_cuisine && inf.specialtyCuisine) fillUpdates.specialty_cuisine = inf.specialtyCuisine;
-  if (!ctx.customer.preferred_honorific && inf.preferredHonorific) fillUpdates.preferred_honorific = inf.preferredHonorific;
+  // preferred_honorific is never filled from the AI: its guess came from the name, and the chatbot
+  // then called men "Ma'am" (2,009 guesses cleared 2026-12-03). The chatbot uses Ma'am/Sir only
+  // when the customer uses it about themself in the chat.
   if (!ctx.customer.preferred_payment && inf.preferredPayment) fillUpdates.preferred_payment = inf.preferredPayment;
 
   if (Object.keys(fillUpdates).length > 0) {
