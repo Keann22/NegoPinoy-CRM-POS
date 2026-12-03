@@ -14,7 +14,11 @@ function classifyOrderTrackings(order: CapturedPddOrder) {
       phMap.set(cls.normalized, order.courier || cls.courier || 'J&T Express');
     } else if (cls.kind === 'china_express') {
       chinaSet.add(cls.normalized);
-    } else if (cls.kind !== 'pdd_order') {
+    } else if (
+      cls.kind !== 'pdd_order' &&
+      /^[A-Za-z0-9-]{6,32}$/.test(clean) &&
+      clean.replace(/\D/g, '').length >= 6
+    ) {
       if ((order.phTrackingNos || []).includes(raw)) {
         phMap.set(clean, order.courier || 'J&T Express');
       } else {

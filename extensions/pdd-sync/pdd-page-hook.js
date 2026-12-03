@@ -26,7 +26,12 @@
       if (cls) {
         if (cls.kind === 'ph') phSet.add(cls.val);
         else chinaSet.add(cls.val);
-      } else if (TRACKING_KEY_RE.test(keyHint || '') && /^[A-Z0-9-]{8,24}$/i.test(str) && !/^\d{6}-\d{12,18}$/.test(str)) {
+      } else if (
+        TRACKING_KEY_RE.test(keyHint || '') &&
+        /^[A-Z0-9-]{8,24}$/i.test(str) &&
+        !/^\d{6}-\d{12,18}$/.test(str) &&
+        (str.match(/\d/g) || []).length >= 6
+      ) {
         chinaSet.add(str);
       }
       return;

@@ -25,6 +25,7 @@ export function PddBarcodeScannerModal({
   const [manualCode, setManualCode] = useState('');
   const [scanning, setScanning] = useState(false);
   const [cameraError, setCameraError] = useState<CameraError | null>(null);
+  const [scanHint, setScanHint] = useState<string | null>(null);
   const scannerRef = useRef<{ stop: () => Promise<void>; clear: () => void } | null>(null);
   const readerId = 'pdd-barcode-reader';
 
@@ -63,15 +64,28 @@ export function PddBarcodeScannerModal({
       }
       setCameraError(null);
       setScanning(true);
+      setScanHint(null);
 
-      const { Html5Qrcode } = await import('html5-qrcode');
+      const { Html5Qrcode, Html5QrcodeSupportedFormats } = await import('html5-qrcode');
+      const { isValidTrackingBarcode } = await import('@/lib/pdd-tracking-classifier');
       if (cancelled) return;
 
       // Wait a tick for dialog DOM element to mount
       await new Promise((r) => setTimeout(r, 150));
       if (cancelled || !document.getElementById(readerId)) return;
 
-      const html5Qr = new Html5Qrcode(readerId);
+      const html5Qr = new Html5Qrcode(readerId, {
+        formatsToSupport: [
+          Html5QrcodeSupportedFormats.CODE_128,
+          Html5QrcodeSupportedFormats.CODE_39,
+          Html5QrcodeSupportedFormats.CODE_93,
+          Html5QrcodeSupportedFormats.EAN_13,
+          Html5QrcodeSupportedFormats.EAN_8,
+          Html5QrcodeSupportedFormats.ITF,
+          Html5QrcodeSupportedFormats.CODABAR,
+        ],
+        verbose: false,
+      });
       scannerRef.current = html5Qr;
       try {
         await html5Qr.start(
@@ -80,6 +94,10 @@ export function PddBarcodeScannerModal({
           (decodedText) => {
             const clean = decodedText.trim();
             if (!clean) return;
+            if (!isValidTrackingBarcode(clean)) {
+              setScanHint('Ignored 2D/non-tracking code — aim at the 1D barcode under the tracking number.');
+              return;
+            }
             stopCamera();
             onOpenChange(false);
             onDetected(clean);
@@ -148,6 +166,12 @@ export function PddBarcodeScannerModal({
               </div>
             )}
           </div>
+
+          {scanHint && (
+            <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">
+              {scanHint}
+            </p>
+          )}
 
           <form onSubmit={handleManualSubmit} className="space-y-2">
             <div className="flex items-center justify-between">

@@ -5,7 +5,13 @@ import { getReservations } from '@/lib/services/inventory/reservation-service';
 import { leafVariantsOf, splitLineOntoVariants, type VariantCount } from '@/lib/services/variant-receive-service';
 import { getAdminAndInventoryLeadNames, resolveRecipientNames, fanOutStaffNotifications } from '@/lib/services/staff-message-service';
 import { warehouseLabel } from '@/lib/warehouse-labels';
-import { searchBindablePos, signUnboxPaths, uploadUnboxPhoto } from './pdd-photo-and-po-helpers';
+import {
+  logExtraUnlinkedParcel,
+  scanInnerParcelInPackage,
+  searchBindablePos,
+  signUnboxPaths,
+  uploadUnboxPhoto,
+} from './pdd-photo-and-po-helpers';
 import type {
   InboundPackageSummary,
   UnboxBindablePo,
@@ -15,7 +21,13 @@ import type {
   UnboxWarehouseOption,
 } from '@/types';
 
-export { searchBindablePos, signUnboxPaths, uploadUnboxPhoto };
+export {
+  logExtraUnlinkedParcel,
+  scanInnerParcelInPackage,
+  searchBindablePos,
+  signUnboxPaths,
+  uploadUnboxPhoto,
+};
 
 export async function getUnboxOverview(
   supabase: SupabaseClient,
@@ -145,6 +157,7 @@ export async function lookupOrStartPackageUnbox(
   if (raw.package?.outer_photo_path) allPaths.push(raw.package.outer_photo_path);
 
   for (const parcel of raw.parcels || []) {
+    if (parcel.label_photo_path) allPaths.push(parcel.label_photo_path);
     for (const item of parcel.items || []) {
       if (item.product_id) allProductIds.push(item.product_id);
       for (const p of item.unbox_photo_paths || []) allPaths.push(p);
@@ -170,7 +183,10 @@ export async function lookupOrStartPackageUnbox(
     supplierName: editor.isManagement ? (p.supplier_name || null) : null,
     status: p.status,
     labelPhotoPath: p.label_photo_path || null,
+    labelPhotoUrl: p.label_photo_path ? (signedUrls.get(p.label_photo_path) || null) : null,
     scannedAt: p.scanned_at || null,
+    isExtraUnlinked: Boolean(p.is_extra_unlinked),
+    extraNotes: p.extra_notes || null,
     items: (p.items || []).map((it: any): UnboxParcelItem => {
       const blindCount = !editor.isManagement && it.condition === 'pending';
       const res = reservations.get(it.product_id);

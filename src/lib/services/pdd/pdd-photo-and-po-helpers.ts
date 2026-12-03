@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { UnboxBindablePo } from '@/types';
+import type { Editor } from '@/lib/services/receipt-correction-service';
+import type { InnerBoxScanResult, UnboxBindablePo } from '@/types';
 
 const BUCKET = 'unboxing-proofs';
 
@@ -106,4 +107,59 @@ export async function searchBindablePos(
       );
     })
     .slice(0, 30);
+}
+
+export async function scanInnerParcelInPackage(
+  supabase: SupabaseClient,
+  input: { packageId: string; chinaTrackingNo: string },
+  editor: Editor
+): Promise<InnerBoxScanResult> {
+  const { data, error } = await supabase.rpc('scan_inner_parcel_in_package', {
+    p_package_id: input.packageId,
+    p_china_tracking_no: input.chinaTrackingNo,
+    p_staff_name: editor.name,
+  });
+  if (error) throw error;
+  const row = data as {
+    outcome: 'in_bag' | 'auto_bound' | 'not_found';
+    parcel_id: string | null;
+    po_id: string | null;
+    china_tracking_no: string;
+  };
+  return {
+    outcome: row.outcome,
+    parcelId: row.parcel_id || null,
+    poId: row.po_id || null,
+    chinaTrackingNo: row.china_tracking_no,
+  };
+}
+
+export async function logExtraUnlinkedParcel(
+  supabase: SupabaseClient,
+  input: {
+    packageId: string;
+    chinaTrackingNo: string;
+    labelPhotoPath?: string | null;
+    notes?: string | null;
+  },
+  editor: Editor
+): Promise<{ parcelId: string; chinaTrackingNo: string; isExtraUnlinked: boolean }> {
+  const { data, error } = await supabase.rpc('log_extra_unlinked_parcel', {
+    p_package_id: input.packageId,
+    p_china_tracking_no: input.chinaTrackingNo,
+    p_label_photo_path: input.labelPhotoPath || null,
+    p_notes: input.notes || null,
+    p_staff_name: editor.name,
+  });
+  if (error) throw error;
+  const row = data as {
+    parcel_id: string;
+    china_tracking_no: string;
+    is_extra_unlinked: boolean;
+  };
+  return {
+    parcelId: row.parcel_id,
+    chinaTrackingNo: row.china_tracking_no,
+    isExtraUnlinked: Boolean(row.is_extra_unlinked),
+  };
 }

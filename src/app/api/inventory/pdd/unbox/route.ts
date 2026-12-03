@@ -4,8 +4,10 @@ import {
   bindParcelToPackage,
   completePackageUnbox,
   getUnboxOverview,
+  logExtraUnlinkedParcel,
   lookupOrStartPackageUnbox,
   reconcileParcelItem,
+  scanInnerParcelInPackage,
   searchBindablePos,
   transferPackage4aTo3c,
 } from '@/lib/services/pdd/pdd-receiving-service';
@@ -113,6 +115,38 @@ export async function POST(req: Request) {
         .eq('id', String(body.packageId));
       if (error) throw error;
       return NextResponse.json({ success: true });
+    }
+
+    if (action === 'scan_inner_parcel') {
+      if (!body?.packageId || !body?.chinaTrackingNo) {
+        return NextResponse.json({ error: 'Missing packageId or chinaTrackingNo.' }, { status: 400 });
+      }
+      const res = await scanInnerParcelInPackage(
+        serviceSupabase,
+        {
+          packageId: String(body.packageId),
+          chinaTrackingNo: String(body.chinaTrackingNo),
+        },
+        caller.editor
+      );
+      return NextResponse.json({ result: res });
+    }
+
+    if (action === 'log_extra_parcel') {
+      if (!body?.packageId || !body?.chinaTrackingNo) {
+        return NextResponse.json({ error: 'Missing packageId or chinaTrackingNo.' }, { status: 400 });
+      }
+      const res = await logExtraUnlinkedParcel(
+        serviceSupabase,
+        {
+          packageId: String(body.packageId),
+          chinaTrackingNo: String(body.chinaTrackingNo),
+          labelPhotoPath: body?.labelPhotoPath || null,
+          notes: body?.notes || null,
+        },
+        caller.editor
+      );
+      return NextResponse.json({ result: res });
     }
 
     return NextResponse.json({ error: 'Unknown action.' }, { status: 400 });

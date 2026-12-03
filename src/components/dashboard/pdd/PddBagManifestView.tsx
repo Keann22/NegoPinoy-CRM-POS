@@ -1,0 +1,321 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { Card, CardContent } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Badge } from '@/components/ui/badge';
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  Link2,
+  PackageCheck,
+  PackageOpen,
+  ScanBarcode,
+  X,
+} from 'lucide-react';
+import type { UnboxManifest } from '@/types';
+import type { InnerScanBanner } from '@/hooks/usePddUnbox';
+import { PddPhotoCaptureButton } from './PddPhotoCaptureButton';
+import { PddUnboxItemCard } from './PddUnboxItemCard';
+
+interface PddBagManifestViewProps {
+  manifest: UnboxManifest;
+  isManagement: boolean;
+  busy: boolean;
+  focusedParcelId: string | null;
+  lastInnerScanBanner: InnerScanBanner | null;
+  onDismissBanner: () => void;
+  onSwitchBag: () => void;
+  onOpenBind: () => void;
+  onOpenInnerScanner: () => void;
+  onSubmitInnerCode: (code: string) => Promise<unknown>;
+  onSaveOuterPhoto: (path: string) => Promise<unknown>;
+  onReconcileItem: Parameters<typeof PddUnboxItemCard>[0]['onSave'];
+  onCompleteBag: () => Promise<void>;
+  onTransferTo3c: (packageId: string) => Promise<unknown>;
+}
+
+export function PddBagManifestView({
+  manifest,
+  isManagement,
+  busy,
+  focusedParcelId,
+  lastInnerScanBanner,
+  onDismissBanner,
+  onSwitchBag,
+  onOpenBind,
+  onOpenInnerScanner,
+  onSubmitInnerCode,
+  onSaveOuterPhoto,
+  onReconcileItem,
+  onCompleteBag,
+  onTransferTo3c,
+}: PddBagManifestViewProps) {
+  const [innerInput, setInnerInput] = useState('');
+
+  useEffect(() => {
+    if (!focusedParcelId) return;
+    const el = document.getElementById(`parcel-${focusedParcelId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [focusedParcelId]);
+
+  const handleInnerFormSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = innerInput.trim();
+    if (!clean) return;
+    setInnerInput('');
+    await onSubmitInnerCode(clean);
+  };
+
+  const pendingParcelsCount = manifest.parcels.filter((p) =>
+    p.items.some((i) => i.condition === 'pending')
+  ).length;
+  const scannedCount = manifest.parcels.filter((p) => Boolean(p.scannedAt)).length;
+  const totalBoxes = manifest.parcels.length;
+
+  return (
+    <div className="space-y-4">
+      <Card className="border-indigo-200 bg-indigo-50/40">
+        <CardContent className="p-3 sm:p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
+                <PackageOpen className="w-5 h-5 text-indigo-600" />
+                <span className="font-bold text-base">{manifest.package.phTrackingNo}</span>
+                <Badge variant="outline">{manifest.package.courier}</Badge>
+              </div>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                {totalBoxes} China box{totalBoxes === 1 ? '' : 'es'} linked · {scannedCount}/{totalBoxes} scanned
+                {manifest.package.unboxedByName ? ` · Unboxed by ${manifest.package.unboxedByName}` : ''}
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={onOpenBind} className="h-10">
+                <Link2 className="w-4 h-4 mr-1" /> Link Box / PO
+              </Button>
+              <Button type="button" variant="ghost" size="sm" onClick={onSwitchBag} className="h-10">
+                Switch Bag
+              </Button>
+            </div>
+          </div>
+
+          <PddPhotoCaptureButton
+            folder={`bag-${manifest.package.id}`}
+            photos={
+              manifest.package.outerPhotoPath
+                ? [{ path: manifest.package.outerPhotoPath, url: manifest.package.outerPhotoUrl || '' }]
+                : []
+            }
+            onUploaded={(p) => onSaveOuterPhoto(p.path)}
+            label={manifest.package.outerPhotoPath ? 'Retake Outer Bag Photo' : 'Snap Outer Waybill Photo'}
+            compact
+          />
+        </CardContent>
+      </Card>
+
+      {lastInnerScanBanner && (
+        <div
+          className={`flex items-start justify-between gap-2 rounded-lg border px-3 py-2.5 text-xs font-medium ${
+            lastInnerScanBanner.tone === 'green'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : lastInnerScanBanner.tone === 'blue'
+                ? 'bg-blue-50 border-blue-200 text-blue-900'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}
+        >
+          <span>{lastInnerScanBanner.message}</span>
+          <button
+            type="button"
+            onClick={onDismissBanner}
+            className="opacity-70 hover:opacity-100 shrink-0"
+            aria-label="Dismiss scan message"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      <Card className="border-slate-200">
+        <CardContent className="p-3">
+          <form onSubmit={handleInnerFormSubmit} className="flex gap-2">
+            <Input
+              value={innerInput}
+              onChange={(e) => setInnerInput(e.target.value)}
+              placeholder="Stage 2: Scan or type inner China box tracking #..."
+              className="h-11 text-sm"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              onClick={onOpenInnerScanner}
+              className="h-11 px-3 shrink-0"
+              title="Scan inner China box barcode"
+            >
+              <ScanBarcode className="w-5 h-5" />
+            </Button>
+            <Button
+              type="submit"
+              disabled={busy || !innerInput.trim()}
+              className="h-11 px-4 bg-indigo-600 hover:bg-indigo-700 shrink-0"
+            >
+              Check Box
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
+
+      {manifest.parcels.length === 0 ? (
+        <Card>
+          <CardContent className="p-6 text-center space-y-3">
+            <AlertTriangle className="w-8 h-8 mx-auto text-amber-500" />
+            <p className="text-sm font-semibold">No China parcels linked to this PH bag yet.</p>
+            <p className="text-xs text-muted-foreground">
+              Scan an inner China box barcode above or tap below to pick an open China order.
+            </p>
+            <Button type="button" onClick={onOpenBind} className="h-11 bg-indigo-600 hover:bg-indigo-700">
+              <Link2 className="w-4 h-4 mr-2" /> Link China Box / Open PO
+            </Button>
+          </CardContent>
+        </Card>
+      ) : (
+        manifest.parcels.map((parcel, idx) => {
+          const isFocused = focusedParcelId === parcel.id;
+          return (
+            <div
+              key={parcel.id}
+              id={`parcel-${parcel.id}`}
+              className={`space-y-2 rounded-xl transition ${
+                isFocused ? 'ring-2 ring-indigo-500 bg-indigo-50/40 p-2' : ''
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-700">
+                  <Badge variant="secondary">Box {idx + 1}</Badge>
+                  <span>{parcel.chinaTrackingNo ? `CN: ${parcel.chinaTrackingNo}` : 'Unnumbered China Box'}</span>
+                  {parcel.scannedAt ? (
+                    <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 text-[10px]">
+                      <CheckCircle2 className="w-3 h-3 mr-1" /> Scanned
+                    </Badge>
+                  ) : !parcel.isExtraUnlinked ? (
+                    <Badge variant="outline" className="text-[10px] text-slate-500">
+                      Not yet scanned
+                    </Badge>
+                  ) : null}
+                  {parcel.isExtraUnlinked && (
+                    <Badge className="bg-amber-100 text-amber-900 border-amber-300 text-[10px]">
+                      Extra / Unlinked Box
+                    </Badge>
+                  )}
+                  {isManagement && parcel.platformOrderNo && (
+                    <span className="text-muted-foreground">· Order {parcel.platformOrderNo}</span>
+                  )}
+                  {isManagement && parcel.supplierName && (
+                    <span className="text-muted-foreground">· {parcel.supplierName}</span>
+                  )}
+                </div>
+                <Badge variant="outline" className="text-[11px] capitalize">
+                  {parcel.status.replace(/_/g, ' ')}
+                </Badge>
+              </div>
+
+              {parcel.isExtraUnlinked ? (
+                <Card className="border-amber-300 bg-amber-50/50">
+                  <CardContent className="p-3 flex items-start justify-between gap-3">
+                    <div className="space-y-1 text-xs">
+                      <p className="font-semibold text-amber-950">
+                        Unexpected / Extra Inner Box ({parcel.chinaTrackingNo || 'No tracking'})
+                      </p>
+                      {parcel.extraNotes && <p className="text-amber-900">{parcel.extraNotes}</p>}
+                      <p className="text-[11px] text-amber-800">
+                        Logged as discrepancy. Stock was NOT added automatically — Procurement/owner can bind it to an open PO or file a claim.
+                      </p>
+                    </div>
+                    {parcel.labelPhotoUrl && (
+                      <img
+                        src={parcel.labelPhotoUrl}
+                        alt="Extra box label"
+                        className="w-16 h-16 rounded-md object-cover border border-amber-200 shrink-0"
+                      />
+                    )}
+                  </CardContent>
+                </Card>
+              ) : (
+                parcel.items.map((item) => (
+                  <PddUnboxItemCard
+                    key={item.id}
+                    item={item}
+                    isManagement={isManagement}
+                    busy={busy}
+                    onSave={onReconcileItem}
+                  />
+                ))
+              )}
+            </div>
+          );
+        })
+      )}
+
+      {manifest.parcels.length > 0 && (
+        <Card className="border-slate-300">
+          <CardContent className="p-3 sm:p-4 space-y-2">
+            {pendingParcelsCount > 0 && (
+              <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded p-2">
+                <strong>{pendingParcelsCount} parcel(s)</strong> still have unverified items. Completing now will flag any completely unverified parcel as <strong>Missing from Bag</strong> for the 7-day Refund Guard.
+              </p>
+            )}
+            <Button
+              type="button"
+              disabled={busy}
+              onClick={onCompleteBag}
+              className="w-full h-12 text-base font-bold bg-emerald-600 hover:bg-emerald-700"
+            >
+              <PackageCheck className="w-5 h-5 mr-2" />
+              Complete Bag Unbox
+            </Button>
+            {manifest.package.handoffStatus === 'ready_for_3c' && (
+              <Button
+                type="button"
+                disabled={busy}
+                onClick={() => onTransferTo3c(manifest.package.id)}
+                className="w-full h-11 font-bold bg-indigo-600 hover:bg-indigo-700"
+              >
+                <ArrowRight className="w-4 h-4 mr-2" />
+                Move Bag to 3C (4A → 3C)
+              </Button>
+            )}
+            {manifest.package.handoffStatus === 'transferred_to_3c' && (
+              <div className="rounded-md bg-emerald-50 border border-emerald-200 p-2 text-xs text-emerald-800 font-medium text-center">
+                Transferred to 3C{manifest.package.transferredTo3cByName ? ` by ${manifest.package.transferredTo3cByName}` : ''}.
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {manifest.package.status !== 'completed' && (
+        <div className="sticky bottom-2 z-20 bg-white/95 backdrop-blur border border-slate-200 shadow-lg rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-semibold text-slate-700 px-1">
+            Scanned {scannedCount} / {totalBoxes} box{totalBoxes === 1 ? '' : 'es'}
+          </div>
+          <div className="flex gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={onOpenBind} className="h-10">
+              <Link2 className="w-4 h-4 mr-1" /> Link / Extra
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={onOpenInnerScanner}
+              className="h-10 bg-indigo-600 hover:bg-indigo-700 font-semibold"
+            >
+              <ScanBarcode className="w-4 h-4 mr-1.5" /> Scan Inner China Box
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

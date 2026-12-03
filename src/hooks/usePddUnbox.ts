@@ -3,10 +3,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import type {
   InboundPackageSummary,
+  InnerBoxScanResult,
   UnboxBindablePo,
   UnboxManifest,
   UnboxWarehouseOption,
 } from '@/types';
+
+export interface InnerScanBanner {
+  tone: 'green' | 'blue' | 'amber';
+  message: string;
+}
 
 export function usePddUnbox() {
   const [packages, setPackages] = useState<InboundPackageSummary[]>([]);
@@ -18,6 +24,8 @@ export function usePddUnbox() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [focusedParcelId, setFocusedParcelId] = useState<string | null>(null);
+  const [lastInnerScanBanner, setLastInnerScanBanner] = useState<InnerScanBanner | null>(null);
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -51,6 +59,10 @@ export function usePddUnbox() {
     async (trackingNo: string, warehouseId?: string | null) => {
       setBusy(true);
       setError(null);
+      if (manifest?.package.phTrackingNo && manifest.package.phTrackingNo !== trackingNo.trim()) {
+        setFocusedParcelId(null);
+        setLastInnerScanBanner(null);
+      }
       try {
         const res = await fetch('/api/inventory/pdd/unbox', {
           method: 'POST',
@@ -73,7 +85,7 @@ export function usePddUnbox() {
         setBusy(false);
       }
     },
-    [selectedWarehouseId]
+    [manifest?.package.phTrackingNo, selectedWarehouseId]
   );
 
   const refreshActiveBag = useCallback(async () => {
@@ -219,6 +231,93 @@ export function usePddUnbox() {
     return list;
   }, []);
 
+  const scanInnerParcel = useCallback(
+    async (chinaTrackingNo: string): Promise<InnerBoxScanResult> => {
+      if (!manifest?.package.id) throw new Error('No active bag');
+      setBusy(true);
+      setError(null);
+      try {
+        const res = await fetch('/api/inventory/pdd/unbox', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'scan_inner_parcel',
+            packageId: manifest.package.id,
+            chinaTrackingNo,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to scan inner China box');
+        const result = data.result as InnerBoxScanResult;
+
+        if (result.outcome === 'in_bag') {
+          await refreshActiveBag();
+          setFocusedParcelId(result.parcelId);
+          setLastInnerScanBanner({
+            tone: 'green',
+            message: `Matched in this bag (${result.chinaTrackingNo}) — ready to count below.`,
+          });
+        } else if (result.outcome === 'auto_bound') {
+          await refreshActiveBag();
+          setFocusedParcelId(result.parcelId);
+          setLastInnerScanBanner({
+            tone: 'blue',
+            message: `Auto-linked open PO (${result.chinaTrackingNo}) into this bag — ready to count below.`,
+          });
+        } else {
+          setLastInnerScanBanner({
+            tone: 'amber',
+            message: `China box ${result.chinaTrackingNo} is not linked to any open PO — link it or log as an Extra / Unexpected Box.`,
+          });
+        }
+        return result;
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : 'Failed to scan inner China box';
+        setError(msg);
+        throw new Error(msg);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [manifest?.package.id, refreshActiveBag]
+  );
+
+  const logExtraParcel = useCallback(
+    async (input: { chinaTrackingNo: string; labelPhotoPath?: string | null; notes?: string | null }) => {
+      if (!manifest?.package.id) throw new Error('No active bag');
+      setBusy(true);
+      setError(null);
+      try {
+        const res = await fetch('/api/inventory/pdd/unbox', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'log_extra_parcel',
+            packageId: manifest.package.id,
+            ...input,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to log extra box');
+        const result = data.result as { parcelId: string; chinaTrackingNo: string; isExtraUnlinked: boolean };
+        await refreshActiveBag();
+        setFocusedParcelId(result.parcelId);
+        setLastInnerScanBanner({
+          tone: 'amber',
+          message: `Logged Extra / Unlinked Box (${result.chinaTrackingNo}). No stock was added until matched to a PO.`,
+        });
+        return result;
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : 'Failed to log extra box';
+        setError(msg);
+        throw new Error(msg);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [manifest?.package.id, refreshActiveBag]
+  );
+
   return {
     packages,
     warehouses,
@@ -231,6 +330,10 @@ export function usePddUnbox() {
     loading,
     busy,
     error,
+    focusedParcelId,
+    setFocusedParcelId,
+    lastInnerScanBanner,
+    setLastInnerScanBanner,
     loadOverview,
     openBag,
     bindParcel,
@@ -238,6 +341,8 @@ export function usePddUnbox() {
     completeBag,
     transferBagTo3c,
     saveOuterPhoto,
+    scanInnerParcel,
+    logExtraParcel,
     searchPos,
   };
 }

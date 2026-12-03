@@ -8,23 +8,17 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
-  AlertTriangle,
   ArrowLeft,
-  ArrowRight,
   CheckCircle2,
-  Link2,
   Loader2,
-  PackageCheck,
-  PackageOpen,
   ScanBarcode,
   ShieldAlert,
 } from 'lucide-react';
 import { usePddUnbox } from '@/hooks/usePddUnbox';
 import { PddBarcodeScannerModal } from '@/components/dashboard/pdd/PddBarcodeScannerModal';
-import { PddPhotoCaptureButton } from '@/components/dashboard/pdd/PddPhotoCaptureButton';
-import { PddUnboxItemCard } from '@/components/dashboard/pdd/PddUnboxItemCard';
 import { PddBindParcelDialog } from '@/components/dashboard/pdd/PddBindParcelDialog';
 import { PddHandoffQueueCard } from '@/components/dashboard/pdd/PddHandoffQueueCard';
+import { PddBagManifestView } from '@/components/dashboard/pdd/PddBagManifestView';
 
 export default function PddUnboxPage() {
   const {
@@ -39,18 +33,25 @@ export default function PddUnboxPage() {
     loading,
     busy,
     error,
+    focusedParcelId,
+    lastInnerScanBanner,
+    setLastInnerScanBanner,
     openBag,
     bindParcel,
     reconcileItem,
     completeBag,
     transferBagTo3c,
     saveOuterPhoto,
+    scanInnerParcel,
+    logExtraParcel,
     searchPos,
   } = usePddUnbox();
 
   const [waybillInput, setWaybillInput] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [scannerMode, setScannerMode] = useState<'outer_bag' | 'inner_box'>('outer_bag');
   const [bindOpen, setBindOpen] = useState(false);
+  const [bindInitialTracking, setBindInitialTracking] = useState('');
   const [completionMsg, setCompletionMsg] = useState<string | null>(null);
 
   const handleOpen = async (code: string) => {
@@ -59,6 +60,17 @@ export default function PddUnboxPage() {
     if (!clean) return;
     await openBag(clean);
     setWaybillInput('');
+  };
+
+  const handleInnerScan = async (code: string) => {
+    setCompletionMsg(null);
+    const clean = code.trim();
+    if (!clean) return;
+    const res = await scanInnerParcel(clean);
+    if (res.outcome === 'not_found') {
+      setBindInitialTracking(res.chinaTrackingNo);
+      setBindOpen(true);
+    }
   };
 
   const handleComplete = async () => {
@@ -71,10 +83,6 @@ export default function PddUnboxPage() {
       setCompletionMsg('Bag unboxing completed cleanly.');
     }
   };
-
-  const pendingParcelsCount = (manifest?.parcels || []).filter((p) =>
-    p.items.some((i) => i.condition === 'pending')
-  ).length;
 
   return (
     <div className="max-w-3xl mx-auto space-y-4 pb-16">
@@ -142,11 +150,14 @@ export default function PddUnboxPage() {
 
           <Button
             type="button"
-            onClick={() => setScannerOpen(true)}
+            onClick={() => {
+              setScannerMode('outer_bag');
+              setScannerOpen(true);
+            }}
             className="w-full h-12 text-base font-bold bg-slate-900 hover:bg-slate-800"
           >
             <ScanBarcode className="w-5 h-5 mr-2" />
-            Scan Barcode with Phone Camera
+            Scan Outer Bag Barcode with Camera
           </Button>
         </CardContent>
       </Card>
@@ -162,127 +173,28 @@ export default function PddUnboxPage() {
 
       {/* Active Bag Manifest */}
       {manifest ? (
-        <div className="space-y-4">
-          <Card className="border-indigo-200 bg-indigo-50/40">
-            <CardContent className="p-3 sm:p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <PackageOpen className="w-5 h-5 text-indigo-600" />
-                    <span className="font-bold text-base">{manifest.package.phTrackingNo}</span>
-                    <Badge variant="outline">{manifest.package.courier}</Badge>
-                  </div>
-                  <p className="text-xs text-muted-foreground mt-0.5">
-                    {manifest.parcels.length} China parcel{manifest.parcels.length === 1 ? '' : 's'} linked
-                    {manifest.package.unboxedByName ? ` · Unboxed by ${manifest.package.unboxedByName}` : ''}
-                  </p>
-                </div>
-                <div className="flex gap-2">
-                  <Button type="button" variant="outline" size="sm" onClick={() => setBindOpen(true)} className="h-10">
-                    <Link2 className="w-4 h-4 mr-1" /> Link Box / PO
-                  </Button>
-                  <Button type="button" variant="ghost" size="sm" onClick={() => setManifest(null)} className="h-10">
-                    Switch Bag
-                  </Button>
-                </div>
-              </div>
-
-              <PddPhotoCaptureButton
-                folder={`bag-${manifest.package.id}`}
-                photos={
-                  manifest.package.outerPhotoPath
-                    ? [{ path: manifest.package.outerPhotoPath, url: manifest.package.outerPhotoUrl || '' }]
-                    : []
-                }
-                onUploaded={(p) => saveOuterPhoto(p.path)}
-                label={manifest.package.outerPhotoPath ? 'Retake Outer Bag Photo' : 'Snap Outer Waybill Photo'}
-                compact
-              />
-            </CardContent>
-          </Card>
-
-          {manifest.parcels.length === 0 ? (
-            <Card>
-              <CardContent className="p-6 text-center space-y-3">
-                <AlertTriangle className="w-8 h-8 mx-auto text-amber-500" />
-                <p className="text-sm font-semibold">No China parcels linked to this PH bag yet.</p>
-                <p className="text-xs text-muted-foreground">
-                  Tap below to scan a China box label inside the bag or pick an open China order.
-                </p>
-                <Button type="button" onClick={() => setBindOpen(true)} className="h-11 bg-indigo-600 hover:bg-indigo-700">
-                  <Link2 className="w-4 h-4 mr-2" /> Link China Box / Open PO
-                </Button>
-              </CardContent>
-            </Card>
-          ) : (
-            manifest.parcels.map((parcel, idx) => (
-              <div key={parcel.id} className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-                    <Badge variant="secondary">Box {idx + 1}</Badge>
-                    <span>{parcel.chinaTrackingNo ? `CN: ${parcel.chinaTrackingNo}` : 'Unnumbered China Box'}</span>
-                    {isManagement && parcel.platformOrderNo && (
-                      <span className="text-muted-foreground">· Order {parcel.platformOrderNo}</span>
-                    )}
-                    {isManagement && parcel.supplierName && (
-                      <span className="text-muted-foreground">· {parcel.supplierName}</span>
-                    )}
-                  </div>
-                  <Badge variant="outline" className="text-[11px] capitalize">
-                    {parcel.status.replace(/_/g, ' ')}
-                  </Badge>
-                </div>
-
-                {parcel.items.map((item) => (
-                  <PddUnboxItemCard
-                    key={item.id}
-                    item={item}
-                    isManagement={isManagement}
-                    busy={busy}
-                    onSave={reconcileItem}
-                  />
-                ))}
-              </div>
-            ))
-          )}
-
-          {manifest.parcels.length > 0 && (
-            <Card className="border-slate-300">
-              <CardContent className="p-3 sm:p-4 space-y-2">
-                {pendingParcelsCount > 0 && (
-                  <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded p-2">
-                    <strong>{pendingParcelsCount} parcel(s)</strong> still have unverified items. Completing now will flag any completely unverified parcel as <strong>Missing from Bag</strong> for the 7-day Refund Guard.
-                  </p>
-                )}
-                <Button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleComplete}
-                  className="w-full h-12 text-base font-bold bg-emerald-600 hover:bg-emerald-700"
-                >
-                  <PackageCheck className="w-5 h-5 mr-2" />
-                  Complete Bag Unbox
-                </Button>
-                {manifest.package.handoffStatus === 'ready_for_3c' && (
-                  <Button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => transferBagTo3c(manifest.package.id)}
-                    className="w-full h-11 font-bold bg-indigo-600 hover:bg-indigo-700"
-                  >
-                    <ArrowRight className="w-4 h-4 mr-2" />
-                    Move Bag to 3C (4A → 3C)
-                  </Button>
-                )}
-                {manifest.package.handoffStatus === 'transferred_to_3c' && (
-                  <div className="rounded-md bg-emerald-50 border border-emerald-200 p-2 text-xs text-emerald-800 font-medium text-center">
-                    Transferred to 3C{manifest.package.transferredTo3cByName ? ` by ${manifest.package.transferredTo3cByName}` : ''}.
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          )}
-        </div>
+        <PddBagManifestView
+          manifest={manifest}
+          isManagement={isManagement}
+          busy={busy}
+          focusedParcelId={focusedParcelId}
+          lastInnerScanBanner={lastInnerScanBanner}
+          onDismissBanner={() => setLastInnerScanBanner(null)}
+          onSwitchBag={() => setManifest(null)}
+          onOpenBind={() => {
+            setBindInitialTracking('');
+            setBindOpen(true);
+          }}
+          onOpenInnerScanner={() => {
+            setScannerMode('inner_box');
+            setScannerOpen(true);
+          }}
+          onSubmitInnerCode={handleInnerScan}
+          onSaveOuterPhoto={saveOuterPhoto}
+          onReconcileItem={reconcileItem}
+          onCompleteBag={handleComplete}
+          onTransferTo3c={transferBagTo3c}
+        />
       ) : (
         <div className="space-y-4">
           <PddHandoffQueueCard packages={packages} busy={busy} onTransfer={transferBagTo3c} />
@@ -342,17 +254,23 @@ export default function PddUnboxPage() {
       <PddBarcodeScannerModal
         open={scannerOpen}
         onOpenChange={setScannerOpen}
-        title="Scan PH Waybill or China Box"
-        onDetected={handleOpen}
+        title={scannerMode === 'inner_box' ? 'Scan Inner China Box Barcode' : 'Scan Outer J&T / PH Bag Barcode'}
+        onDetected={scannerMode === 'inner_box' ? handleInnerScan : handleOpen}
       />
 
       <PddBindParcelDialog
         open={bindOpen}
-        onOpenChange={setBindOpen}
+        onOpenChange={(v) => {
+          setBindOpen(v);
+          if (!v) setBindInitialTracking('');
+        }}
         bindablePos={bindablePos}
         busy={busy}
+        initialTrackingNo={bindInitialTracking}
+        packageId={manifest?.package.id}
         onSearchPos={searchPos}
         onBind={bindParcel}
+        onLogExtra={logExtraParcel}
       />
     </div>
   );

@@ -114,8 +114,18 @@ export interface UnboxParcel {
   supplierName: string | null;
   status: InboundParcelStatus;
   labelPhotoPath: string | null;
+  labelPhotoUrl?: string | null;
   scannedAt: string | null;
+  isExtraUnlinked?: boolean;
+  extraNotes?: string | null;
   items: UnboxParcelItem[];
+}
+
+export interface InnerBoxScanResult {
+  outcome: 'in_bag' | 'auto_bound' | 'not_found';
+  parcelId: string | null;
+  poId: string | null;
+  chinaTrackingNo: string;
 }
 
 export interface UnboxManifest {

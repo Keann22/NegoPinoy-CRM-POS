@@ -1,21 +1,25 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
-import { Link2, Loader2, ScanBarcode, Search } from 'lucide-react';
+import { AlertTriangle, Link2, Loader2, ScanBarcode, Search } from 'lucide-react';
 import type { UnboxBindablePo } from '@/types';
 import { PddBarcodeScannerModal } from './PddBarcodeScannerModal';
+import { PddPhotoCaptureButton } from './PddPhotoCaptureButton';
 
 interface PddBindParcelDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   bindablePos: UnboxBindablePo[];
   busy: boolean;
+  initialTrackingNo?: string;
+  packageId?: string;
   onSearchPos: (q: string) => Promise<UnboxBindablePo[]>;
-  onBind: (input: { trackingOrOrder?: string | null; poId?: string | null }) => Promise<unknown>;
+  onBind: (input: { trackingOrOrder?: string | null; poId?: string | null; labelPhotoPath?: string | null }) => Promise<unknown>;
+  onLogExtra?: (input: { chinaTrackingNo: string; labelPhotoPath?: string | null; notes?: string | null }) => Promise<unknown>;
 }
 
 export function PddBindParcelDialog({
@@ -23,18 +27,33 @@ export function PddBindParcelDialog({
   onOpenChange,
   bindablePos,
   busy,
+  initialTrackingNo = '',
+  packageId,
   onSearchPos,
   onBind,
+  onLogExtra,
 }: PddBindParcelDialogProps) {
-  const [trackingInput, setTrackingInput] = useState('');
+  const [trackingInput, setTrackingInput] = useState(initialTrackingNo);
   const [poQuery, setPoQuery] = useState('');
+  const [extraNotes, setExtraNotes] = useState('');
+  const [labelPhoto, setLabelPhoto] = useState<{ path: string; url: string } | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      if (initialTrackingNo) setTrackingInput(initialTrackingNo);
+      setError(null);
+    } else {
+      setExtraNotes('');
+      setLabelPhoto(null);
+    }
+  }, [open, initialTrackingNo]);
 
   const handleBindCode = async (code: string) => {
     setError(null);
     try {
-      await onBind({ trackingOrOrder: code });
+      await onBind({ trackingOrOrder: code, labelPhotoPath: labelPhoto?.path || null });
       setTrackingInput('');
       onOpenChange(false);
     } catch (e: unknown) {
@@ -45,11 +64,36 @@ export function PddBindParcelDialog({
   const handleBindPo = async (poId: string) => {
     setError(null);
     try {
-      await onBind({ poId, trackingOrOrder: trackingInput.trim() || null });
+      await onBind({
+        poId,
+        trackingOrOrder: trackingInput.trim() || null,
+        labelPhotoPath: labelPhoto?.path || null,
+      });
       setTrackingInput('');
       onOpenChange(false);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Failed to bind PO to bag.');
+    }
+  };
+
+  const handleLogExtra = async () => {
+    if (!onLogExtra) return;
+    const code = trackingInput.trim();
+    if (!code) {
+      setError('Enter or scan the China tracking # on the extra box first.');
+      return;
+    }
+    setError(null);
+    try {
+      await onLogExtra({
+        chinaTrackingNo: code,
+        labelPhotoPath: labelPhoto?.path || null,
+        notes: extraNotes.trim() || null,
+      });
+      setTrackingInput('');
+      onOpenChange(false);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Failed to log extra box.');
     }
   };
 
@@ -141,6 +185,40 @@ export function PddBindParcelDialog({
                 )}
               </div>
             </div>
+
+            {onLogExtra && (
+              <div className="pt-3 border-t space-y-2 rounded-lg bg-amber-50/70 border border-amber-200 p-3">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-900">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  Not matching any open PO? Log as Extra / Unexpected Box
+                </div>
+                <Input
+                  value={extraNotes}
+                  onChange={(e) => setExtraNotes(e.target.value)}
+                  placeholder="Note (e.g. 2nd Washing Machine Base box — extra)"
+                  className="h-9 text-xs bg-white"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <PddPhotoCaptureButton
+                    folder={packageId ? `bag-${packageId}-extra` : 'extra-box'}
+                    photos={labelPhoto ? [labelPhoto] : []}
+                    onUploaded={(p) => setLabelPhoto(p)}
+                    label={labelPhoto ? 'Retake Label Photo' : 'Snap Box Label Photo'}
+                    compact
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy || !trackingInput.trim()}
+                    onClick={handleLogExtra}
+                    className="h-9 border-amber-400 bg-amber-100 text-amber-950 hover:bg-amber-200 font-semibold"
+                  >
+                    Log as Extra / Unexpected Box
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
         </DialogContent>
       </Dialog>

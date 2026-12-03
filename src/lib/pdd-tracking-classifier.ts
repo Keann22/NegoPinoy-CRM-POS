@@ -111,3 +111,13 @@ export function buildBilingualDisputePacket(claim: PddDisputeClaim): string {
   ];
   return lines.filter((l): l is string => l !== null).join('\n');
 }
+
+/**
+ * Rejects non-tracking 2D/QR payloads (e.g. `\u0012@/TA\b2`) and plain status words
+ * (e.g. `DEPARTURE`) before hitting the DB or accepting a camera scan.
+ */
+export function isValidTrackingBarcode(raw: string): boolean {
+  const clean = (raw || '').trim();
+  if (!/^[A-Za-z0-9-]{6,32}$/.test(clean)) return false;
+  return clean.replace(/\D/g, '').length >= 4;
+}

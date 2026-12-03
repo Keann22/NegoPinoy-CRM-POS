@@ -68,6 +68,13 @@ Receipts:
   be wrong and give a way to catch it.
 - If staff can see the expected (bought) quantity, they tend to copy it, so the
   count stops being a real check.
+- **Pinduoduo 2-Stage Scan-to-Unbox (2026-12-03):** When unboxing a J&T/PH consolidated
+  bag at 4A (`UNIT2`), scan the **outer PH bag barcode** first, then scan each **inner
+  China box barcode** inside (`Scan Inner China Box`). Matched boxes highlight and mark
+  `Scanned ✓`; unlinked boxes matching another open PO auto-bind into the bag; and any
+  unexpected/extra box with no open PO is logged as an **Extra / Unlinked Box**
+  (`discrepancy`) with a label photo and note — **never auto-adding sellable stock**
+  until Procurement/owners match it to a PO or resolve it (receipt-first rule).
 
 ## Unallocated stock (owner rule, 2026-10-30, do not change)
 
@@ -213,6 +220,23 @@ Receipts:
   while unpacking (no prices or supplier shown), and each match is remembered.
 - The receipt still gets checked on **Purchases & Receipts** (admin only):
   scan each supplier's receipt against what was received.
+- **Snap Receipt → Counter-Check** (owners/admins only, built 2026-12-02):
+  second tab on `/dashboard/inventory/snap-receipt` that matches each snapped
+  receipt line-by-line (`purchase_receipt_lines`) against what warehouse staff
+  actually received (`purchase_order_items` incl. parent→variant splits +
+  `inventory_movements`), shows the private receipt photos, lets owners edit
+  OCR qty/cost or match unresolved lines inline, and lets owners **Mark Checked ✓**
+  with an optional note once reviewed.
+- **Sanitized Delivery Slips on Receiving** (owner decision, 2026-12-02):
+  blind counting on snapped receipts caused staff to finish counting without
+  catching shortages (`kulang`) in time. Every snapped receipt now generates a
+  clean **Delivery Slip** (`Slip #1`, `Slip #2`…) on `/dashboard/inventory/receive`
+  showing **only item name and expected/received quantity** (never supplier
+  names, prices, totals, or original receipt photos), with inline product
+  matching (`Pick the product` with `Main · splits variants` hint, `Split` for
+  mixed-variety lines at the same price, `Not a product`, and `Not in our list`)
+  right inside each slip (replacing the standalone "From receipts: match these" box).
+  Owners can also preview or copy/download the slip image from Snap Receipt (**Staff Slip**).
 
 ## Unallocated stock is kept and counted, not calculated (owner, 2026-10-30; on screens 2026-11-13)
 
@@ -510,6 +534,7 @@ receipt). One save:
   is logged; "Asked customer, waiting" hides it 4 hours), or "Customer sent ₱X
   more": keep as store credit, tip, or refund (owners are told).
 - **Free shipping** tick: only the expense is recorded; the customer isn't charged.
+- **Cargo / Freight collect ("Customer pays on pick-up", owner, 2026-12-01):** for cargo forwarders (e.g. Prieto Cargo, AP Cargo) or bus trips where the customer pays the shipping fee directly to the carrier upon pick-up, we pay ₱0. Recording it marks the orders `Shipped` with `CARGO: ... (SF ON PICK-UP)` (or `BUS: ... (SF ON PICK-UP)`) tracking text, adds ₱0 to the orders' `shipping_fee` and `total_amount`, records **no** `Shipping Fee` expense, takes **no** store credit, and triggers **no** sales SF pop-up. Entering the waybill fee is optional (saved only to **Rates** history for future quotes).
 - **Bus rates** tab: past trips per company and destination, and a quote for a
   weight and value (cheapest first). It's rough until a few trips are recorded.
 - Sales and commission reports leave out the shipping fee (it passes through to
@@ -538,14 +563,14 @@ receipt). One save:
   `payment_followup` with zero product pitches, and staff can mark a persona
   **Tama** or **Correct** (`staff_correction_note` feeds into future refreshes).
 - **Phase 2 (built 2026-11-25; tuned 2026-12-01): automatic continuous updates + full order backfill.**
-  Database triggers on `orders`, `payments`, and incoming customer Messenger
+  Database triggers on `orders`, `payments`, `customers.psid` links (`trg_customer_profile_refresh_psid`, 2026-12-03), and incoming customer Messenger
   messages (`conversation_logs`) automatically mark `customer_profiles.needs_refresh = true`.
   Profiles stay updated via three paths: (1) **on-view auto-refresh** when staff
   open a customer in Live Chat or Customer Detail (auto-builds missing POS
   personas or refreshes stale ones once per session), (2) **twice-daily cron refresh**
   (`/api/cron/refresh-customer-profiles` and piggybacked onto
   `/api/cron/recount-reminder` at 35/run = up to 70/day, reserving 40% for new buyers & auto-healing fallbacks; `orders` trigger narrowed 2026-12-01), and (3) **full order-customer backfill**
-  (`scripts/backfill-customer-personas.ts`, including `--retry-fallback` and `--dirty`; all 352 fallback personas & 320 dirty profiles cleared 2026-12-01 -> 2,775 profiles on `gemini-2.5-flash`). Also `listCustomerProfiles` now paginates past the 1,000-row cap.
+  (`scripts/backfill-customer-personas.ts`, including `--retry-fallback` and `--dirty`; 352 fallback personas & 320 dirty profiles cleared 2026-12-01, plus 1,400 newly PSID-linked profiles refreshed 2026-12-03 -> 2,786 profiles). Also `listCustomerProfiles` now paginates past the 1,000-row cap.
 
 - **Fixed in testing (2026-11-25, released 151d8d9):** the SPX rider note that
   Verify Shipping puts on every order ("Kuya wag nyo po sabihin na galing
@@ -1325,6 +1350,18 @@ How it works (built 2026-12-01):
 - **Past sales agents (owner, 2026-12-01):** Joan Marquina Acosta, Paula Hernandez Andal, Lyzel Marquez (also "Lyzel M. Hernandez", "Lyzel Marquez-Hernandez"), "mh dv", Chael Bean-Sta Ana and Reynaldo Magbitang Jr no longer work here. They are left out of `meta_agent_aliases` on purpose, so customers Meta last gave them stay unassigned until a current agent is assigned by Meta, makes their first order, or an owner assigns them.
 - **Admin/Owner-only reassignment:** Only Admins/Owners can assign or reassign a customer (`PATCH /api/customers/assignment`, Customer CRM, Customer Detail, and Live Chat dossier). Reassigning writes an audit row (`customer_assignment_logs`) and optionally transfers **open/unshipped** orders and pending Copilot/follow-up cards to the new owner; historical shipped, completed, cancelled, and returned orders are **never** altered so past commissions never shift.
 - **CRM customer owner wins all routing:** Messenger AI Copilot checks, 24-hour chat follow-ups, ship holds, pick-skips, RTS returns, Out at Supplier prompts, Bus SF prompts, order notes to `"Sales agent"`, and new orders all route to the customer's CRM owner first (falling back to the order's `sales_person_name` or Meta assignee only when unassigned).
+
+## Pinduoduo Phase 1: Scan-to-Unbox, Split-to-Merge & Refund Guard (2026-12-01)
+
+- **Split-to-Merge tracking (`inbound_packages` → `inbound_parcels` → `inbound_parcel_items`):** One Pinduoduo order often splits into multiple China domestic boxes, and PH logistics merges multiple PDD orders from different suppliers into one consolidated PH waybill (e.g. J&T `910661361587`). `purchase_orders.tracking_no` and `platform_order_no` remain untouched for backward compatibility.
+- **Scan-to-Unbox (`/dashboard/inventory/pdd-unbox`, Admin + Inventory staff):** Mobile-first receiving using phone camera barcode scanning (`html5-qrcode`) and compressed proof photos stored in the private `unboxing-proofs` bucket (signed URLs only).
+  - **Staff confidentiality & blind count:** For non-management staff (`app_metadata` roles), supplier names, unit costs, PHP loss values, and PDD order numbers are stripped server-side. Unverified items use blind counting first, with an instant red proof-photo prompt if a submitted count turns out short. Owners/Admin see expected qty and 1-tap `Exact Match` / `Short` / `Wrong Item` / `Damaged`.
+  - **Delta-safe stock & shelf sync:** Only good `received_qty` increments `product_warehouse_stock` (`3C`/`4A`) and `shelf_stock` via `increment_warehouse_stock` + `RESTOCK` / `receipt_correction` movements (matching `Received today`, zero double-counting on edits). `damaged_qty` and `wrong_item_qty` stay off-shelf.
+  - **Split-box toggle:** Marking an item `Waiting on another split box` pauses refund claim creation until the remaining box arrives.
+- **7-Day Refund Guard (`/dashboard/inventory/pdd-disputes`, Owner/Admin only):** Automatically opens `pdd_dispute_claims` + `order_issues` (`purchase_discrepancy`) on shortages, wrong items, damage, or `missing_from_bag` parcels (`fault_party = 'consolidator_ph'`) with a 7-day after-delivery deadline (Red `< 48h`, Amber `< 5d`, Green `≥ 5d`), proof photo gallery, 1-click **Copy Dispute Packet (EN/ZH)**, and an Owner Dashboard **"Only you can do these"** alert (`pdd_disputes`, red when `< 48h` urgent).
+- **Unarrived Aging Radar (`/dashboard/inventory/pdd-aging`, Owner/Admin only):** 4 actionable tabs (`Overdue Past ETA`, `No Tracking > 3d`, `Split-Box Waiting`, `In PH Bag — Pending Unbox`) plus **Quick-Link Intake** to paste & auto-classify PDD order #s, China tracking #s, and PH waybills onto open `china_import` POs.
+- **Passive Chrome Extension (`extensions/pdd-sync/` → `POST /api/inventory/pdd/extension-sync`, Owner/Admin only):** Passively reads PDD order/logistics JSON responses while the owner browses `mobile.yangkeduo.com` in Chrome (zero automated clicks/requests) and syncs Order #s, split China tracking #s, merged PH waybills, and delivery status into `inbound_packages` / `inbound_parcels`.
+- **4A = Owners' home / PDD unboxing → 1-tap `4A → 3C` handoff (owner, 2026-12-02):** Owners unbox Pinduoduo bags at home (**4A** = `UNIT2`), so **PDD Scan-to-Unbox** defaults to **4A**. Completing a 4A bag marks it `ready_for_3c` (clearing those PO lines from Jas's Receiving queue so staff never recount them) and surfaces it under **"Ready at 4A — Bring to 3C"** on both Receiving and Scan-to-Unbox. When Al brings the box to **3C** (`UNIT1`), staff tap **Delivered to 3C** once (`transfer_package_4a_to_3c` → `execute_stock_transfer`) to move only that bag's verified good pieces to 3C without touching other 4A stock (full 4A warehouse turnover is still pending).
 
 ## Payment Integrity, Tracking Uniqueness, SPX Remittance & Dispatch Gates (2026-12-02)
 
