@@ -6,9 +6,19 @@ import type {
   InnerBoxScanResult,
   UnboxBindablePo,
   UnboxManifest,
-  UnboxSearchProduct,
   UnboxWarehouseOption,
 } from '@/types';
+import {
+  addUnlinkedProductApi,
+  fetchUnboxOverviewApi,
+  lookupOrStartBagApi,
+  matchOpenPosForProductApi,
+  postUnboxRaw,
+  receiveOntoOpenPoApi,
+  receiveSplitBagItemApi,
+  searchBindablePosApi,
+  searchProductsApi,
+} from './pddUnboxApi';
 
 export interface InnerScanBanner {
   tone: 'green' | 'blue' | 'amber';
@@ -32,9 +42,7 @@ export function usePddUnbox() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/inventory/pdd/unbox', { cache: 'no-store' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to load unbox overview');
+      const data = await fetchUnboxOverviewApi();
       setPackages(data.packages || []);
       const whs: UnboxWarehouseOption[] = data.warehouses || [];
       setWarehouses(whs);
@@ -65,19 +73,12 @@ export function usePddUnbox() {
         setLastInnerScanBanner(null);
       }
       try {
-        const res = await fetch('/api/inventory/pdd/unbox', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'lookup_or_start',
-            trackingNo,
-            warehouseId: warehouseId || selectedWarehouseId || null,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to open bag');
-        setManifest(data.manifest);
-        return data.manifest as UnboxManifest;
+        const nextManifest = (await lookupOrStartBagApi(
+          trackingNo,
+          warehouseId || selectedWarehouseId || null
+        )) as UnboxManifest;
+        setManifest(nextManifest);
+        return nextManifest;
       } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : 'Failed to open bag';
         setError(msg);
@@ -100,19 +101,12 @@ export function usePddUnbox() {
       if (!manifest?.package.id) throw new Error('No active bag');
       setBusy(true);
       try {
-        const res = await fetch('/api/inventory/pdd/unbox', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'bind_parcel',
-            packageId: manifest.package.id,
-            ...input,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to bind parcel');
+        const result = await postUnboxRaw(
+          { action: 'bind_parcel', packageId: manifest.package.id, ...input },
+          'Failed to bind parcel'
+        );
         await refreshActiveBag();
-        return data.result;
+        return result;
       } finally {
         setBusy(false);
       }
@@ -133,19 +127,16 @@ export function usePddUnbox() {
     }) => {
       setBusy(true);
       try {
-        const res = await fetch('/api/inventory/pdd/unbox', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+        const result = await postUnboxRaw(
+          {
             action: 'reconcile_item',
             warehouseId: selectedWarehouseId || manifest?.package.warehouseId || null,
             ...input,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to save item check');
+          },
+          'Failed to save item check'
+        );
         await refreshActiveBag();
-        return data.result;
+        return result;
       } finally {
         setBusy(false);
       }
@@ -158,19 +149,12 @@ export function usePddUnbox() {
       if (!manifest?.package.id) throw new Error('No active bag');
       setBusy(true);
       try {
-        const res = await fetch('/api/inventory/pdd/unbox', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'complete_package',
-            packageId: manifest.package.id,
-            notes: notes || null,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to complete bag');
+        const result = await postUnboxRaw<{ status: string; missing_parcels_count: number }>(
+          { action: 'complete_package', packageId: manifest.package.id, notes: notes || null },
+          'Failed to complete bag'
+        );
         await refreshActiveBag();
-        return data.result as { status: string; missing_parcels_count: number };
+        return result;
       } finally {
         setBusy(false);
       }
@@ -181,16 +165,11 @@ export function usePddUnbox() {
   const saveOuterPhoto = useCallback(
     async (outerPhotoPath: string) => {
       if (!manifest?.package.id) return;
-      const res = await fetch('/api/inventory/pdd/unbox', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'update_outer_photo',
-          packageId: manifest.package.id,
-          outerPhotoPath,
-        }),
-      });
-      if (res.ok) await refreshActiveBag();
+      await postUnboxRaw(
+        { action: 'update_outer_photo', packageId: manifest.package.id, outerPhotoPath },
+        'Failed to save photo'
+      ).catch(() => null);
+      await refreshActiveBag();
     },
     [manifest, refreshActiveBag]
   );
@@ -200,18 +179,18 @@ export function usePddUnbox() {
       setBusy(true);
       setError(null);
       try {
-        const res = await fetch('/api/inventory/pdd/unbox', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'transfer_to_3c', packageId }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to transfer bag to 3C');
+        const result = await postUnboxRaw<{
+          package_id: string;
+          transfer_id: string | null;
+          total_pieces: number;
+          item_count: number;
+          warehouse_id?: string | null;
+        }>({ action: 'transfer_to_3c', packageId }, 'Failed to transfer bag to 3C');
         await loadOverview();
         if (manifest?.package.id === packageId) {
-          await openBag(manifest.package.phTrackingNo, data.result?.warehouse_id || null);
+          await openBag(manifest.package.phTrackingNo, result.warehouse_id || null);
         }
-        return data.result as { package_id: string; transfer_id: string | null; total_pieces: number; item_count: number };
+        return result;
       } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : 'Failed to transfer bag to 3C';
         setError(msg);
@@ -224,10 +203,7 @@ export function usePddUnbox() {
   );
 
   const searchPos = useCallback(async (q: string): Promise<UnboxBindablePo[]> => {
-    const res = await fetch(`/api/inventory/pdd/unbox?searchPo=${encodeURIComponent(q)}`, { cache: 'no-store' });
-    const data = await res.json();
-    if (!res.ok) return [];
-    const list = data.bindablePos || [];
+    const list = (await searchBindablePosApi(q)) as UnboxBindablePo[];
     setBindablePos(list);
     return list;
   }, []);
@@ -238,18 +214,10 @@ export function usePddUnbox() {
       setBusy(true);
       setError(null);
       try {
-        const res = await fetch('/api/inventory/pdd/unbox', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'scan_inner_parcel',
-            packageId: manifest.package.id,
-            chinaTrackingNo,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to scan inner China box');
-        const result = data.result as InnerBoxScanResult;
+        const result = await postUnboxRaw<InnerBoxScanResult>(
+          { action: 'scan_inner_parcel', packageId: manifest.package.id, chinaTrackingNo },
+          'Failed to scan inner China box'
+        );
 
         if (result.outcome === 'in_bag') {
           await refreshActiveBag();
@@ -289,18 +257,10 @@ export function usePddUnbox() {
       setBusy(true);
       setError(null);
       try {
-        const res = await fetch('/api/inventory/pdd/unbox', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'log_extra_parcel',
-            packageId: manifest.package.id,
-            ...input,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to log extra box');
-        const result = data.result as { parcelId: string; chinaTrackingNo: string; isExtraUnlinked: boolean };
+        const result = await postUnboxRaw<{ parcelId: string; chinaTrackingNo: string; isExtraUnlinked: boolean }>(
+          { action: 'log_extra_parcel', packageId: manifest.package.id, ...input },
+          'Failed to log extra box'
+        );
         await refreshActiveBag();
         setFocusedParcelId(result.parcelId);
         setLastInnerScanBanner({
@@ -319,46 +279,37 @@ export function usePddUnbox() {
     [manifest?.package.id, refreshActiveBag]
   );
 
-  const searchProducts = useCallback(async (q: string): Promise<UnboxSearchProduct[]> => {
-    const res = await fetch(`/api/inventory/pdd/unbox?searchProduct=${encodeURIComponent(q)}`, {
-      cache: 'no-store',
-    });
-    const data = await res.json();
-    if (!res.ok) return [];
-    return (data.products || []) as UnboxSearchProduct[];
+  const searchProducts = useCallback((q: string) => searchProductsApi(q), []);
+
+  const matchOpenPosForProduct = useCallback(
+    (productId: string, excludePoItemIds: string[]) =>
+      matchOpenPosForProductApi(productId, excludePoItemIds),
+    []
+  );
+
+  const runBusy = useCallback(async <T>(fn: () => Promise<T>, fallbackMsg: string): Promise<T> => {
+    setBusy(true);
+    setError(null);
+    try {
+      return await fn();
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : fallbackMsg;
+      setError(msg);
+      throw new Error(msg);
+    } finally {
+      setBusy(false);
+    }
   }, []);
 
   const addUnlinkedProduct = useCallback(
-    async (input: {
-      chinaTrackingNo?: string | null;
-      productId: string;
-      qty: number;
-      labelPhotoPath?: string | null;
-      notes?: string | null;
-    }) => {
-      if (!manifest?.package.id) throw new Error('No active bag');
-      setBusy(true);
-      setError(null);
-      try {
-        const res = await fetch('/api/inventory/pdd/unbox', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'add_unlinked_product',
-            packageId: manifest.package.id,
-            warehouseId: manifest.package.warehouseId || selectedWarehouseId || null,
-            ...input,
-          }),
+    (input: { chinaTrackingNo?: string | null; productId: string; qty: number; labelPhotoPath?: string | null; notes?: string | null }) =>
+      runBusy(async () => {
+        if (!manifest?.package.id) throw new Error('No active bag');
+        const result = await addUnlinkedProductApi({
+          packageId: manifest.package.id,
+          warehouseId: manifest.package.warehouseId || selectedWarehouseId || null,
+          ...input,
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to receive product');
-        const result = data.result as {
-          parcelId: string;
-          parcelItemId: string;
-          productId: string;
-          receivedQty: number;
-          chinaTrackingNo: string | null;
-        };
         await refreshActiveBag();
         setFocusedParcelId(result.parcelId);
         setLastInnerScanBanner({
@@ -366,15 +317,47 @@ export function usePddUnbox() {
           message: `Received ${input.qty} pc(s) directly into bag & stock${result.chinaTrackingNo ? ` (${result.chinaTrackingNo})` : ''}.`,
         });
         return result;
-      } catch (e: unknown) {
-        const msg = e instanceof Error ? e.message : 'Failed to receive product';
-        setError(msg);
-        throw new Error(msg);
-      } finally {
-        setBusy(false);
-      }
-    },
-    [manifest?.package.id, manifest?.package.warehouseId, refreshActiveBag, selectedWarehouseId]
+      }, 'Failed to receive product'),
+    [manifest?.package.id, manifest?.package.warehouseId, refreshActiveBag, runBusy, selectedWarehouseId]
+  );
+
+  const receiveSplitBagItem = useCallback(
+    (input: { parcelItemId: string; chinaTrackingNo?: string | null; qty: number; labelPhotoPath?: string | null; notes?: string | null }) =>
+      runBusy(async () => {
+        if (!manifest?.package.id) throw new Error('No active bag');
+        const result = await receiveSplitBagItemApi({
+          warehouseId: manifest.package.warehouseId || selectedWarehouseId || null,
+          ...input,
+        });
+        await refreshActiveBag();
+        setFocusedParcelId(result.parcel_id);
+        setLastInnerScanBanner({
+          tone: 'green',
+          message: `Added +${input.qty} split box to bag item (${result.received_qty}/${result.expected_qty} received).`,
+        });
+        return result;
+      }, 'Failed to add split box'),
+    [manifest?.package.id, manifest?.package.warehouseId, refreshActiveBag, runBusy, selectedWarehouseId]
+  );
+
+  const receiveOntoOpenPo = useCallback(
+    (input: { poItemId: string; chinaTrackingNo?: string | null; qty: number; labelPhotoPath?: string | null; notes?: string | null }) =>
+      runBusy(async () => {
+        if (!manifest?.package.id) throw new Error('No active bag');
+        const result = await receiveOntoOpenPoApi({
+          packageId: manifest.package.id,
+          warehouseId: manifest.package.warehouseId || selectedWarehouseId || null,
+          ...input,
+        });
+        await refreshActiveBag();
+        setFocusedParcelId(result.parcel_id);
+        setLastInnerScanBanner({
+          tone: 'blue',
+          message: `Received +${input.qty} against matching open PO${result.china_tracking_no ? ` (${result.china_tracking_no})` : ''}.`,
+        });
+        return result;
+      }, 'Failed to receive onto open PO'),
+    [manifest?.package.id, manifest?.package.warehouseId, refreshActiveBag, runBusy, selectedWarehouseId]
   );
 
   return {
@@ -404,6 +387,9 @@ export function usePddUnbox() {
     logExtraParcel,
     searchPos,
     searchProducts,
+    matchOpenPosForProduct,
     addUnlinkedProduct,
+    receiveSplitBagItem,
+    receiveOntoOpenPo,
   };
 }

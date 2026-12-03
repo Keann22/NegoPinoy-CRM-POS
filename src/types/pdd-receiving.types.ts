@@ -169,6 +169,18 @@ export interface UnboxSearchProduct {
   imageUrl: string | null;
 }
 
+export interface UnboxOpenPoMatch {
+  poId: string;
+  poItemId: string;
+  productId: string;
+  expectedQty: number;
+  receivedQty: number;
+  remainingQty: number;
+  trackingNo: string | null;
+  platformOrderNo: string | null;
+  createdAt: string;
+}
+
 export interface UnboxWarehouseOption {
   id: string;
   code: string;

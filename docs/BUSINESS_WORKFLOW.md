@@ -72,10 +72,11 @@ Receipts:
   bag at 4A (`UNIT2`), scan the **outer PH bag barcode** first, then scan each **inner
   China box barcode** inside (`Scan Inner China Box`). Matched boxes highlight and mark
   `Scanned ✓`; unlinked boxes matching another open PO auto-bind into the bag; if a box's
-  China tracking # is unrecognized, the unboxer can **search the product/variant directly
-  and enter the quantity** (`Receive +N into Bag & Stock`) so it updates `4A` inventory
-  immediately and flows into the `4A → 3C` bag handoff (or log it as an **Extra / Unlinked
-  Box** with no stock added if the item itself is unknown).
+  China tracking # is unrecognized, the unboxer searches the product/variant directly and
+  the system **auto-matches** in order: (1) an open/short item already in the same bag
+  (split box — closes false shortage claims), (2) an open `china_import` PO for that same
+  product, or (3) direct entry into `4A` inventory (all flowing into the `4A → 3C` bag
+  handoff; or log as an **Extra / Unlinked Box** with no stock added if unknown).
 
 ## Unallocated stock (owner rule, 2026-10-30, do not change)
 

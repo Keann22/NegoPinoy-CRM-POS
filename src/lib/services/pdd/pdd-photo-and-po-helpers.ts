@@ -1,6 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Editor } from '@/lib/services/receipt-correction-service';
-import type { InnerBoxScanResult, UnboxBindablePo, UnboxSearchProduct } from '@/types';
+import type {
+  InnerBoxScanResult,
+  UnboxBindablePo,
+  UnboxOpenPoMatch,
+  UnboxSearchProduct,
+} from '@/types';
 
 const BUCKET = 'unboxing-proofs';
 
@@ -257,5 +262,119 @@ export async function addUnlinkedProductToPackage(
     productId: row.product_id,
     receivedQty: Number(row.received_qty || 0),
     chinaTrackingNo: row.china_tracking_no || null,
+  };
+}
+
+export async function findOpenPoMatchesForProduct(
+  supabase: SupabaseClient,
+  productId: string,
+  excludePoItemIds: string[],
+  isManagement: boolean
+): Promise<UnboxOpenPoMatch[]> {
+  const { data: rows, error } = await supabase
+    .from('purchase_order_items')
+    .select(`
+      id, po_id, product_id, expected_qty, received_qty, created_at,
+      purchase_orders!inner(id, created_at, notes, tracking_route, tracking_no, platform_order_no)
+    `)
+    .eq('status', 'pending_receipt')
+    .eq('product_id', productId)
+    .eq('purchase_orders.tracking_route', 'china_import')
+    .order('created_at', { ascending: true })
+    .limit(20);
+
+  if (error) throw error;
+
+  const excluded = new Set(excludePoItemIds.filter(Boolean));
+  const matches: UnboxOpenPoMatch[] = [];
+  for (const r of rows || []) {
+    const po: any = Array.isArray(r.purchase_orders) ? r.purchase_orders[0] : r.purchase_orders;
+    if (!po || po.notes === 'STAFF_DRAFT') continue;
+    if (excluded.has(r.id)) continue;
+    const expected = Math.round(Number(r.expected_qty || 0));
+    const received = Math.round(Number(r.received_qty || 0));
+    const remaining = Math.max(0, expected - received);
+    if (remaining <= 0) continue;
+    matches.push({
+      poId: po.id,
+      poItemId: r.id,
+      productId: r.product_id,
+      expectedQty: expected,
+      receivedQty: received,
+      remainingQty: remaining,
+      trackingNo: po.tracking_no || null,
+      platformOrderNo: isManagement ? (po.platform_order_no || null) : null,
+      createdAt: po.created_at,
+    });
+  }
+  return matches.slice(0, 5);
+}
+
+export async function receiveSplitBoxOntoBagItem(
+  supabase: SupabaseClient,
+  input: {
+    parcelItemId: string;
+    chinaTrackingNo?: string | null;
+    qty: number;
+    warehouseId?: string | null;
+    labelPhotoPath?: string | null;
+    notes?: string | null;
+  },
+  editor: Editor
+) {
+  const { data, error } = await supabase.rpc('receive_split_box_onto_bag_item', {
+    p_parcel_item_id: input.parcelItemId,
+    p_china_tracking_no: input.chinaTrackingNo || null,
+    p_qty: Math.round(Number(input.qty) || 0),
+    p_warehouse_id: input.warehouseId || null,
+    p_label_photo_path: input.labelPhotoPath || null,
+    p_notes: input.notes || null,
+    p_staff_id: editor.id,
+    p_staff_name: editor.name,
+  });
+  if (error) throw error;
+  return data as {
+    parcel_id: string;
+    parcel_item_id: string;
+    received_qty: number;
+    expected_qty: number;
+    condition: string;
+    china_tracking_no: string | null;
+  };
+}
+
+export async function receiveProductOntoOpenPo(
+  supabase: SupabaseClient,
+  input: {
+    packageId: string;
+    poItemId: string;
+    chinaTrackingNo?: string | null;
+    qty: number;
+    warehouseId?: string | null;
+    labelPhotoPath?: string | null;
+    notes?: string | null;
+  },
+  editor: Editor
+) {
+  const { data, error } = await supabase.rpc('receive_product_onto_open_po', {
+    p_package_id: input.packageId,
+    p_po_item_id: input.poItemId,
+    p_china_tracking_no: input.chinaTrackingNo || null,
+    p_qty: Math.round(Number(input.qty) || 0),
+    p_warehouse_id: input.warehouseId || null,
+    p_label_photo_path: input.labelPhotoPath || null,
+    p_notes: input.notes || null,
+    p_staff_id: editor.id,
+    p_staff_name: editor.name,
+  });
+  if (error) throw error;
+  return data as {
+    parcel_id: string;
+    parcel_item_id: string;
+    po_id: string;
+    po_item_id: string;
+    received_qty: number;
+    china_tracking_no: string | null;
+    condition: string;
   };
 }

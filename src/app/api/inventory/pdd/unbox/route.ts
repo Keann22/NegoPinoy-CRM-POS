@@ -4,9 +4,12 @@ import {
   addUnlinkedProductToPackage,
   bindParcelToPackage,
   completePackageUnbox,
+  findOpenPoMatchesForProduct,
   getUnboxOverview,
   logExtraUnlinkedParcel,
   lookupOrStartPackageUnbox,
+  receiveProductOntoOpenPo,
+  receiveSplitBoxOntoBagItem,
   reconcileParcelItem,
   scanInnerParcelInPackage,
   searchBindablePos,
@@ -23,6 +26,18 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: 'Inventory or Management access required.' }, { status: 403 });
     }
     const params = new URL(req.url).searchParams;
+    const matchPid = params.get('matchProductId');
+    if (matchPid) {
+      const excludeRaw = params.get('excludePoItemIds') || '';
+      const excludeIds = excludeRaw.split(',').map((s) => s.trim()).filter(Boolean);
+      const matches = await findOpenPoMatchesForProduct(
+        serviceSupabase,
+        matchPid,
+        excludeIds,
+        caller.isManagement
+      );
+      return NextResponse.json({ matches });
+    }
     const sp = params.get('searchProduct');
     if (sp !== null) {
       const products = await searchReceivableProducts(serviceSupabase, sp);
@@ -167,6 +182,45 @@ export async function POST(req: Request) {
           packageId: String(body.packageId),
           chinaTrackingNo: body?.chinaTrackingNo || null,
           productId: String(body.productId),
+          qty: Number(body.qty),
+          warehouseId: body?.warehouseId || null,
+          labelPhotoPath: body?.labelPhotoPath || null,
+          notes: body?.notes || null,
+        },
+        caller.editor
+      );
+      return NextResponse.json({ result: res });
+    }
+
+    if (action === 'receive_split_bag_item') {
+      if (!body?.parcelItemId || !(Number(body?.qty) > 0)) {
+        return NextResponse.json({ error: 'Missing parcelItemId or positive qty.' }, { status: 400 });
+      }
+      const res = await receiveSplitBoxOntoBagItem(
+        serviceSupabase,
+        {
+          parcelItemId: String(body.parcelItemId),
+          chinaTrackingNo: body?.chinaTrackingNo || null,
+          qty: Number(body.qty),
+          warehouseId: body?.warehouseId || null,
+          labelPhotoPath: body?.labelPhotoPath || null,
+          notes: body?.notes || null,
+        },
+        caller.editor
+      );
+      return NextResponse.json({ result: res });
+    }
+
+    if (action === 'receive_onto_open_po') {
+      if (!body?.packageId || !body?.poItemId || !(Number(body?.qty) > 0)) {
+        return NextResponse.json({ error: 'Missing packageId, poItemId, or positive qty.' }, { status: 400 });
+      }
+      const res = await receiveProductOntoOpenPo(
+        serviceSupabase,
+        {
+          packageId: String(body.packageId),
+          poItemId: String(body.poItemId),
+          chinaTrackingNo: body?.chinaTrackingNo || null,
           qty: Number(body.qty),
           warehouseId: body?.warehouseId || null,
           labelPhotoPath: body?.labelPhotoPath || null,

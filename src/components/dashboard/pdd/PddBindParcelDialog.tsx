@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Link2, Loader2, PackagePlus, ScanBarcode, Search } from 'lucide-react';
-import type { UnboxBindablePo, UnboxSearchProduct } from '@/types';
+import type { UnboxBindablePo, UnboxOpenPoMatch, UnboxParcel, UnboxSearchProduct } from '@/types';
 import { PddBarcodeScannerModal } from './PddBarcodeScannerModal';
 import { PddDirectProductTab } from './PddDirectProductTab';
 
@@ -14,15 +14,31 @@ interface PddBindParcelDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   bindablePos: UnboxBindablePo[];
+  bagParcels: UnboxParcel[];
   busy: boolean;
   initialTrackingNo?: string;
   packageId?: string;
   onSearchPos: (q: string) => Promise<UnboxBindablePo[]>;
   onSearchProducts: (q: string) => Promise<UnboxSearchProduct[]>;
+  onMatchOpenPos: (productId: string, excludePoItemIds: string[]) => Promise<UnboxOpenPoMatch[]>;
   onBind: (input: { trackingOrOrder?: string | null; poId?: string | null; labelPhotoPath?: string | null }) => Promise<unknown>;
   onAddUnlinkedProduct: (input: {
     chinaTrackingNo?: string | null;
     productId: string;
+    qty: number;
+    labelPhotoPath?: string | null;
+    notes?: string | null;
+  }) => Promise<unknown>;
+  onReceiveSplitBagItem: (input: {
+    parcelItemId: string;
+    chinaTrackingNo?: string | null;
+    qty: number;
+    labelPhotoPath?: string | null;
+    notes?: string | null;
+  }) => Promise<unknown>;
+  onReceiveOntoOpenPo: (input: {
+    poItemId: string;
+    chinaTrackingNo?: string | null;
     qty: number;
     labelPhotoPath?: string | null;
     notes?: string | null;
@@ -34,13 +50,17 @@ export function PddBindParcelDialog({
   open,
   onOpenChange,
   bindablePos,
+  bagParcels,
   busy,
   initialTrackingNo = '',
   packageId,
   onSearchPos,
   onSearchProducts,
+  onMatchOpenPos,
   onBind,
   onAddUnlinkedProduct,
+  onReceiveSplitBagItem,
+  onReceiveOntoOpenPo,
   onLogExtra,
 }: PddBindParcelDialogProps) {
   const [tab, setTab] = useState<'product' | 'po'>(initialTrackingNo ? 'product' : 'po');
@@ -177,10 +197,22 @@ export function PddBindParcelDialog({
               <PddDirectProductTab
                 trackingNo={trackingInput}
                 packageId={packageId}
+                bagParcels={bagParcels}
                 busy={busy}
                 labelPhoto={labelPhoto}
                 onLabelPhotoChange={setLabelPhoto}
                 onSearchProducts={onSearchProducts}
+                onMatchOpenPos={onMatchOpenPos}
+                onReceiveSplitBagItem={async (input) => {
+                  await onReceiveSplitBagItem(input);
+                  setTrackingInput('');
+                  onOpenChange(false);
+                }}
+                onReceiveOntoOpenPo={async (input) => {
+                  await onReceiveOntoOpenPo(input);
+                  setTrackingInput('');
+                  onOpenChange(false);
+                }}
                 onReceiveProduct={handleReceiveProduct}
                 onLogExtra={onLogExtra ? handleLogExtraFromTab : undefined}
               />

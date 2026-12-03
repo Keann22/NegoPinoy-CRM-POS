@@ -46,7 +46,10 @@ export default function PddUnboxPage() {
     logExtraParcel,
     searchPos,
     searchProducts,
+    matchOpenPosForProduct,
     addUnlinkedProduct,
+    receiveSplitBagItem,
+    receiveOntoOpenPo,
   } = usePddUnbox();
 
   const [waybillInput, setWaybillInput] = useState('');
@@ -271,13 +274,17 @@ export default function PddUnboxPage() {
           if (!v) setBindInitialTracking('');
         }}
         bindablePos={bindablePos}
+        bagParcels={manifest?.parcels || []}
         busy={busy}
         initialTrackingNo={bindInitialTracking}
         packageId={manifest?.package.id}
         onSearchPos={searchPos}
         onSearchProducts={searchProducts}
+        onMatchOpenPos={matchOpenPosForProduct}
         onBind={bindParcel}
         onAddUnlinkedProduct={addUnlinkedProduct}
+        onReceiveSplitBagItem={receiveSplitBagItem}
+        onReceiveOntoOpenPo={receiveOntoOpenPo}
         onLogExtra={logExtraParcel}
       />
     </div>

@@ -7,7 +7,10 @@ import { getAdminAndInventoryLeadNames, resolveRecipientNames, fanOutStaffNotifi
 import { warehouseLabel } from '@/lib/warehouse-labels';
 import {
   addUnlinkedProductToPackage,
+  findOpenPoMatchesForProduct,
   logExtraUnlinkedParcel,
+  receiveProductOntoOpenPo,
+  receiveSplitBoxOntoBagItem,
   scanInnerParcelInPackage,
   searchBindablePos,
   searchReceivableProducts,
@@ -25,7 +28,10 @@ import type {
 
 export {
   addUnlinkedProductToPackage,
+  findOpenPoMatchesForProduct,
   logExtraUnlinkedParcel,
+  receiveProductOntoOpenPo,
+  receiveSplitBoxOntoBagItem,
   scanInnerParcelInPackage,
   searchBindablePos,
   searchReceivableProducts,

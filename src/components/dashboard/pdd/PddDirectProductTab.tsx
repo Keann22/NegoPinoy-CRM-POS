@@ -5,7 +5,6 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import {
-  AlertTriangle,
   Check,
   Loader2,
   Minus,
@@ -13,16 +12,34 @@ import {
   Plus,
   Search,
 } from 'lucide-react';
-import type { UnboxSearchProduct } from '@/types';
+import type { UnboxOpenPoMatch, UnboxParcel, UnboxSearchProduct } from '@/types';
 import { PddPhotoCaptureButton } from './PddPhotoCaptureButton';
+import { PddSmartMatchBanner } from './PddSmartMatchBanner';
+import { PddExtraBoxFallback } from './PddExtraBoxFallback';
 
 interface PddDirectProductTabProps {
   trackingNo: string;
   packageId?: string;
+  bagParcels: UnboxParcel[];
   busy: boolean;
   labelPhoto: { path: string; url: string } | null;
   onLabelPhotoChange: (p: { path: string; url: string }) => void;
   onSearchProducts: (q: string) => Promise<UnboxSearchProduct[]>;
+  onMatchOpenPos: (productId: string, excludePoItemIds: string[]) => Promise<UnboxOpenPoMatch[]>;
+  onReceiveSplitBagItem: (input: {
+    parcelItemId: string;
+    chinaTrackingNo?: string | null;
+    qty: number;
+    labelPhotoPath?: string | null;
+    notes?: string | null;
+  }) => Promise<unknown>;
+  onReceiveOntoOpenPo: (input: {
+    poItemId: string;
+    chinaTrackingNo?: string | null;
+    qty: number;
+    labelPhotoPath?: string | null;
+    notes?: string | null;
+  }) => Promise<unknown>;
   onReceiveProduct: (input: {
     chinaTrackingNo?: string | null;
     productId: string;
@@ -40,10 +57,14 @@ interface PddDirectProductTabProps {
 export function PddDirectProductTab({
   trackingNo,
   packageId,
+  bagParcels,
   busy,
   labelPhoto,
   onLabelPhotoChange,
   onSearchProducts,
+  onMatchOpenPos,
+  onReceiveSplitBagItem,
+  onReceiveOntoOpenPo,
   onReceiveProduct,
   onLogExtra,
 }: PddDirectProductTabProps) {
@@ -51,10 +72,49 @@ export function PddDirectProductTab({
   const [results, setResults] = useState<UnboxSearchProduct[]>([]);
   const [searching, setSearching] = useState(false);
   const [selected, setSelected] = useState<UnboxSearchProduct | null>(null);
+  const [openPoMatches, setOpenPoMatches] = useState<UnboxOpenPoMatch[]>([]);
+  const [loadingMatches, setLoadingMatches] = useState(false);
   const [qty, setQty] = useState(1);
   const [notes, setNotes] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
-  const [showExtraOnly, setShowExtraOnly] = useState(false);
+
+  const inBagMatch = (() => {
+    if (!selected) return null;
+    for (const parcel of bagParcels) {
+      for (const it of parcel.items) {
+        if (it.productId === selected.id && it.expectedQty !== null && it.receivedQty < it.expectedQty) {
+          return { parcelItem: it, chinaTrackingNo: parcel.chinaTrackingNo };
+        }
+      }
+    }
+    return null;
+  })();
+
+  useEffect(() => {
+    if (!selected || inBagMatch) {
+      setOpenPoMatches([]);
+      setLoadingMatches(false);
+      return;
+    }
+    let active = true;
+    setLoadingMatches(true);
+    const bagPoItemIds = bagParcels
+      .flatMap((p) => p.items.map((i) => i.poItemId))
+      .filter((id): id is string => Boolean(id));
+    onMatchOpenPos(selected.id, bagPoItemIds)
+      .then((list) => {
+        if (active) setOpenPoMatches(list);
+      })
+      .catch(() => {
+        if (active) setOpenPoMatches([]);
+      })
+      .finally(() => {
+        if (active) setLoadingMatches(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selected, inBagMatch, bagParcels, onMatchOpenPos]);
 
   useEffect(() => {
     let active = true;
@@ -203,6 +263,42 @@ export function PddDirectProductTab({
             className="h-9 text-xs bg-white"
           />
 
+          <PddSmartMatchBanner
+            qty={qty}
+            busy={busy}
+            loadingMatches={loadingMatches}
+            inBagMatch={inBagMatch}
+            openPoMatch={openPoMatches[0] || null}
+            onReceiveSplitBagItem={async (parcelItemId) => {
+              setLocalError(null);
+              try {
+                await onReceiveSplitBagItem({
+                  parcelItemId,
+                  chinaTrackingNo: trackingNo.trim() || null,
+                  qty,
+                  labelPhotoPath: labelPhoto?.path || null,
+                  notes: notes.trim() || null,
+                });
+              } catch (e: unknown) {
+                setLocalError(e instanceof Error ? e.message : 'Failed to add split box');
+              }
+            }}
+            onReceiveOntoOpenPo={async (poItemId) => {
+              setLocalError(null);
+              try {
+                await onReceiveOntoOpenPo({
+                  poItemId,
+                  chinaTrackingNo: trackingNo.trim() || null,
+                  qty,
+                  labelPhotoPath: labelPhoto?.path || null,
+                  notes: notes.trim() || null,
+                });
+              } catch (e: unknown) {
+                setLocalError(e instanceof Error ? e.message : 'Failed to receive onto open PO');
+              }
+            }}
+          />
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <PddPhotoCaptureButton
               folder={packageId ? `bag-${packageId}-direct` : 'direct-box'}
@@ -213,16 +309,23 @@ export function PddDirectProductTab({
             />
             <Button
               type="button"
+              variant={inBagMatch || openPoMatches[0] ? 'outline' : 'default'}
               disabled={busy || qty < 1}
               onClick={handleReceive}
-              className="h-10 px-4 bg-emerald-600 hover:bg-emerald-700 font-bold text-xs sm:text-sm"
+              className={
+                inBagMatch || openPoMatches[0]
+                  ? 'h-9 px-3 text-xs font-medium'
+                  : 'h-10 px-4 bg-emerald-600 hover:bg-emerald-700 font-bold text-xs sm:text-sm'
+              }
             >
               {busy ? (
                 <Loader2 className="w-4 h-4 animate-spin mr-1.5" />
               ) : (
                 <Check className="w-4 h-4 mr-1.5" />
               )}
-              Receive +{qty} into Bag &amp; Stock
+              {inBagMatch || openPoMatches[0]
+                ? `Or Receive +${qty} as Direct Entry (No PO)`
+                : `Receive +${qty} into Bag & Stock`}
             </Button>
           </div>
         </div>
@@ -279,58 +382,16 @@ export function PddDirectProductTab({
       </div>
 
       {onLogExtra && (
-        <div className="pt-2 border-t">
-          {!showExtraOnly ? (
-            <button
-              type="button"
-              onClick={() => setShowExtraOnly(true)}
-              className="text-[11px] text-amber-800 hover:underline flex items-center gap-1"
-            >
-              <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-              Can&apos;t identify the product yet? Log as Extra / Unexpected Box (no stock added)
-            </button>
-          ) : (
-            <div className="space-y-2 rounded-lg bg-amber-50/70 border border-amber-200 p-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-amber-900">
-                  Log Extra / Unexpected Box (no stock added)
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowExtraOnly(false)}
-                  className="text-[11px] text-amber-800 hover:underline"
-                >
-                  Hide
-                </button>
-              </div>
-              <Input
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Note (e.g. unknown item, check with buyer)"
-                className="h-9 text-xs bg-white"
-              />
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <PddPhotoCaptureButton
-                  folder={packageId ? `bag-${packageId}-extra` : 'extra-box'}
-                  photos={labelPhoto ? [labelPhoto] : []}
-                  onUploaded={onLabelPhotoChange}
-                  label={labelPhoto ? 'Retake Label Photo' : 'Snap Box Label Photo'}
-                  compact
-                />
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={busy || !trackingNo.trim()}
-                  onClick={handleLogExtra}
-                  className="h-9 border-amber-400 bg-amber-100 text-amber-950 hover:bg-amber-200 font-semibold"
-                >
-                  Log as Extra / Unexpected Box
-                </Button>
-              </div>
-            </div>
-          )}
-        </div>
+        <PddExtraBoxFallback
+          trackingNo={trackingNo}
+          packageId={packageId}
+          busy={busy}
+          notes={notes}
+          onNotesChange={setNotes}
+          labelPhoto={labelPhoto}
+          onLabelPhotoChange={onLabelPhotoChange}
+          onLogExtra={handleLogExtra}
+        />
       )}
     </div>
   );
