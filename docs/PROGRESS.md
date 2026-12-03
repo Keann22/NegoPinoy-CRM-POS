@@ -94,6 +94,9 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **2026-12-03** Colab notebook picks the strongest model for the GPU (Claude): `scripts/colab/negopinoy-ollama-tunnel.ipynb`,
+  MODEL "auto" = qwen2.5:72b on an 80 GB A100, 32b on an L4 / 40 GB A100, 14b on a T4; requests-at-once lowered to
+  what fits. Test scripts only (live chatbot stays on Gemini). Colab calls now wait up to 3 min (COLAB_LLM_TIMEOUT_MS).
 - **2026-12-03** Colab notebook for free test runs (Claude): `scripts/colab/negopinoy-ollama-tunnel.ipynb` starts Ollama +
   a Cloudflare tunnel on Colab's GPU and prints `COLAB_LLM_URL` / `COLAB_LLM_MODEL` for `.env.local` (address changes each run).
 - **2026-12-03** Sales grader name-matching for new orders (Antigravity): updated `gradeOrderEditItems` in `src/lib/services/messenger-ai/messenger-sales-grader.ts` so `createNewOrder` proposals without `productId` still match Sales's new order by normalized product name (or grade as `edited` with actual items); ran `gradePendingChecksFromSales` on 257 pending checks (2 matched correct, 7 matched edited, 248 skipped). Verified `npm run typecheck` and `npm run check:lines`.
