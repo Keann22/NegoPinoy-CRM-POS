@@ -142,10 +142,18 @@ async function gradeOrderEditItems(
 
     const actualItems = ord.order_items ?? [];
     const actualById = new Map(actualItems.map((i) => [String(i.product_id), Number(i.quantity || 0)]));
-    const wanted = payload.items.filter((i) => i.op !== 'remove' && i.productId);
+    const normName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const actualByName = new Map(actualItems.map((i) => [normName(String(i.product_name)), Number(i.quantity || 0)]));
+    const wanted = payload.items.filter((i) => i.op !== 'remove' && (i.productId || i.productName));
     if (wanted.length === 0) return null;
 
-    const allMatch = wanted.every((i) => actualById.get(String(i.productId)) === Number(i.quantity || 0));
+    const allMatch =
+      actualItems.length === wanted.length &&
+      wanted.every((i) => {
+        const qty = Number(i.quantity || 0);
+        if (i.productId && actualById.get(String(i.productId)) === qty) return true;
+        return Boolean(i.productName && actualByName.get(normName(i.productName)) === qty);
+      });
     if (allMatch) {
       return {
         verdict: 'correct',
@@ -156,7 +164,11 @@ async function gradeOrderEditItems(
       };
     }
 
-    const anyProductMatches = wanted.some((i) => actualById.has(String(i.productId)));
+    const anyProductMatches = wanted.some(
+      (i) =>
+        (i.productId && actualById.has(String(i.productId))) ||
+        (i.productName && actualByName.has(normName(i.productName)))
+    );
     const finalPayload: OrderEditItemsPayload = {
       ...payload,
       orderId: ord.id,
