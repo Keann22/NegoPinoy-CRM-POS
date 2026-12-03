@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getPddCaller, serviceSupabase } from '@/lib/services/pdd/pdd-auth';
 import {
+  addUnlinkedProductToPackage,
   bindParcelToPackage,
   completePackageUnbox,
   getUnboxOverview,
@@ -9,6 +10,7 @@ import {
   reconcileParcelItem,
   scanInnerParcelInPackage,
   searchBindablePos,
+  searchReceivableProducts,
   transferPackage4aTo3c,
 } from '@/lib/services/pdd/pdd-receiving-service';
 
@@ -20,7 +22,13 @@ export async function GET(req: Request) {
     if (!caller?.isInventoryOrManagement) {
       return NextResponse.json({ error: 'Inventory or Management access required.' }, { status: 403 });
     }
-    const q = new URL(req.url).searchParams.get('searchPo');
+    const params = new URL(req.url).searchParams;
+    const sp = params.get('searchProduct');
+    if (sp !== null) {
+      const products = await searchReceivableProducts(serviceSupabase, sp);
+      return NextResponse.json({ products });
+    }
+    const q = params.get('searchPo');
     if (q !== null) {
       const bindablePos = await searchBindablePos(serviceSupabase, q, caller.isManagement);
       return NextResponse.json({ bindablePos });
@@ -141,6 +149,26 @@ export async function POST(req: Request) {
         {
           packageId: String(body.packageId),
           chinaTrackingNo: String(body.chinaTrackingNo),
+          labelPhotoPath: body?.labelPhotoPath || null,
+          notes: body?.notes || null,
+        },
+        caller.editor
+      );
+      return NextResponse.json({ result: res });
+    }
+
+    if (action === 'add_unlinked_product') {
+      if (!body?.packageId || !body?.productId || !(Number(body?.qty) > 0)) {
+        return NextResponse.json({ error: 'Missing packageId, productId, or positive qty.' }, { status: 400 });
+      }
+      const res = await addUnlinkedProductToPackage(
+        serviceSupabase,
+        {
+          packageId: String(body.packageId),
+          chinaTrackingNo: body?.chinaTrackingNo || null,
+          productId: String(body.productId),
+          qty: Number(body.qty),
+          warehouseId: body?.warehouseId || null,
           labelPhotoPath: body?.labelPhotoPath || null,
           notes: body?.notes || null,
         },

@@ -5,10 +5,10 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
-import { AlertTriangle, Link2, Loader2, ScanBarcode, Search } from 'lucide-react';
-import type { UnboxBindablePo } from '@/types';
+import { Link2, Loader2, PackagePlus, ScanBarcode, Search } from 'lucide-react';
+import type { UnboxBindablePo, UnboxSearchProduct } from '@/types';
 import { PddBarcodeScannerModal } from './PddBarcodeScannerModal';
-import { PddPhotoCaptureButton } from './PddPhotoCaptureButton';
+import { PddDirectProductTab } from './PddDirectProductTab';
 
 interface PddBindParcelDialogProps {
   open: boolean;
@@ -18,7 +18,15 @@ interface PddBindParcelDialogProps {
   initialTrackingNo?: string;
   packageId?: string;
   onSearchPos: (q: string) => Promise<UnboxBindablePo[]>;
+  onSearchProducts: (q: string) => Promise<UnboxSearchProduct[]>;
   onBind: (input: { trackingOrOrder?: string | null; poId?: string | null; labelPhotoPath?: string | null }) => Promise<unknown>;
+  onAddUnlinkedProduct: (input: {
+    chinaTrackingNo?: string | null;
+    productId: string;
+    qty: number;
+    labelPhotoPath?: string | null;
+    notes?: string | null;
+  }) => Promise<unknown>;
   onLogExtra?: (input: { chinaTrackingNo: string; labelPhotoPath?: string | null; notes?: string | null }) => Promise<unknown>;
 }
 
@@ -30,22 +38,28 @@ export function PddBindParcelDialog({
   initialTrackingNo = '',
   packageId,
   onSearchPos,
+  onSearchProducts,
   onBind,
+  onAddUnlinkedProduct,
   onLogExtra,
 }: PddBindParcelDialogProps) {
+  const [tab, setTab] = useState<'product' | 'po'>(initialTrackingNo ? 'product' : 'po');
   const [trackingInput, setTrackingInput] = useState(initialTrackingNo);
   const [poQuery, setPoQuery] = useState('');
-  const [extraNotes, setExtraNotes] = useState('');
   const [labelPhoto, setLabelPhoto] = useState<{ path: string; url: string } | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
-      if (initialTrackingNo) setTrackingInput(initialTrackingNo);
+      if (initialTrackingNo) {
+        setTrackingInput(initialTrackingNo);
+        setTab('product');
+      } else {
+        setTab('po');
+      }
       setError(null);
     } else {
-      setExtraNotes('');
       setLabelPhoto(null);
     }
   }, [open, initialTrackingNo]);
@@ -76,25 +90,27 @@ export function PddBindParcelDialog({
     }
   };
 
-  const handleLogExtra = async () => {
+  const handleReceiveProduct = async (input: {
+    chinaTrackingNo?: string | null;
+    productId: string;
+    qty: number;
+    labelPhotoPath?: string | null;
+    notes?: string | null;
+  }) => {
+    await onAddUnlinkedProduct(input);
+    setTrackingInput('');
+    onOpenChange(false);
+  };
+
+  const handleLogExtraFromTab = async (input: {
+    chinaTrackingNo: string;
+    labelPhotoPath?: string | null;
+    notes?: string | null;
+  }) => {
     if (!onLogExtra) return;
-    const code = trackingInput.trim();
-    if (!code) {
-      setError('Enter or scan the China tracking # on the extra box first.');
-      return;
-    }
-    setError(null);
-    try {
-      await onLogExtra({
-        chinaTrackingNo: code,
-        labelPhotoPath: labelPhoto?.path || null,
-        notes: extraNotes.trim() || null,
-      });
-      setTrackingInput('');
-      onOpenChange(false);
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Failed to log extra box.');
-    }
+    await onLogExtra(input);
+    setTrackingInput('');
+    onOpenChange(false);
   };
 
   return (
@@ -136,86 +152,86 @@ export function PddBindParcelDialog({
 
             {error && <p className="text-xs font-medium text-red-600">{error}</p>}
 
-            <div className="pt-2 border-t space-y-2">
-              <div className="flex items-center gap-2">
-                <Search className="w-4 h-4 text-muted-foreground" />
-                <Input
-                  value={poQuery}
-                  onChange={(e) => {
-                    setPoQuery(e.target.value);
-                    onSearchPos(e.target.value);
-                  }}
-                  placeholder="Or search open China orders by product / tracking..."
-                  className="h-10 text-sm"
-                />
-              </div>
-
-              <div className="space-y-2 max-h-64 overflow-y-auto">
-                {bindablePos.length === 0 ? (
-                  <p className="text-xs text-muted-foreground text-center py-6">
-                    No open China import orders match.
-                  </p>
-                ) : (
-                  bindablePos.map((po) => (
-                    <div
-                      key={po.poId}
-                      className="flex items-center justify-between gap-2 p-2.5 rounded-lg border bg-slate-50"
-                    >
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <p className="text-xs font-semibold truncate">{po.itemsSummary}</p>
-                        <div className="flex flex-wrap gap-1.5 text-[11px] text-muted-foreground">
-                          <Badge variant="outline" className="text-[10px]">
-                            {po.openQty} pcs open
-                          </Badge>
-                          {po.trackingNo && <span>Track: {po.trackingNo}</span>}
-                          {po.platformOrderNo && <span>Order: {po.platformOrderNo}</span>}
-                        </div>
-                      </div>
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={busy}
-                        onClick={() => handleBindPo(po.poId)}
-                        className="h-9 shrink-0 bg-emerald-600 hover:bg-emerald-700"
-                      >
-                        Add to Bag
-                      </Button>
-                    </div>
-                  ))
-                )}
-              </div>
+            <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => setTab('product')}
+                className={`flex items-center justify-center gap-1.5 rounded-md py-2 text-xs font-semibold transition ${
+                  tab === 'product' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <PackagePlus className="w-3.5 h-3.5" /> Receive Product
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('po')}
+                className={`flex items-center justify-center gap-1.5 rounded-md py-2 text-xs font-semibold transition ${
+                  tab === 'po' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Link2 className="w-3.5 h-3.5" /> Link Open PO
+              </button>
             </div>
 
-            {onLogExtra && (
-              <div className="pt-3 border-t space-y-2 rounded-lg bg-amber-50/70 border border-amber-200 p-3">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-900">
-                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                  Not matching any open PO? Log as Extra / Unexpected Box
-                </div>
-                <Input
-                  value={extraNotes}
-                  onChange={(e) => setExtraNotes(e.target.value)}
-                  placeholder="Note (e.g. 2nd Washing Machine Base box — extra)"
-                  className="h-9 text-xs bg-white"
-                />
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <PddPhotoCaptureButton
-                    folder={packageId ? `bag-${packageId}-extra` : 'extra-box'}
-                    photos={labelPhoto ? [labelPhoto] : []}
-                    onUploaded={(p) => setLabelPhoto(p)}
-                    label={labelPhoto ? 'Retake Label Photo' : 'Snap Box Label Photo'}
-                    compact
+            {tab === 'product' ? (
+              <PddDirectProductTab
+                trackingNo={trackingInput}
+                packageId={packageId}
+                busy={busy}
+                labelPhoto={labelPhoto}
+                onLabelPhotoChange={setLabelPhoto}
+                onSearchProducts={onSearchProducts}
+                onReceiveProduct={handleReceiveProduct}
+                onLogExtra={onLogExtra ? handleLogExtraFromTab : undefined}
+              />
+            ) : (
+              <div className="pt-1 space-y-2">
+                <div className="flex items-center gap-2">
+                  <Search className="w-4 h-4 text-muted-foreground" />
+                  <Input
+                    value={poQuery}
+                    onChange={(e) => {
+                      setPoQuery(e.target.value);
+                      onSearchPos(e.target.value);
+                    }}
+                    placeholder="Or search open China orders by product / tracking..."
+                    className="h-10 text-sm"
                   />
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={busy || !trackingInput.trim()}
-                    onClick={handleLogExtra}
-                    className="h-9 border-amber-400 bg-amber-100 text-amber-950 hover:bg-amber-200 font-semibold"
-                  >
-                    Log as Extra / Unexpected Box
-                  </Button>
+                </div>
+
+                <div className="space-y-2 max-h-64 overflow-y-auto">
+                  {bindablePos.length === 0 ? (
+                    <p className="text-xs text-muted-foreground text-center py-6">
+                      No open China import orders match.
+                    </p>
+                  ) : (
+                    bindablePos.map((po) => (
+                      <div
+                        key={po.poId}
+                        className="flex items-center justify-between gap-2 p-2.5 rounded-lg border bg-slate-50"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <p className="text-xs font-semibold truncate">{po.itemsSummary}</p>
+                          <div className="flex flex-wrap gap-1.5 text-[11px] text-muted-foreground">
+                            <Badge variant="outline" className="text-[10px]">
+                              {po.openQty} pcs open
+                            </Badge>
+                            {po.trackingNo && <span>Track: {po.trackingNo}</span>}
+                            {po.platformOrderNo && <span>Order: {po.platformOrderNo}</span>}
+                          </div>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => handleBindPo(po.poId)}
+                          className="h-9 shrink-0 bg-emerald-600 hover:bg-emerald-700"
+                        >
+                          Add to Bag
+                        </Button>
+                      </div>
+                    ))
+                  )}
                 </div>
               </div>
             )}

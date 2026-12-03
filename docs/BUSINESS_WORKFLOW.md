@@ -71,10 +71,11 @@ Receipts:
 - **Pinduoduo 2-Stage Scan-to-Unbox (2026-12-03):** When unboxing a J&T/PH consolidated
   bag at 4A (`UNIT2`), scan the **outer PH bag barcode** first, then scan each **inner
   China box barcode** inside (`Scan Inner China Box`). Matched boxes highlight and mark
-  `Scanned ✓`; unlinked boxes matching another open PO auto-bind into the bag; and any
-  unexpected/extra box with no open PO is logged as an **Extra / Unlinked Box**
-  (`discrepancy`) with a label photo and note — **never auto-adding sellable stock**
-  until Procurement/owners match it to a PO or resolve it (receipt-first rule).
+  `Scanned ✓`; unlinked boxes matching another open PO auto-bind into the bag; if a box's
+  China tracking # is unrecognized, the unboxer can **search the product/variant directly
+  and enter the quantity** (`Receive +N into Bag & Stock`) so it updates `4A` inventory
+  immediately and flows into the `4A → 3C` bag handoff (or log it as an **Extra / Unlinked
+  Box** with no stock added if the item itself is unknown).
 
 ## Unallocated stock (owner rule, 2026-10-30, do not change)
 

@@ -45,6 +45,8 @@ export default function PddUnboxPage() {
     scanInnerParcel,
     logExtraParcel,
     searchPos,
+    searchProducts,
+    addUnlinkedProduct,
   } = usePddUnbox();
 
   const [waybillInput, setWaybillInput] = useState('');
@@ -185,6 +187,10 @@ export default function PddUnboxPage() {
             setBindInitialTracking('');
             setBindOpen(true);
           }}
+          onOpenBindForTracking={(code) => {
+            setBindInitialTracking(code);
+            setBindOpen(true);
+          }}
           onOpenInnerScanner={() => {
             setScannerMode('inner_box');
             setScannerOpen(true);
@@ -269,7 +275,9 @@ export default function PddUnboxPage() {
         initialTrackingNo={bindInitialTracking}
         packageId={manifest?.package.id}
         onSearchPos={searchPos}
+        onSearchProducts={searchProducts}
         onBind={bindParcel}
+        onAddUnlinkedProduct={addUnlinkedProduct}
         onLogExtra={logExtraParcel}
       />
     </div>

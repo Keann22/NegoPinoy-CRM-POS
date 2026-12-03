@@ -6,6 +6,7 @@ import type {
   InnerBoxScanResult,
   UnboxBindablePo,
   UnboxManifest,
+  UnboxSearchProduct,
   UnboxWarehouseOption,
 } from '@/types';
 
@@ -318,6 +319,64 @@ export function usePddUnbox() {
     [manifest?.package.id, refreshActiveBag]
   );
 
+  const searchProducts = useCallback(async (q: string): Promise<UnboxSearchProduct[]> => {
+    const res = await fetch(`/api/inventory/pdd/unbox?searchProduct=${encodeURIComponent(q)}`, {
+      cache: 'no-store',
+    });
+    const data = await res.json();
+    if (!res.ok) return [];
+    return (data.products || []) as UnboxSearchProduct[];
+  }, []);
+
+  const addUnlinkedProduct = useCallback(
+    async (input: {
+      chinaTrackingNo?: string | null;
+      productId: string;
+      qty: number;
+      labelPhotoPath?: string | null;
+      notes?: string | null;
+    }) => {
+      if (!manifest?.package.id) throw new Error('No active bag');
+      setBusy(true);
+      setError(null);
+      try {
+        const res = await fetch('/api/inventory/pdd/unbox', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'add_unlinked_product',
+            packageId: manifest.package.id,
+            warehouseId: manifest.package.warehouseId || selectedWarehouseId || null,
+            ...input,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to receive product');
+        const result = data.result as {
+          parcelId: string;
+          parcelItemId: string;
+          productId: string;
+          receivedQty: number;
+          chinaTrackingNo: string | null;
+        };
+        await refreshActiveBag();
+        setFocusedParcelId(result.parcelId);
+        setLastInnerScanBanner({
+          tone: 'green',
+          message: `Received ${input.qty} pc(s) directly into bag & stock${result.chinaTrackingNo ? ` (${result.chinaTrackingNo})` : ''}.`,
+        });
+        return result;
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : 'Failed to receive product';
+        setError(msg);
+        throw new Error(msg);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [manifest?.package.id, manifest?.package.warehouseId, refreshActiveBag, selectedWarehouseId]
+  );
+
   return {
     packages,
     warehouses,
@@ -344,5 +403,7 @@ export function usePddUnbox() {
     scanInnerParcel,
     logExtraParcel,
     searchPos,
+    searchProducts,
+    addUnlinkedProduct,
   };
 }

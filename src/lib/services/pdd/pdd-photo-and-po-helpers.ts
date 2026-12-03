@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Editor } from '@/lib/services/receipt-correction-service';
-import type { InnerBoxScanResult, UnboxBindablePo } from '@/types';
+import type { InnerBoxScanResult, UnboxBindablePo, UnboxSearchProduct } from '@/types';
 
 const BUCKET = 'unboxing-proofs';
 
@@ -161,5 +161,101 @@ export async function logExtraUnlinkedParcel(
     parcelId: row.parcel_id,
     chinaTrackingNo: row.china_tracking_no,
     isExtraUnlinked: Boolean(row.is_extra_unlinked),
+  };
+}
+
+export async function searchReceivableProducts(
+  supabase: SupabaseClient,
+  query: string
+): Promise<UnboxSearchProduct[]> {
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  let req = supabase
+    .from('products')
+    .select('id, name, variant_name, sku, images')
+    .not('name', 'ilike', '[DELETED]%')
+    .order('name', { ascending: true });
+
+  if (tokens.length > 0) {
+    const longest = [...tokens].sort((a, b) => b.length - a.length)[0];
+    req = req.or(`name.ilike.%${longest}%,variant_name.ilike.%${longest}%,sku.ilike.%${longest}%`).limit(120);
+  } else {
+    req = req.limit(40);
+  }
+
+  const { data: rows, error } = await req;
+  if (error) throw error;
+
+  const matched = (rows || []).filter((r: any) => {
+    if (tokens.length === 0) return true;
+    const hay = `${r.name || ''} ${r.variant_name || ''} ${r.sku || ''}`.toLowerCase();
+    return tokens.every((t) => hay.includes(t));
+  });
+
+  if (matched.length === 0) return [];
+  const candidateIds = matched.map((r: any) => r.id);
+  const { data: childRows, error: childErr } = await supabase
+    .from('products')
+    .select('parent_id')
+    .in('parent_id', candidateIds)
+    .not('name', 'ilike', '[DELETED]%');
+  if (childErr) throw childErr;
+
+  const parentIds = new Set((childRows || []).map((c: any) => c.parent_id).filter(Boolean));
+  return matched
+    .filter((r: any) => !parentIds.has(r.id))
+    .slice(0, 25)
+    .map((r: any) => ({
+      id: r.id,
+      name: r.name,
+      variantName: r.variant_name || null,
+      sku: r.sku || null,
+      imageUrl: Array.isArray(r.images) && r.images[0] ? r.images[0] : null,
+    }));
+}
+
+export async function addUnlinkedProductToPackage(
+  supabase: SupabaseClient,
+  input: {
+    packageId: string;
+    chinaTrackingNo?: string | null;
+    productId: string;
+    qty: number;
+    warehouseId?: string | null;
+    labelPhotoPath?: string | null;
+    notes?: string | null;
+  },
+  editor: Editor
+): Promise<{
+  parcelId: string;
+  parcelItemId: string;
+  productId: string;
+  receivedQty: number;
+  chinaTrackingNo: string | null;
+}> {
+  const { data, error } = await supabase.rpc('add_unlinked_product_to_package', {
+    p_package_id: input.packageId,
+    p_china_tracking_no: input.chinaTrackingNo || null,
+    p_product_id: input.productId,
+    p_qty: Math.round(Number(input.qty) || 0),
+    p_warehouse_id: input.warehouseId || null,
+    p_label_photo_path: input.labelPhotoPath || null,
+    p_notes: input.notes || null,
+    p_staff_id: editor.id,
+    p_staff_name: editor.name,
+  });
+  if (error) throw error;
+  const row = data as {
+    parcel_id: string;
+    parcel_item_id: string;
+    product_id: string;
+    received_qty: number;
+    china_tracking_no: string | null;
+  };
+  return {
+    parcelId: row.parcel_id,
+    parcelItemId: row.parcel_item_id,
+    productId: row.product_id,
+    receivedQty: Number(row.received_qty || 0),
+    chinaTrackingNo: row.china_tracking_no || null,
   };
 }

@@ -29,6 +29,7 @@ interface PddBagManifestViewProps {
   onDismissBanner: () => void;
   onSwitchBag: () => void;
   onOpenBind: () => void;
+  onOpenBindForTracking: (chinaTrackingNo: string) => void;
   onOpenInnerScanner: () => void;
   onSubmitInnerCode: (code: string) => Promise<unknown>;
   onSaveOuterPhoto: (path: string) => Promise<unknown>;
@@ -46,6 +47,7 @@ export function PddBagManifestView({
   onDismissBanner,
   onSwitchBag,
   onOpenBind,
+  onOpenBindForTracking,
   onOpenInnerScanner,
   onSubmitInnerCode,
   onSaveOuterPhoto,
@@ -205,9 +207,14 @@ export function PddBagManifestView({
                       Not yet scanned
                     </Badge>
                   ) : null}
-                  {parcel.isExtraUnlinked && (
+                  {parcel.isExtraUnlinked && parcel.items.length === 0 && (
                     <Badge className="bg-amber-100 text-amber-900 border-amber-300 text-[10px]">
                       Extra / Unlinked Box
+                    </Badge>
+                  )}
+                  {parcel.isExtraUnlinked && parcel.items.length > 0 && (
+                    <Badge className="bg-teal-100 text-teal-900 border-teal-300 text-[10px]">
+                      Direct Entry · No PO
                     </Badge>
                   )}
                   {isManagement && parcel.platformOrderNo && (
@@ -217,22 +224,43 @@ export function PddBagManifestView({
                     <span className="text-muted-foreground">· {parcel.supplierName}</span>
                   )}
                 </div>
-                <Badge variant="outline" className="text-[11px] capitalize">
-                  {parcel.status.replace(/_/g, ' ')}
-                </Badge>
+                <div className="flex items-center gap-1.5">
+                  {parcel.isExtraUnlinked && parcel.items.length > 0 && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2 text-[11px]"
+                      onClick={() => onOpenBindForTracking(parcel.chinaTrackingNo || '')}
+                    >
+                      + Add Product
+                    </Button>
+                  )}
+                  <Badge variant="outline" className="text-[11px] capitalize">
+                    {parcel.status.replace(/_/g, ' ')}
+                  </Badge>
+                </div>
               </div>
 
-              {parcel.isExtraUnlinked ? (
+              {parcel.isExtraUnlinked && parcel.items.length === 0 ? (
                 <Card className="border-amber-300 bg-amber-50/50">
                   <CardContent className="p-3 flex items-start justify-between gap-3">
-                    <div className="space-y-1 text-xs">
+                    <div className="space-y-1.5 text-xs">
                       <p className="font-semibold text-amber-950">
                         Unexpected / Extra Inner Box ({parcel.chinaTrackingNo || 'No tracking'})
                       </p>
                       {parcel.extraNotes && <p className="text-amber-900">{parcel.extraNotes}</p>}
                       <p className="text-[11px] text-amber-800">
-                        Logged as discrepancy. Stock was NOT added automatically — Procurement/owner can bind it to an open PO or file a claim.
+                        Logged as discrepancy. Stock was NOT added automatically — you can receive a product into this box below or match it to a PO later.
                       </p>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => onOpenBindForTracking(parcel.chinaTrackingNo || '')}
+                        className="h-8 bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold"
+                      >
+                        Receive Product in This Box
+                      </Button>
                     </div>
                     {parcel.labelPhotoUrl && (
                       <img

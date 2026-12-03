@@ -6,9 +6,11 @@ import { leafVariantsOf, splitLineOntoVariants, type VariantCount } from '@/lib/
 import { getAdminAndInventoryLeadNames, resolveRecipientNames, fanOutStaffNotifications } from '@/lib/services/staff-message-service';
 import { warehouseLabel } from '@/lib/warehouse-labels';
 import {
+  addUnlinkedProductToPackage,
   logExtraUnlinkedParcel,
   scanInnerParcelInPackage,
   searchBindablePos,
+  searchReceivableProducts,
   signUnboxPaths,
   uploadUnboxPhoto,
 } from './pdd-photo-and-po-helpers';
@@ -22,9 +24,11 @@ import type {
 } from '@/types';
 
 export {
+  addUnlinkedProductToPackage,
   logExtraUnlinkedParcel,
   scanInnerParcelInPackage,
   searchBindablePos,
+  searchReceivableProducts,
   signUnboxPaths,
   uploadUnboxPhoto,
 };

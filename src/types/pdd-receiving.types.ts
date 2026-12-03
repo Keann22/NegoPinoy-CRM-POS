@@ -161,6 +161,14 @@ export interface UnboxBindablePo {
   openQty: number;
 }
 
+export interface UnboxSearchProduct {
+  id: string;
+  name: string;
+  variantName: string | null;
+  sku: string | null;
+  imageUrl: string | null;
+}
+
 export interface UnboxWarehouseOption {
   id: string;
   code: string;
