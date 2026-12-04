@@ -19,6 +19,8 @@ import { MessengerAiPhase2Preview } from './messenger-ai-phase2-preview';
 interface MessengerAiActionCardProps {
   action: MessengerAiAction;
   busy: boolean;
+  pendingEditCard?: MessengerAiAction;
+  onJumpToEdits?: () => void;
   onConfirm: (payload: CopilotActionPayload) => void;
   onEdit: (currentPayload: CopilotActionPayload) => void;
   onReject: () => void;
@@ -28,6 +30,8 @@ interface MessengerAiActionCardProps {
 export function MessengerAiActionCard({
   action,
   busy,
+  pendingEditCard,
+  onJumpToEdits,
   onConfirm,
   onEdit,
   onReject,
@@ -44,7 +48,10 @@ export function MessengerAiActionCard({
   const meta = ACTION_TYPE_META[action.actionType] || ACTION_TYPE_META.order_edit_items;
   const confPct = Math.round(action.confidence * 100);
   const openOrders = action.openOrdersSnapshot || [];
-  const showOrderSwitcher = openOrders.length >= 2 || payload.kind === 'order_edit_items';
+  const showOrderSwitcher =
+    openOrders.length >= 2 ||
+    payload.kind === 'order_edit_items' ||
+    (payload.kind === 'payment_proof' && payload.shares.length === 0);
 
   const switchTargetOrder = (orderId: string | null, createNewOrder = false) => {
     if (payload.kind === 'order_edit_items') {
@@ -228,10 +235,30 @@ export function MessengerAiActionCard({
               </div>
             )}
             {payload.shares.length === 0 && (
-              <div className="text-amber-700 dark:text-amber-300 font-semibold flex items-center gap-1">
-                <AlertTriangle className="w-3 h-3" /> No order on this card yet. Tap Edit to find the order,
-                or Already handled if there isn&apos;t one.
-              </div>
+              pendingEditCard ? (
+                <div className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1.5 text-indigo-800 dark:text-indigo-200 font-medium">
+                  <span className="flex-1 min-w-0">
+                    New order card pending in Edits tab ({pendingEditCard.summaryTaglish}) — apply that order first, then attach this payment.
+                  </span>
+                  {onJumpToEdits && (
+                    <button
+                      type="button"
+                      onClick={onJumpToEdits}
+                      className="shrink-0 rounded-md border border-indigo-500/40 bg-background px-2 py-0.5 text-[10px] font-semibold hover:bg-indigo-500/10"
+                    >
+                      View Edits
+                    </button>
+                  )}
+                </div>
+              ) : openOrders.length > 0 ? (
+                <div className="text-amber-700 dark:text-amber-300 font-semibold flex items-center gap-1">
+                  <AlertTriangle className="w-3 h-3 shrink-0" /> Pick which order this payment belongs to above, or tap Edit to split across orders.
+                </div>
+              ) : (
+                <div className="text-amber-700 dark:text-amber-300 font-semibold flex items-center gap-1">
+                  <AlertTriangle className="w-3 h-3 shrink-0" /> 0 open orders on this Messenger profile — customer may be under a different real name in CRM (tap Edit to search by real name or order #), or Sales hasn&apos;t encoded the order yet.
+                </div>
+              )
             )}
             {payload.shares.length > 0 && (
               <div className="text-muted-foreground">

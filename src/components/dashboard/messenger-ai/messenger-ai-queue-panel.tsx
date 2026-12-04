@@ -70,6 +70,15 @@ export function MessengerAiQueuePanel({
   }, [actions]);
 
   const sorted = useMemo(() => sortQueueActions(actions), [actions]);
+  const pendingEditByPsid = useMemo(() => {
+    const map = new Map<string, MessengerAiAction>();
+    for (const a of sorted) {
+      if (a.actionType === 'order_edit_items' && !map.has(a.psid)) {
+        map.set(a.psid, a);
+      }
+    }
+    return map;
+  }, [sorted]);
   const visible = useMemo(
     () => (filter === 'all' ? sorted : sorted.filter((a) => filterKeyOf(a) === filter)),
     [sorted, filter]
@@ -160,6 +169,8 @@ export function MessengerAiQueuePanel({
                 key={a.id}
                 action={a}
                 busy={busyId === a.id}
+                pendingEditCard={a.actionType === 'payment_proof' ? pendingEditByPsid.get(a.psid) : undefined}
+                onJumpToEdits={() => setFilter('edits')}
                 onConfirm={(p) => void handleConfirm(a, p)}
                 onEdit={(p) => setEditing({ action: a, payload: p })}
                 onReject={() => setRejecting(a)}
