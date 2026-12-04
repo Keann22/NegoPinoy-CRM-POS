@@ -94,7 +94,7 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
-- **2026-12-04** Delivery slip unmatch fixes (Claude, `HASH`): Change/Re-match no longer deletes the staff request a receipt purchase took over (it and its order links go back on the shopping list; 181 of 381 receipt purchase lines had one), removes the wrong supplier code (code matches are trusted, so it repeated), blocks staff Re-match on Removed lines already received on another delivery (owners still can from Counter-Check), and handles variant-split remainders. `receipt-line-reopen-helpers.ts`.
+- **2026-12-04** Delivery slip unmatch fixes (Claude, `3c0a30f`): Change/Re-match no longer deletes the staff request a receipt purchase took over (it and its order links go back on the shopping list; 181 of 381 receipt purchase lines had one), removes the wrong supplier code (code matches are trusted, so it repeated), blocks staff Re-match on Removed lines already received on another delivery (owners still can from Counter-Check), and handles variant-split remainders. `receipt-line-reopen-helpers.ts`.
 
 - **2026-12-04** Chatbot → Copilot handoff fixes (Claude, `69f162a`): a failed chatbot reply, or a chat with payment/cancel/hold/bus/damage words, no longer counts as "just a question" that hides the messages from Copilot; Copilot gets the customer's real message times (they were repeated as "earlier chat"). Test: `scripts/tests/chatbot-copilot-handoff.test.ts` (no DB). No handoff had run live yet (0 chatbot drafts since 7b31a62 as of 10:12 AM).
 
