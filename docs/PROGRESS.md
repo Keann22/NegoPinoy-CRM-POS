@@ -94,7 +94,7 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
-- **2026-12-04** Payments Log fixes (Claude): Cash / COD filter had 10 GCash/InstaPay/remittance screenshots
+- **2026-12-04** Payments Log fixes (Claude, `c04e0f3`): Cash / COD filter had 10 GCash/InstaPay/remittance screenshots
   logged as Cash or COD Payed; they are Flagged now (+ ⋯ Change method, statement Pass 2 includes them,
   Log Payment hint) and the 11 live rows were marked `cash_mismatch` (backup local). Owner To-Do "Check flagged
   payments" had been failing (400: comma in the `.or()` filter) since `9083eb8`. COD Payed chat screenshots no
