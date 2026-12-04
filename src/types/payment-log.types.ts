@@ -1,4 +1,7 @@
+import type { ReceiverCheckStatus } from '@/lib/services/payments/official-accounts';
+
 export type PaymentStatus = 'Pending' | 'Verified' | 'Rejected';
+export type CashierStatus = 'pending_cashier' | 'held_by_cashier' | 'remitted' | 'disputed';
 
 export type PaymentBucket =
   | 'all'
@@ -30,6 +33,11 @@ export interface PaymentLogItem {
   customer_id: string | null;
   customer_name: string;
   sales_person_name: string;
+  receiver_check_status?: ReceiverCheckStatus | null;
+  receiver_matched_account?: string | null;
+  receiver_detected_value?: string | null;
+  cashier_status?: CashierStatus | null;
+  cashier_confirmed_by_name?: string | null;
 }
 
 export interface PaymentLogCounts {

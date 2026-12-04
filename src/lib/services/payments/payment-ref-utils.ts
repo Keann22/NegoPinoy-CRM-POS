@@ -1,6 +1,7 @@
 import type { PaymentBucket, PaymentLogItem } from '@/types/payment-log.types';
+import { OUR_GCASH_NUMBERS, type ReceiverCheckStatus } from './official-accounts';
 
-export const OUR_GCASH_NUMBERS = ['9171869554', '9232902128'] as const;
+export { OUR_GCASH_NUMBERS };
 
 const OWN_PHONE_PATTERNS = [
   '9171869554',
@@ -10,6 +11,10 @@ const OWN_PHONE_PATTERNS = [
   '63917186',
   '0923290',
   '63923290',
+  // Official BPI & BDO accounts (must never be saved as payment reference numbers)
+  '3905842246',
+  '012900000463',
+  '12900000463',
 ];
 
 /**
@@ -66,22 +71,36 @@ export function isBankDatePrefixedRef(ref: string | null | undefined): boolean {
   return /^(202[4-9]|026|251[0-2]|260|261)/.test(clean);
 }
 
-export function isPaymentFlagged(notes: string | null | undefined): boolean {
+export function isPaymentFlagged(
+  notes: string | null | undefined,
+  receiverCheckStatus?: ReceiverCheckStatus | null,
+): boolean {
+  if (
+    receiverCheckStatus === 'wrong_account' ||
+    receiverCheckStatus === 'receiver_not_shown' ||
+    receiverCheckStatus === 'cash_mismatch'
+  ) {
+    return true;
+  }
   if (!notes) return false;
   return (
     notes.includes('[Not sent to our GCash') ||
+    notes.includes('[Not sent to our account') ||
+    notes.includes('[Logged as Cash, but proof') ||
     notes.includes('[GCash reference already used')
   );
 }
 
 export function classifyPaymentBucket(p: PaymentLogItem): Exclude<PaymentBucket, 'all'> {
   if (p.order_status === 'Cancelled') return 'cancelled';
-  if (isPaymentFlagged(p.notes)) return 'flagged';
+  if (isPaymentFlagged(p.notes, p.receiver_check_status)) return 'flagged';
   if (['Cash', 'COD Payed', 'Shopee Platform Payouts'].includes(p.payment_method)) {
     return 'cash_cod';
   }
   if (
     p.payment_method === 'Bank Transfer' ||
+    p.payment_method === 'Maya' ||
+    p.payment_method === 'PayMaya' ||
     isBankDatePrefixedRef(p.reference_number) ||
     (p.payment_method === 'Other' && !isStandardGcashRef(p.reference_number))
   ) {

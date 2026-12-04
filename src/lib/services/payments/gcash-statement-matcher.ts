@@ -87,7 +87,13 @@ export function matchStatementPayments(params: {
 
     const hasHardFlag = pendingInGroup.some((p) => {
       const n = p.notes || '';
-      return isPaymentFlagged(n) && (n.includes('[GCash reference already used') || n.includes('[Not sent to our GCash:'));
+      return (
+        p.receiver_check_status === 'wrong_account' ||
+        (isPaymentFlagged(n, p.receiver_check_status) &&
+          (n.includes('[GCash reference already used') ||
+            n.includes('[Not sent to our GCash:') ||
+            n.includes('[Not sent to our account:')))
+      );
     });
     if (hasHardFlag) continue;
 

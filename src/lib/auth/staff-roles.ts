@@ -4,7 +4,7 @@
 //
 // Safe to import from middleware (no Node-only imports).
 
-export const STAFF_ROLES = ['Owner', 'Admin', 'Inventory', 'Sales'] as const;
+export const STAFF_ROLES = ['Owner', 'Admin', 'Inventory', 'Sales', 'Cashier'] as const;
 export type StaffRole = (typeof STAFF_ROLES)[number];
 
 /** Lower-case staff roles from a Supabase user's app_metadata. Empty = not staff. */

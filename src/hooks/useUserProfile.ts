@@ -7,12 +7,12 @@ export type UserProfile = {
     firstName: string;
     lastName: string;
     email: string;
-    roles: ('Owner' | 'Admin' | 'Inventory' | 'Sales')[];
+    roles: ('Owner' | 'Admin' | 'Inventory' | 'Sales' | 'Cashier')[];
 }
 
 // Maps the role(s) in Supabase app_metadata to the roles array
 // used by the dashboard layout.
-function buildRolesFromMetadata(metadata: any): ('Owner' | 'Admin' | 'Inventory' | 'Sales')[] {
+function buildRolesFromMetadata(metadata: any): ('Owner' | 'Admin' | 'Inventory' | 'Sales' | 'Cashier')[] {
     if (!metadata) return [];
 
     // If roles array already exists in metadata, use it directly, but normalize casing
@@ -22,6 +22,7 @@ function buildRolesFromMetadata(metadata: any): ('Owner' | 'Admin' | 'Inventory'
             if (lower === 'owner') return 'Owner';
             if (lower === 'admin') return 'Admin';
             if (lower === 'sales') return 'Sales';
+            if (lower === 'cashier') return 'Cashier';
             if (lower === 'inventory' || lower === 'inventory staff' || lower === 'inventory_staff' || lower === 'inventory-staff' || lower === 'staff') return 'Inventory';
             return r as any;
         });
@@ -35,6 +36,7 @@ function buildRolesFromMetadata(metadata: any): ('Owner' | 'Admin' | 'Inventory'
         case 'owner':   return ['Owner', 'Admin', 'Sales', 'Inventory'];
         case 'admin':   return ['Admin', 'Sales', 'Inventory'];
         case 'sales':   return ['Sales'];
+        case 'cashier': return ['Cashier'];
         case 'inventory':
         case 'inventory staff':
         case 'inventory_staff':

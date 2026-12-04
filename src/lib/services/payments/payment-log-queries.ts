@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { PaymentLogItem, PaymentStatus } from '@/types/payment-log.types';
+import type { CashierStatus, PaymentLogItem, PaymentStatus } from '@/types/payment-log.types';
+import type { ReceiverCheckStatus } from './official-accounts';
 import { PAYMENT_REVIEW_START_UTC } from './payment-review-cutoff';
 
 interface RawPaymentRow {
@@ -18,6 +19,11 @@ interface RawPaymentRow {
   status: string | null;
   transfer_id: string | null;
   transfer_amount: number | string | null;
+  receiver_check_status: string | null;
+  receiver_matched_account: string | null;
+  receiver_detected_value: string | null;
+  cashier_status: string | null;
+  cashier_confirmed_by_name: string | null;
 }
 
 interface RawOrderRow {
@@ -43,10 +49,9 @@ export async function fetchAllProofPayments(
     let query = supabase
       .from('payments')
       .select(
-        'id, order_id, amount, payment_date, created_at, payment_method, notes, reference_number, proof_url, ocr_amount, ocr_payment_date, ocr_payment_time, status, transfer_id, transfer_amount',
+        'id, order_id, amount, payment_date, created_at, payment_method, notes, reference_number, proof_url, ocr_amount, ocr_payment_date, ocr_payment_time, status, transfer_id, transfer_amount, receiver_check_status, receiver_matched_account, receiver_detected_value, cashier_status, cashier_confirmed_by_name',
       )
-      .not('proof_url', 'is', null)
-      .neq('proof_url', '')
+      .or('and(proof_url.not.is.null,proof_url.neq.),payment_method.eq.Cash')
       .neq('payment_method', 'SPX COD Remittance')
       .order('payment_date', { ascending: false })
       .range(from, from + PAGE_SIZE - 1);
@@ -76,7 +81,7 @@ export async function fetchPaymentsForStatement(supabase: SupabaseClient): Promi
     const { data, error } = await supabase
       .from('payments')
       .select(
-        'id, order_id, amount, payment_date, created_at, payment_method, notes, reference_number, proof_url, ocr_amount, ocr_payment_date, ocr_payment_time, status, transfer_id, transfer_amount',
+        'id, order_id, amount, payment_date, created_at, payment_method, notes, reference_number, proof_url, ocr_amount, ocr_payment_date, ocr_payment_time, status, transfer_id, transfer_amount, receiver_check_status, receiver_matched_account, receiver_detected_value, cashier_status, cashier_confirmed_by_name',
       )
       .or(`status.eq.Verified,and(status.eq.Pending,payment_date.gte.${PAYMENT_REVIEW_START_UTC})`)
       .neq('payment_method', 'SPX COD Remittance')
@@ -142,6 +147,11 @@ async function attachOrderInfo(
       customer_id: info?.customer_id ?? null,
       customer_name: info?.customer_name ?? 'Unknown Customer',
       sales_person_name: info?.sales_person_name ?? 'Unknown',
+      receiver_check_status: (r.receiver_check_status as ReceiverCheckStatus | null) ?? null,
+      receiver_matched_account: r.receiver_matched_account ?? null,
+      receiver_detected_value: r.receiver_detected_value ?? null,
+      cashier_status: (r.cashier_status as CashierStatus | null) ?? null,
+      cashier_confirmed_by_name: r.cashier_confirmed_by_name ?? null,
     };
   });
 }

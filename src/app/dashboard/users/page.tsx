@@ -51,7 +51,7 @@ export type UserProfile = {
   firstName: string;
   lastName: string;
   email: string;
-  roles: ('Owner' | 'Admin' | 'Inventory' | 'Sales')[];
+  roles: ('Owner' | 'Admin' | 'Inventory' | 'Sales' | 'Cashier')[];
 };
 
 export default function UsersPage() {

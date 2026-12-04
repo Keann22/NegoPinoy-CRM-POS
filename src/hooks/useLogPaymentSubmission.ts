@@ -6,10 +6,11 @@ import type { Order } from '@/app/dashboard/orders/page';
 export interface PaymentFormValues {
   paymentDate: Date;
   amount: number;
-  paymentMethod: "Cash" | "GCash" | "Bank Transfer" | "Credit Card" | "Other" | "Shopee Platform Payouts" | "COD Payed" | "Store Credit";
+  paymentMethod: "Cash" | "GCash" | "Maya" | "Bank Transfer" | "Credit Card" | "Other" | "Shopee Platform Payouts" | "COD Payed" | "Store Credit";
   notes?: string;
   proofOfPayment?: any;
   isTip: boolean;
+  cashAlreadyInBox?: boolean;
 }
 
 export async function submitStoreCreditPayment(
@@ -103,6 +104,7 @@ export async function submitStandardPayment(
     overpaymentAmount = 0;
   }
 
+  const isCash = values.paymentMethod === 'Cash';
   const { data: paymentData, error: paymentError } = await supabase
     .from('payments')
     .insert({
@@ -112,11 +114,23 @@ export async function submitStandardPayment(
       payment_method: values.paymentMethod,
       notes,
       proof_url: proofUrl,
+      ...(isCash ? { cashier_status: 'pending_cashier' } : {}),
     })
     .select()
     .single();
 
   if (paymentError) throw paymentError;
+
+  if (isCash && paymentData?.id) {
+    fetch('/api/cash-box', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: values.cashAlreadyInBox ? 'confirm_walkin_cash' : 'notify_cashier_intake',
+        paymentId: paymentData.id,
+      }),
+    }).catch((err) => console.error('Cash box intake trigger failed:', err));
+  }
 
   if (proofUrl && paymentData?.id) {
     fetch('/api/payments/extract-ocr', {

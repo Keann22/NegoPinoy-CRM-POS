@@ -169,8 +169,15 @@ export function parseAnalyzedPayload(params: {
       .filter((x): x is PaymentSplitShare => x !== null && x.amount > 0);
     if (shares.length === 0 && orderId && totalAmount > 0) shares.push({ orderId, amount: totalAmount });
 
+    const parsedMethod =
+      rawPayload.paymentMethod === 'Bank Transfer' ||
+      rawPayload.paymentMethod === 'Cash' ||
+      rawPayload.paymentMethod === 'Maya' ||
+      rawPayload.paymentMethod === 'Other'
+        ? rawPayload.paymentMethod
+        : 'GCash';
     const ocrText = `${String(rawPayload.ocrText || '')} ${ctx.burst.chatExcerpt}`;
-    const recv = hasInlineImage ? readReceiver(ocrText) : null;
+    const recv = hasInlineImage ? readReceiver(ocrText, parsedMethod) : null;
     const refMatch = String(rawPayload.referenceNumber || '').replace(/\D/g, '');
     return {
       orderId,
@@ -179,17 +186,14 @@ export function parseAnalyzedPayload(params: {
         kind: 'payment_proof',
         orderId,
         totalAmount,
-        paymentMethod:
-          rawPayload.paymentMethod === 'Bank Transfer' || rawPayload.paymentMethod === 'Cash' || rawPayload.paymentMethod === 'Other'
-            ? rawPayload.paymentMethod
-            : 'GCash',
+        paymentMethod: parsedMethod === 'Maya' ? 'Bank Transfer' : parsedMethod,
         referenceNumber: refMatch.length >= 8 ? refMatch.slice(0, 16) : null,
         receiverVerified: recv ? recv.ours : null,
         receiverNote:
           recv && !recv.ours
             ? recv.others.length
-              ? `Shows ${recv.others.map((n) => `0${n}`).join(', ')} (not our GCash)`
-              : 'Receiver number not visible'
+              ? `Shows ${recv.others.join(', ')} (not our account)`
+              : 'Receiver account not visible'
             : null,
         receiptText: hasInlineImage ? ocrText.slice(0, 1500) : null,
         shares,

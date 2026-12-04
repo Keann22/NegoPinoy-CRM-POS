@@ -9,6 +9,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { useSupabase } from "@/lib/supabase/hooks";
+import { useUserProfile } from "@/hooks/useUserProfile";
 import { useToast } from "@/hooks/use-toast";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Calendar } from "@/components/ui/calendar";
@@ -33,14 +34,15 @@ import {
 const paymentSchema = z.object({
   paymentDate: z.date({ required_error: "A payment date is required." }),
   amount: z.coerce.number().positive("Amount must be positive"),
-  paymentMethod: z.enum(["Cash", "GCash", "Bank Transfer", "Credit Card", "Other", "Shopee Platform Payouts", "COD Payed", "Store Credit"], {
+  paymentMethod: z.enum(["Cash", "GCash", "Maya", "Bank Transfer", "Credit Card", "Other", "Shopee Platform Payouts", "COD Payed", "Store Credit"], {
     required_error: "Please select a payment method.",
   }),
   notes: z.string().optional(),
   proofOfPayment: z.any().optional(),
   isTip: z.boolean().default(false),
+  cashAlreadyInBox: z.boolean().optional(),
 }).superRefine((data, ctx) => {
-  if (data.paymentMethod !== "Store Credit") {
+  if (data.paymentMethod !== "Store Credit" && data.paymentMethod !== "Cash") {
     if (!data.proofOfPayment || data.proofOfPayment.length === 0) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -58,15 +60,21 @@ interface LogPaymentDialogProps {
   onSuccess?: () => void;
 }
 
-const SPLIT_METHODS = ["GCash", "Bank Transfer"];
-const BASE_PAYMENT_METHODS = ["GCash", "Shopee Platform Payouts", "Cash", "Bank Transfer", "COD Payed", "Credit Card", "Other"];
+const SPLIT_METHODS = ["GCash", "Maya", "Bank Transfer"];
+const BASE_PAYMENT_METHODS = ["GCash", "Maya", "Bank Transfer", "Cash", "Shopee Platform Payouts", "COD Payed", "Credit Card", "Other"];
 
 export function LogPaymentDialog(props: LogPaymentDialogProps) {
   const { order, open, onOpenChange } = props;
   const supabase = useSupabase();
+  const { userProfile } = useUserProfile();
   const { toast } = useToast();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [splitMode, setSplitMode] = useState(false);
+
+  const isCashierOrMgmt = Boolean(
+    userProfile?.roles.some((r) => ["Cashier", "Owner", "Admin"].includes(r)),
+  );
+  const isCashierOnly = Boolean(userProfile?.roles.includes("Cashier"));
 
   const { info: creditInfo } = useCustomerCredit(order?.id, open);
 
@@ -75,10 +83,11 @@ export function LogPaymentDialog(props: LogPaymentDialogProps) {
     defaultValues: {
       paymentDate: new Date(),
       amount: order.balanceDue > 0 ? order.balanceDue : 0,
-      paymentMethod: "Cash",
+      paymentMethod: "GCash",
       notes: "",
       proofOfPayment: [],
       isTip: false,
+      cashAlreadyInBox: isCashierOnly,
     },
   });
 
@@ -115,14 +124,15 @@ export function LogPaymentDialog(props: LogPaymentDialogProps) {
       form.reset({
         paymentDate: new Date(),
         amount: order.balanceDue > 0 ? order.balanceDue : 0,
-        paymentMethod: "Cash",
+        paymentMethod: "GCash",
         notes: "",
         proofOfPayment: [],
         isTip: false,
+        cashAlreadyInBox: isCashierOnly,
       });
       setSplitMode(false);
     }
-  }, [order, open, form]);
+  }, [order, open, form, isCashierOnly]);
 
   async function onSubmit(values: PaymentFormValues) {
     if (isStoreCredit) {
@@ -334,13 +344,34 @@ export function LogPaymentDialog(props: LogPaymentDialogProps) {
 
             {isSplit && <TransferOrdersPicker transfer={transfer} mainOrderId={order.id} gcashAmount={watchAmount} />}
 
+            {selectedMethod === "Cash" && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50/70 dark:bg-amber-950/30 dark:border-amber-800 p-3 text-xs space-y-2">
+                <p className="text-amber-800 dark:text-amber-300">
+                  Walk-in cash is tracked in <b>Office Cash Box</b> (Czary / backup Jas). Proof photo is optional.
+                </p>
+                {isCashierOrMgmt && (
+                  <label className="flex items-center gap-2 cursor-pointer font-medium text-foreground">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 accent-primary"
+                      checked={Boolean(form.watch("cashAlreadyInBox"))}
+                      onChange={(e) => form.setValue("cashAlreadyInBox", e.target.checked)}
+                    />
+                    <span>Cash already received in Office Cash Box</span>
+                  </label>
+                )}
+              </div>
+            )}
+
             {!isStoreCredit && (
               <FormField
                 control={form.control}
                 name="proofOfPayment"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Proof of Payment <span className="text-destructive">*</span></FormLabel>
+                    <FormLabel>
+                      Proof of Payment {selectedMethod === "Cash" ? <span className="text-xs text-muted-foreground">(Optional)</span> : <span className="text-destructive">*</span>}
+                    </FormLabel>
                     <FormControl>
                       <FileUpload 
                         value={field.value} 

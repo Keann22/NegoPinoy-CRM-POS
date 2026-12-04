@@ -4,7 +4,7 @@
  * All components and hooks must import user types from here.
  */
 
-export type UserRole = 'Owner' | 'Admin' | 'Sales' | 'Inventory';
+export type UserRole = 'Owner' | 'Admin' | 'Sales' | 'Inventory' | 'Cashier';
 
 export type UserProfile = {
   id: string;
@@ -34,4 +34,9 @@ export function isSalesRole(roles: UserRole[]): boolean {
 /** Helper: check if a user has inventory access */
 export function isInventoryRole(roles: UserRole[]): boolean {
   return roles.some(r => r === 'Inventory');
+}
+
+/** Helper: check if a user has cashier access (Office Cash Box) */
+export function isCashierRole(roles: UserRole[]): boolean {
+  return roles.some(r => r === 'Cashier');
 }

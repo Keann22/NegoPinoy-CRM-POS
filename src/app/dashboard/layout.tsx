@@ -74,6 +74,7 @@ export default function DashboardLayout({
   const isManagement = useMemo(() => roles.some(r => ['owner', 'admin'].includes(String(r).toLowerCase())), [roles]);
   const isSales = useMemo(() => roles.some(r => String(r).toLowerCase() === 'sales'), [roles]);
   const isInventory = useMemo(() => roles.some(r => String(r).toLowerCase() === 'inventory'), [roles]);
+  const isCashier = useMemo(() => roles.some(r => String(r).toLowerCase() === 'cashier'), [roles]);
 
   const navLinks = useMemo(
     () =>
@@ -81,12 +82,13 @@ export default function DashboardLayout({
         isManagement,
         isSales,
         isInventory,
+        isCashier,
         openInventory,
         setOpenInventory,
         openAccounting,
         setOpenAccounting,
       }),
-    [isManagement, isSales, isInventory, openInventory, openAccounting]
+    [isManagement, isSales, isInventory, isCashier, openInventory, openAccounting]
   );
 
   useEffect(() => {

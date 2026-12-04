@@ -11,7 +11,7 @@ import type { UserProfile } from "@/app/dashboard/users/page";
 import { Checkbox } from "@/components/ui/checkbox";
 import { createClient } from "@/lib/supabase/client";
 
-const roles: UserProfile['roles'] = ['Owner', 'Admin', 'Inventory', 'Sales'];
+const roles: UserProfile['roles'] = ['Owner', 'Admin', 'Inventory', 'Sales', 'Cashier'];
 
 const rolesSchema = z.object({
   roles: z.array(z.string()).refine((value) => value.some((item) => item), {

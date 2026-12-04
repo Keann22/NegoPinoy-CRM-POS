@@ -1,4 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { staffRolesOf } from '@/lib/auth/staff-roles';
+import { inspectPaymentReceiver, type ReceiverCheckStatus } from './official-accounts';
 
 /**
  * Runs after OCR reads a screenshot's GCash reference (owner, 2026-11-04):
@@ -103,69 +105,156 @@ export async function afterReferenceRead(
   );
 }
 
-/** Our GCash numbers (owner, 2026-11-09): money must be sent to one of these. */
-const OUR_GCASH = ['9171869554', '9232902128'];
-const RECEIVER_MARK = '[Not sent to our GCash';
+const RECEIVER_MARK = '[Not sent to our account';
+const LEGACY_RECEIVER_MARK = '[Not sent to our GCash';
+const CASH_MISMATCH_MARK = '[Logged as Cash, but proof';
+const SKIP_RECEIVER_METHODS = new Set(['SPX COD Remittance', 'Store Credit', 'Shopee Platform Payouts']);
+
+const STALE_RECEIVER_NOTE_RE =
+  /\s*\[(?:Not sent to our (?:GCash|account)[^\]]*|Logged as Cash, but proof[^\]]*)\]/g;
 
 /**
- * GCash screenshots must show one of our two numbers as the receiver (owner,
- * 2026-11-09). GCash-to-GCash shows the full number; from another wallet or bank
- * it shows the customer's number and ours hidden ("•••• 9554"). Flagged: another PH
- * number and none of ours, or no receiver number at all (remittances, cropped or
- * blurry photos; owner said flag these too). Tested on 170 screenshots on
- * 2026-11-09: 147 ours, 23 no number, none showing another number wrongly.
+ * Inspects OCR/chat text against all accepted official accounts:
+ * GCash (0917 186 9554 / 0923 290 2128), Maya (0923 290 2128), BPI (3905842246), BDO (012900000463).
  */
-export function readReceiver(text: string): { ours: boolean; others: string[] } {
-  const flat = text.replace(/\s+/g, ' ');
-  const phones = (flat.match(/(?:\+\s*63|\b63|\b0)[\s-]*9\d{2}[\s-]*\d{3}[\s-]*\d{4}\b/g) || [])
-    .map((p) => p.replace(/\D/g, '').slice(-10));
-  if (phones.some((p) => OUR_GCASH.includes(p))) return { ours: true, others: [] };
-  const lastFour = OUR_GCASH.map((n) => n.slice(-4)).join('|');
-  const masked = new RegExp(`[*•●·xk]{2,}[\\s*•●·xk]*(?:${lastFour})\\b(?![.,]\\d)`, 'i');
-  if (masked.test(flat)) return { ours: true, others: [] };
-  return { ours: false, others: Array.from(new Set(phones)) };
+export function readReceiver(
+  text: string,
+  paymentMethod?: string | null,
+): { ours: boolean; others: string[]; matchedAccount?: string | null; status?: ReceiverCheckStatus } {
+  const res = inspectPaymentReceiver(text, paymentMethod);
+  return {
+    ours: res.status === 'matched',
+    others: res.others,
+    matchedAccount: res.matchedAccount,
+    status: res.status,
+  };
 }
 
 export async function checkReceiver(
   supabase: SupabaseClient,
   paymentId: string,
   text: string,
-): Promise<void> {
+): Promise<{ status: ReceiverCheckStatus; matchedAccount: string | null }> {
   const { data: payment } = await supabase
     .from('payments')
-    .select('id, order_id, amount, payment_method')
+    .select('id, order_id, transfer_id, amount, payment_method, notes')
     .eq('id', paymentId)
     .single();
-  if (!payment) return;
-  if (!/gcash|g-xchange/i.test(`${text} ${payment.payment_method || ''}`)) return;
+  if (!payment) return { status: 'not_applicable', matchedAccount: null };
 
-  const { ours, others } = readReceiver(text);
-  if (ours) return;
-  const order = `#${shortId(payment.order_id)} (${peso(Number(payment.amount))})`;
-
-  // No number at all (owner, 2026-11-09: flag these too): remittances, bank
-  // slips, cropped or blurry screenshots. The owners check the proof.
-  if (others.length === 0) {
-    const flagged = await markPayments(supabase, [payment.id], RECEIVER_MARK, `${RECEIVER_MARK}? No receiver number on the screenshot]`);
-    if (!flagged) return;
-    await notifyOwners(
-      supabase,
-      'GCash receiver not shown',
-      `Payment on ${order}: the screenshot doesn't show 0917 186 9554 or 0923 290 2128 (cropped, blurry, ` +
-        'or a remittance/bank slip). Check the proof before counting this payment.',
-    );
-    return;
+  const method = String(payment.payment_method || '');
+  if (SKIP_RECEIVER_METHODS.has(method)) {
+    return { status: 'not_applicable', matchedAccount: null };
   }
 
-  const shown = others.slice(0, 2).map((n) => `0${n}`).join(', ');
-  const flagged = await markPayments(supabase, [payment.id], RECEIVER_MARK, `${RECEIVER_MARK}: screenshot shows ${shown}]`);
-  if (!flagged) return;
-  await notifyOwners(
-    supabase,
-    'GCash not sent to our number',
-    `Payment on ${order}: the screenshot shows ${shown}, ` +
-      'not 0917 186 9554 or 0923 290 2128. Check the proof before counting this payment.',
-  );
+  let groupIds = [payment.id as string];
+  if (payment.transfer_id) {
+    const { data: group } = await supabase
+      .from('payments')
+      .select('id')
+      .eq('transfer_id', payment.transfer_id);
+    if (group && group.length > 0) {
+      groupIds = group.map((g: { id: string }) => g.id);
+    }
+  }
+
+  const res = inspectPaymentReceiver(text, method);
+
+  if (method === 'Cash') {
+    if (!res.looksLikeDigitalReceipt) {
+      await supabase
+        .from('payments')
+        .update({ receiver_check_status: 'not_applicable', receiver_matched_account: null, receiver_detected_value: null })
+        .in('id', groupIds);
+      return { status: 'not_applicable', matchedAccount: null };
+    }
+    const extra =
+      res.status === 'matched' && res.matchedAccount
+        ? ` (${res.matchedAccount})`
+        : res.others.length > 0
+          ? ` (shows ${res.others.slice(0, 2).join(', ')})`
+          : '';
+    const note = `${CASH_MISMATCH_MARK} looks like a digital transfer${extra}]`;
+    await supabase
+      .from('payments')
+      .update({
+        receiver_check_status: 'cash_mismatch',
+        receiver_matched_account: res.matchedAccount,
+        receiver_detected_value: res.others.length > 0 ? res.others.slice(0, 2).join(', ') : null,
+      })
+      .in('id', groupIds);
+    const flagged = await markPayments(supabase, groupIds, CASH_MISMATCH_MARK, note);
+    if (flagged) {
+      const order = `#${shortId(payment.order_id)} (${peso(Number(payment.amount))})`;
+      await notifyOwners(
+        supabase,
+        'Cash payment has digital receipt',
+        `Payment on ${order} was logged as Cash, but the uploaded proof looks like a digital transfer${extra}. Check the payment method.`,
+      );
+    }
+    return { status: 'cash_mismatch', matchedAccount: res.matchedAccount };
+  }
+
+  if (res.status === 'matched') {
+    const { data: rows } = await supabase.from('payments').select('id, notes').in('id', groupIds);
+    for (const row of (rows || []) as { id: string; notes: string | null }[]) {
+      const cleanedNotes = (row.notes || '').replace(STALE_RECEIVER_NOTE_RE, '').trim();
+      await supabase
+        .from('payments')
+        .update({
+          receiver_check_status: 'matched',
+          receiver_matched_account: res.matchedAccount,
+          receiver_detected_value: null,
+          notes: cleanedNotes || null,
+        })
+        .eq('id', row.id);
+    }
+    return { status: 'matched', matchedAccount: res.matchedAccount };
+  }
+
+  const order = `#${shortId(payment.order_id)} (${peso(Number(payment.amount))})`;
+
+  if (res.status === 'receiver_not_shown' || res.others.length === 0) {
+    await supabase
+      .from('payments')
+      .update({
+        receiver_check_status: 'receiver_not_shown',
+        receiver_matched_account: null,
+        receiver_detected_value: null,
+      })
+      .in('id', groupIds);
+    const alreadyTagged = (payment.notes || '').includes(LEGACY_RECEIVER_MARK) || (payment.notes || '').includes(RECEIVER_MARK);
+    const flagged = alreadyTagged
+      ? false
+      : await markPayments(supabase, groupIds, RECEIVER_MARK, `${RECEIVER_MARK}? No receiver number on the screenshot]`);
+    if (flagged) {
+      await notifyOwners(
+        supabase,
+        'Payment receiver not shown',
+        `Payment on ${order}: screenshot doesn't show our GCash (0917 186 9554 / 0923 290 2128), Maya (0923 290 2128), BPI (3905842246), or BDO (012900000463). Check the proof.`,
+      );
+    }
+    return { status: 'receiver_not_shown', matchedAccount: null };
+  }
+
+  const shown = res.others.slice(0, 2).join(', ');
+  await supabase
+    .from('payments')
+    .update({
+      receiver_check_status: 'wrong_account',
+      receiver_matched_account: null,
+      receiver_detected_value: shown,
+    })
+    .in('id', groupIds);
+  const flagged = await markPayments(supabase, groupIds, RECEIVER_MARK, `${RECEIVER_MARK}: screenshot shows ${shown}]`);
+  if (flagged) {
+    await notifyOwners(
+      supabase,
+      'Payment not sent to our account',
+      `Payment on ${order}: screenshot shows ${shown}, not our GCash, Maya, BPI, or BDO account. Check the proof before counting this payment.`,
+    );
+  }
+  return { status: 'wrong_account', matchedAccount: null };
 }
 
 const SPLIT_WINDOW_MS = 3 * 24 * 3600 * 1000;
@@ -237,18 +326,17 @@ async function markPayments(supabase: SupabaseClient, ids: string[], marker: str
   return changed;
 }
 
-/** Bell notification for everyone whose role is owner/admin (same lookup as returns). */
+/** Bell notification for everyone whose role is owner/admin in app_metadata. */
 async function notifyOwners(supabase: SupabaseClient, title: string, message: string) {
-  const { data, error } = await supabase.rpc('get_all_users');
-  if (error) return;
+  const { data, error } = await supabase.auth.admin.listUsers({ perPage: 1000 });
+  if (error || !data?.users) return;
   const names = Array.from(new Set(
-    ((data || []) as { raw_user_meta_data?: Record<string, unknown> }[])
+    data.users
       .filter((u) => {
-        const meta = u.raw_user_meta_data || {};
-        const roles: unknown[] = Array.isArray(meta.roles) ? meta.roles : meta.role ? [meta.role] : [];
-        return roles.some((r) => ['owner', 'admin'].includes(String(r).toLowerCase()));
+        const roles = staffRolesOf(u);
+        return roles.includes('owner') || roles.includes('admin');
       })
-      .map((u) => `${u.raw_user_meta_data?.first_name || ''} ${u.raw_user_meta_data?.last_name || ''}`.trim())
+      .map((u) => `${u.user_metadata?.first_name || ''} ${u.user_metadata?.last_name || ''}`.trim())
       .filter(Boolean),
   ));
   if (names.length === 0) return;

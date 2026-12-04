@@ -3,6 +3,7 @@ import { listCustomerReturns } from '@/lib/services/customer-returns/customer-re
 import { listSupplierReturns } from '@/lib/services/supplier-return-service';
 import { pddDisputesTodoRow } from '@/lib/services/pdd/pdd-dispute-service';
 import { paymentAuditTodoRow } from '@/lib/services/owner-todo/payment-audit-todo';
+import { cashBoxTodoRow } from '@/lib/services/owner-todo/cash-box-todo';
 import { PAYMENT_REVIEW_START_UTC } from '@/lib/services/payments/payment-review-cutoff';
 import type { FlaggedPayment, OwnerTodoItem, OwnerTodoResponse, OwnerUploadKind } from '@/types/owner-todo.types';
 
@@ -20,6 +21,8 @@ const UPLOAD_OVERDUE_DAYS = 7;
 const NOT_MANUAL = '("SPX COD Remittance","Store Credit")';
 const REF_REUSED_MARK = '[GCash reference already used';
 const RECEIVER_MARK = '[Not sent to our GCash';
+const ACCOUNT_MARK = '[Not sent to our account';
+const CASH_MISMATCH_MARK = '[Logged as Cash, but proof';
 
 const peso = (n: number) => `₱${Math.round(n || 0).toLocaleString('en-PH')}`;
 const phDate = (iso: string) =>
@@ -137,25 +140,44 @@ async function gcashRow(supabase: SupabaseClient, now: number): Promise<OwnerTod
   };
 }
 
-/** Payments the app flagged: GCash not sent to our numbers, or a reference used twice. */
+/** Payments the app flagged: not sent to our official accounts, cash mismatch, or a reference used twice. */
 async function flaggedRow(supabase: SupabaseClient): Promise<OwnerTodoItem | null> {
   const { data, error } = await supabase
     .from('payments')
-    .select('id, order_id, amount, payment_method, created_at, notes')
+    .select('id, order_id, amount, payment_method, created_at, notes, receiver_check_status')
     .eq('status', 'Pending')
     .gte('payment_date', PAYMENT_REVIEW_START_UTC)
-    .or(`notes.ilike.%${RECEIVER_MARK}%,notes.ilike.%${REF_REUSED_MARK}%`)
+    .or(
+      `notes.ilike.%${RECEIVER_MARK}%,notes.ilike.%${ACCOUNT_MARK}%,notes.ilike.%${CASH_MISMATCH_MARK}%,notes.ilike.%${REF_REUSED_MARK}%,receiver_check_status.in.(wrong_account,receiver_not_shown,cash_mismatch)`,
+    )
     .order('created_at', { ascending: false })
     .limit(200);
   if (error) throw error;
-  const rows = (data || []) as { id: string; order_id: string | null; amount: number; payment_method: string; created_at: string; notes: string | null }[];
+  const rows = (data || []) as {
+    id: string;
+    order_id: string | null;
+    amount: number;
+    payment_method: string;
+    created_at: string;
+    notes: string | null;
+    receiver_check_status: string | null;
+  }[];
   if (rows.length === 0) return null;
   const flagged: FlaggedPayment[] = rows.map((r) => {
     const notes = r.notes || '';
-    const mark = notes.includes(REF_REUSED_MARK) ? REF_REUSED_MARK : RECEIVER_MARK;
-    const start = notes.indexOf(mark);
-    const end = notes.indexOf(']', start);
-    const reason = notes.slice(start + 1, end > start ? end : undefined).trim();
+    const mark = [REF_REUSED_MARK, ACCOUNT_MARK, CASH_MISMATCH_MARK, RECEIVER_MARK].find((m) => notes.includes(m));
+    let reason = 'Flagged for account verification';
+    if (mark) {
+      const start = notes.indexOf(mark);
+      const end = notes.indexOf(']', start);
+      reason = notes.slice(start + 1, end > start ? end : undefined).trim();
+    } else if (r.receiver_check_status === 'wrong_account') {
+      reason = 'Not sent to our official account';
+    } else if (r.receiver_check_status === 'receiver_not_shown') {
+      reason = 'Receiver account not shown on proof';
+    } else if (r.receiver_check_status === 'cash_mismatch') {
+      reason = 'Logged as Cash, but proof looks like a digital transfer';
+    }
     return { id: r.id, orderId: r.order_id, amount: Number(r.amount) || 0, method: r.payment_method, createdAt: r.created_at, reason };
   });
   const reused = flagged.filter((f) => f.reason.startsWith('GCash reference')).length;
@@ -163,7 +185,7 @@ async function flaggedRow(supabase: SupabaseClient): Promise<OwnerTodoItem | nul
   return {
     key: 'flagged_payments',
     title: 'Check flagged payments',
-    detail: [notOurs ? `${plural(notOurs, 'payment')} not sent to our GCash (or receiver not shown)` : '', reused ? `${reused} with a reference used twice` : '']
+    detail: [notOurs ? `${plural(notOurs, 'payment')} not sent to our accounts (or receiver not shown)` : '', reused ? `${reused} with a reference used twice` : '']
       .filter(Boolean).join(', ') + '. Open the order, look at the screenshot, then verify or fix it.',
     count: flagged.length,
     amount: flagged.reduce((s, f) => s + f.amount, 0),
@@ -372,6 +394,7 @@ export async function getOwnerTodo(supabase: SupabaseClient): Promise<OwnerTodoR
   const rows = await Promise.all([
     gcashRow(supabase, now),
     flaggedRow(supabase),
+    cashBoxTodoRow(supabase),
     spxRow(supabase, now),
     returnsRow(supabase, now),
     pddDisputesTodoRow(supabase, now),

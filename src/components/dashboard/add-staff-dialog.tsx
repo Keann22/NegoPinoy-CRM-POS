@@ -20,6 +20,7 @@ const ROLE_CHOICES: Record<string, string[]> = {
   Admin: ['Admin', 'Sales', 'Inventory'],
   Inventory: ['Inventory'],
   Sales: ['Sales'],
+  Cashier: ['Sales', 'Cashier'],
 };
 
 interface AddStaffDialogProps {
@@ -98,6 +99,7 @@ export function AddStaffDialog({ open, onOpenChange, onSuccess }: AddStaffDialog
               <SelectContent>
                 <SelectItem value="Inventory">Inventory (warehouse)</SelectItem>
                 <SelectItem value="Sales">Sales</SelectItem>
+                <SelectItem value="Cashier">Sales + Cashier (Office Cash Box)</SelectItem>
                 <SelectItem value="Admin">Admin (sees suppliers and costs)</SelectItem>
               </SelectContent>
             </Select>

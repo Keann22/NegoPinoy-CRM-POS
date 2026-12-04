@@ -4,6 +4,7 @@ import {
   ArrowDownUp,
   ArrowRightLeft,
   AlertTriangle,
+  Banknote,
   BookCopy,
   Bot,
   Building,
@@ -66,6 +67,7 @@ export function buildDashboardNavLinks(opts: {
   isManagement: boolean;
   isSales: boolean;
   isInventory: boolean;
+  isCashier?: boolean;
   openInventory: boolean;
   setOpenInventory: (open: boolean) => void;
   openAccounting: boolean;
@@ -75,6 +77,7 @@ export function buildDashboardNavLinks(opts: {
     isManagement,
     isSales,
     isInventory,
+    isCashier,
     openInventory,
     setOpenInventory,
     openAccounting,
@@ -169,6 +172,7 @@ export function buildDashboardNavLinks(opts: {
       setIsOpen: setOpenAccounting,
       subItems: [
         { href: '/dashboard/accounting/payments', label: 'Payments', icon: CreditCard },
+        { href: '/dashboard/cash-box', label: 'Office Cash Box', icon: Banknote },
         { href: '/dashboard/accounting/unpaid-shipped', label: 'Payment & Remittance Audit', icon: AlertTriangle },
         { href: '/dashboard/accounting/remittances', label: 'SPX Remittances', icon: FileText },
         { href: '/dashboard/accounting/expenses', label: 'Expenses', icon: Wallet },
@@ -185,6 +189,10 @@ export function buildDashboardNavLinks(opts: {
     links.push({ href: '/dashboard/customers', label: 'Customers', icon: Users });
     links.push({ href: '/dashboard/customers/email', label: 'CRM Email Sender', icon: Mail });
     links.push({ href: '/dashboard/chat', label: 'Live Chat', icon: MessageCircle });
+  }
+
+  if (isCashier && !isManagement) {
+    links.push({ href: '/dashboard/cash-box', label: 'Office Cash Box', icon: Banknote });
   }
 
   links.push({ href: '/dashboard/reports', label: 'Reports', icon: LineChart });

@@ -448,12 +448,13 @@ Owner decisions:
   notification. A split typed by hand (e.g. a downpayment on a new order) isn't
   flagged when it's the same customer, within 3 days, and the shares add up to no
   more than the screenshot (2026-11-09, #C3C41DD + #F89542F = ₱2,000).
-- **GCash must go to our two numbers (owner, 2026-11-09):** 0917 186 9554 or
-  0923 290 2128. A screenshot showing another PH number and neither of ours is
-  marked "Not sent to our GCash" and the owners get a bell. From another wallet or
-  bank our number shows hidden ("•••• 9554"), which counts as ours. No receiver
-  number at all (remittance or bank slip, cropped or blurry) is flagged too
-  ("receiver not shown", owner 2026-11-09), after a second read with Google Vision.
+- **Official payment accounts (owner, updated 2026-12-04):** every uploaded digital payment proof (GCash, Maya, Bank Transfer, etc.) is checked automatically (with Google Vision fallback before flagging) against our accepted accounts:
+  - **GCash:** `0917 186 9554` (Keneth) or `0923 290 2128` (Danna)
+  - **PayMaya / Maya:** **only** `0923 290 2128`
+  - **BPI:** `3905842246`
+  - **BDO:** `012900000463`
+  Masked last-4 digits (`•••• 9554`, `•••• 2128`, `•••• 2246`, `•••• 0463`) count as valid when consistent with the channel, and cross-channel transfers (e.g. GCash → BPI/BDO) match the bank account. Screenshots showing another number/account, no receiver digits, or a digital receipt logged under `Cash` are flagged in the Payments Log, Owner To-Do, and Owner bell.
+- **Walk-in Cash & Office Cash Box (owner, 2026-12-04):** **Czary** (primary cashier) and **Jas** (backup cashier) hold the `Cashier` role and manage physical cash on `/dashboard/cash-box` (isolated from confidential accounting/supplier/cost pages). Sales logs walk-in `Cash` without needing a photo (`pending_cashier`); Cashier taps **Confirm Cash Received** (`held_by_cashier`); Cashier can log cash-outs (`cash_expense`, which Owners approve to post into `expenses` in 1 tap), run drawer **Cash Counts**, and submit **Turnovers / Bank Deposits** — when an Owner confirms the turnover, covered walk-in `Cash` payments automatically become `Verified` (`remitted`).
 - **The app pre-fills each order's share; the agent edits it.** Pre-fill what
   each order needs now: a lay-away's monthly installment (never more than its
   balance), the rest of the balance for other orders. The agent changes it to

@@ -21,8 +21,7 @@ async function countByStatus(
     .from('payments')
     .select('id', { count: 'exact', head: true })
     .eq('status', status)
-    .not('proof_url', 'is', null)
-    .neq('proof_url', '')
+    .or('and(proof_url.not.is.null,proof_url.neq.),payment_method.eq.Cash')
     .neq('payment_method', 'SPX COD Remittance');
   if (status === 'Pending') query = query.gte('payment_date', PAYMENT_REVIEW_START_UTC);
   const { count, error } = await query;

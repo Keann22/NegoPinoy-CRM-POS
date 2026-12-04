@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { createWorker } from 'tesseract.js';
-import { afterReferenceRead, checkReceiver, readReceiver } from '@/lib/services/payments/payment-reference-check';
+import { afterReferenceRead, checkReceiver } from '@/lib/services/payments/payment-reference-check';
+import { inspectPaymentReceiver, type ReceiverCheckStatus } from '@/lib/services/payments/official-accounts';
 import { extractGcashRefFromNotes, isOwnPhoneNumberRef } from '@/lib/services/payments/payment-ref-utils';
 import { extractReceiptDateTime } from '@/lib/services/payments/payment-date-ocr';
 
@@ -179,28 +180,34 @@ export async function POST(request: Request) {
 
     const { data: existingRow } = await supabase
       .from('payments')
-      .select('notes, payment_date')
+      .select('notes, payment_date, payment_method')
       .eq('id', paymentId)
       .maybeSingle();
-    const rowMeta = existingRow as { notes?: string | null; payment_date?: string | null } | null;
+    const rowMeta = existingRow as { notes?: string | null; payment_date?: string | null; payment_method?: string | null } | null;
 
     if (!referenceNumber) {
       const fromNotes = extractGcashRefFromNotes(rowMeta?.notes);
       if (fromNotes) referenceNumber = fromNotes;
     }
 
-    // GCash must go to one of our two numbers; flag and tell the owners if not.
+    // All digital payment proofs must go to one of our official accounts (GCash, Maya, BPI, BDO).
     // Tesseract misses small or blurry numbers, so try Vision once before flagging.
+    let receiverCheckStatus: ReceiverCheckStatus | null = null;
+    let receiverMatchedAccount: string | null = null;
     try {
-      const receiver = readReceiver(allText);
-      if (!usedFallback && !receiver.ours && receiver.others.length === 0) {
+      const preCheck = inspectPaymentReceiver(allText, rowMeta?.payment_method);
+      if (!usedFallback && preCheck.status === 'receiver_not_shown') {
         const visionText = await runGoogleVision(proofUrl);
         if (visionText) {
           usedFallback = true;
           allText = `${allText}\n${visionText}`;
+          if (!referenceNumber) referenceNumber = extractReferenceNumber(visionText);
+          if (ocrAmount === null) ocrAmount = extractOcrAmount(visionText);
         }
       }
-      await checkReceiver(supabase, paymentId, allText);
+      const checked = await checkReceiver(supabase, paymentId, allText);
+      receiverCheckStatus = checked.status;
+      receiverMatchedAccount = checked.matchedAccount;
     } catch (checkError) {
       console.warn('[OCR] Receiver check failed:', checkError);
     }
@@ -248,11 +255,19 @@ export async function POST(request: Request) {
         ocrAmount,
         ocrPaymentDate: receiptDt.date,
         ocrPaymentTime: receiptDt.time,
+        receiverCheckStatus,
+        receiverMatchedAccount,
         usedFallback,
       });
     }
 
-    return NextResponse.json({ success: true, message: 'No reference number or amount found', usedFallback });
+    return NextResponse.json({
+      success: true,
+      message: 'No reference number or amount found',
+      receiverCheckStatus,
+      receiverMatchedAccount,
+      usedFallback,
+    });
 
   } catch (error: any) {
     console.error('OCR Extraction Error:', error);

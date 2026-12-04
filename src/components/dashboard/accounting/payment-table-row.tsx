@@ -59,9 +59,22 @@ export function PaymentTableRow({
     payment.ocr_amount !== null && Math.abs(payment.ocr_amount - payment.amount) > 0.01;
 
   const notes = payment.notes || '';
+  const recvStatus = payment.receiver_check_status;
   const hasReusedRef = notes.includes('[GCash reference already used');
-  const hasWrongReceiver = notes.includes('[Not sent to our GCash:');
-  const hasNoReceiver = notes.includes('[Not sent to our GCash?');
+  const hasWrongReceiver =
+    recvStatus === 'wrong_account' ||
+    notes.includes('[Not sent to our GCash:') ||
+    notes.includes('[Not sent to our account:');
+  const hasNoReceiver =
+    recvStatus === 'receiver_not_shown' ||
+    notes.includes('[Not sent to our GCash?') ||
+    notes.includes('[Not sent to our account?');
+  const hasCashMismatch = recvStatus === 'cash_mismatch' || notes.includes('[Logged as Cash, but proof');
+  const isReceiverMatched = recvStatus === 'matched' && Boolean(payment.receiver_matched_account);
+  const canRerunOcr = Boolean(
+    payment.proof_url &&
+      (!payment.reference_number || hasPhoneRefBug || hasWrongReceiver || hasNoReceiver || !recvStatus),
+  );
 
   const saveRef = async () => {
     const ok = await onSaveReference(payment.id, refDraft.trim() || null);
@@ -165,7 +178,7 @@ export function PaymentTableRow({
             >
               <Pencil className="h-3 w-3" />
             </Button>
-            {(!payment.reference_number || hasPhoneRefBug) && payment.proof_url && (
+            {canRerunOcr && (
               <Button
                 type="button"
                 size="icon"
@@ -217,21 +230,55 @@ export function PaymentTableRow({
           <div className="truncate text-xs" title={notes || undefined}>
             {notes || '-'}
           </div>
-          {(hasReusedRef || hasWrongReceiver || hasNoReceiver) && (
+          {(hasReusedRef || hasWrongReceiver || hasNoReceiver || hasCashMismatch || isReceiverMatched || payment.cashier_status) && (
             <div className="flex flex-wrap gap-1">
+              {isReceiverMatched && !hasCashMismatch && (
+                <Badge variant="outline" className="border-emerald-400 text-emerald-700 dark:text-emerald-300 text-[10px] px-1.5 py-0">
+                  ✓ {payment.receiver_matched_account}
+                </Badge>
+              )}
               {hasReusedRef && (
                 <Badge variant="destructive" className="text-[10px] px-1.5 py-0">
                   Reused Ref
                 </Badge>
               )}
               {hasWrongReceiver && (
-                <Badge variant="destructive" className="text-[10px] px-1.5 py-0">
-                  Wrong GCash
+                <Badge
+                  variant="destructive"
+                  className="text-[10px] px-1.5 py-0"
+                  title={payment.receiver_detected_value ? `Detected: ${payment.receiver_detected_value}` : undefined}
+                >
+                  Wrong Account
                 </Badge>
               )}
               {hasNoReceiver && !hasWrongReceiver && (
                 <Badge variant="outline" className="border-amber-400 text-amber-700 text-[10px] px-1.5 py-0">
                   No Receiver
+                </Badge>
+              )}
+              {hasCashMismatch && (
+                <Badge variant="outline" className="border-amber-400 text-amber-700 text-[10px] px-1.5 py-0">
+                  Cash w/ Digital Proof
+                </Badge>
+              )}
+              {payment.cashier_status === 'pending_cashier' && (
+                <Badge variant="outline" className="border-amber-400 text-amber-700 text-[10px] px-1.5 py-0">
+                  Awaiting Cashier
+                </Badge>
+              )}
+              {payment.cashier_status === 'held_by_cashier' && (
+                <Badge variant="outline" className="border-sky-400 text-sky-700 dark:text-sky-300 text-[10px] px-1.5 py-0">
+                  Held by {payment.cashier_confirmed_by_name?.split(' ')[0] || 'Cashier'} ✓
+                </Badge>
+              )}
+              {payment.cashier_status === 'remitted' && (
+                <Badge variant="outline" className="border-emerald-400 text-emerald-700 dark:text-emerald-300 text-[10px] px-1.5 py-0">
+                  Remitted ✓
+                </Badge>
+              )}
+              {payment.cashier_status === 'disputed' && (
+                <Badge variant="destructive" className="text-[10px] px-1.5 py-0">
+                  Cash Disputed
                 </Badge>
               )}
             </div>

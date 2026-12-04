@@ -20,7 +20,7 @@ import { FileUpload } from "@/components/ui/file-upload";
 import type { Order } from "@/types";
 import { useEffect, useState } from "react";
 
-const paymentMethods = ["GCash", "Cash", "Bank Transfer", "Shopee Platform Payouts", "Credit Card", "Other"] as const;
+const paymentMethods = ["GCash", "Maya", "Bank Transfer", "Cash", "Shopee Platform Payouts", "Credit Card", "Other"] as const;
 
 const settlementSchema = z.object({
   settlementTotal: z.coerce.number().min(0, "Settlement total cannot be negative."),
