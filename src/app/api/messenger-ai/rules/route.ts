@@ -31,6 +31,8 @@ export async function PATCH(req: Request) {
       enabled?: boolean;
       mode?: 'stage_confirm' | 'auto_apply';
       showSalesPopup?: boolean;
+      showInSalesTasks?: boolean;
+      salesVisibleSince?: string | null;
       minConfidence?: number;
       lessonId?: string;
       active?: boolean;
@@ -60,6 +62,8 @@ export async function PATCH(req: Request) {
         enabled: body.enabled,
         mode: body.mode,
         showSalesPopup: body.showSalesPopup,
+        showInSalesTasks: body.showInSalesTasks,
+        ...('salesVisibleSince' in body ? { salesVisibleSince: body.salesVisibleSince ?? null } : {}),
         minConfidence: body.minConfidence,
         actorName: caller.name,
       });

@@ -229,6 +229,8 @@ export async function reviewCopilotAction(
     finalPayload?: CopilotActionPayload;
     errorCategory?: MessengerAiErrorCategory | null;
     staffNote?: string | null;
+    /** "Done — AI is right": grade the card correct and close it without touching the CRM. */
+    checkOnly?: boolean;
     caller: ExecutorCaller;
   }
 ): Promise<{ action: MessengerAiAction; appliedSummary: string | null; draftReply: string | null }> {
@@ -243,6 +245,19 @@ export async function reviewCopilotAction(
   const action = toAction(row as Record<string, unknown>);
   if (!['pending_confirm', 'auto_applied_pending_check'].includes(action.status)) {
     throw new CopilotError('This check was already handled.');
+  }
+  // Sales check-first mode (owner, 2026-12-04): only payment proofs can change the CRM from a card.
+  const checkOnly = input.verdict === 'correct' && Boolean(input.checkOnly);
+  if (
+    !input.caller.isManagement &&
+    action.actionType !== 'payment_proof' &&
+    (input.verdict === 'correct' || input.verdict === 'edited') &&
+    !checkOnly
+  ) {
+    throw new CopilotError(
+      'Non-payment checks are check-only for Sales. Handle in CRM and tap Done — AI is right or Done — AI is wrong.',
+      400
+    );
   }
 
   // Claim the card first so two taps (two people, or Jas on two accounts) can't apply it twice.
@@ -272,7 +287,13 @@ export async function reviewCopilotAction(
   let diffFields: string[] = [];
 
   try {
-    if (input.verdict === 'correct' || input.verdict === 'edited') {
+    if (checkOnly) {
+      // Staff already did it in the CRM: no executeCopilotAction, nothing applied or undone.
+      appliedSummary = action.status === 'auto_applied_pending_check'
+        ? action.appliedSummary || 'Confirmed auto-applied action'
+        : 'Checked & done by staff (AI correct)';
+      nextStatus = 'confirmed';
+    } else if (input.verdict === 'correct' || input.verdict === 'edited') {
       finalPayload = input.finalPayload || action.proposedPayload;
       diffFields = computePayloadDiff(action.proposedPayload, finalPayload);
       const effectiveVerdict: MessengerAiVerdict = diffFields.length > 0 ? 'edited' : input.verdict;

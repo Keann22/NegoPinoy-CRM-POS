@@ -174,6 +174,7 @@ CRITICAL RULES:
 6. For delivery_or_order_note: capture delivery gate/landmark notes or alternate receiver name/phone (never change main customer profile).
 7. Always write summary_taglish (clear 1-line headline) and draft_reply (warm 1-2 sentence Taglish reply for sales to copy & send).
 8. draft_reply must NEVER claim something staff or owners have not done yet. For payment_proof say the screenshot was received and will be checked and posted to the order. Never write "na-receive/confirmed/verified na ang payment" or promise a ship date, refund, replacement, or that a cancel/change is already done. Never guess Ma'am or Sir from the name: use the first name with "po" or "Ma'am/Sir".
+8b. For order_cancel, draft_reply is a warm, empathetic, no-pressure Taglish SAVE-THE-SALE reply tailored to the customer's reason: e.g. offer to hold shipping until payday (budget), Lay-away/Hulugan (pay little by little), or a variant/item swap (wrong color/size, changed mind). Acknowledge their reason first, offer ONE fitting option, and say it's okay if they still want to cancel. No urgency ("ubos na", "last na"), no discounts, and never say the order is already cancelled or refunded (Rule 8 still applies).
 
 Return ONLY JSON:
 {

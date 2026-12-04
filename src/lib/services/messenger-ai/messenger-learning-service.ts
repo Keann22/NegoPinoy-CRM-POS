@@ -265,6 +265,8 @@ export async function updateCopilotRule(
     enabled?: boolean;
     mode?: 'stage_confirm' | 'auto_apply';
     showSalesPopup?: boolean;
+    showInSalesTasks?: boolean;
+    salesVisibleSince?: string | null;
     minConfidence?: number;
     actorName: string;
   }
@@ -276,6 +278,16 @@ export async function updateCopilotRule(
   if (typeof input.enabled === 'boolean') patch.enabled = input.enabled;
   if (input.mode === 'stage_confirm' || input.mode === 'auto_apply') patch.mode = input.mode;
   if (typeof input.showSalesPopup === 'boolean') patch.show_sales_popup = input.showSalesPopup;
+  // Urgent Pop-up needs Show to Sales; turning Show to Sales off also turns the pop-up off (D3).
+  if (input.showSalesPopup === true) patch.show_in_sales_tasks = true;
+  if (typeof input.showInSalesTasks === 'boolean') {
+    patch.show_in_sales_tasks = input.showInSalesTasks;
+    if (!input.showInSalesTasks) patch.show_sales_popup = false;
+  }
+  if ('salesVisibleSince' in input) {
+    const since = input.salesVisibleSince ? new Date(input.salesVisibleSince) : null;
+    patch.sales_visible_since = since && !Number.isNaN(since.getTime()) ? since.toISOString() : null;
+  }
   if (typeof input.minConfidence === 'number' && Number.isFinite(input.minConfidence)) {
     patch.min_confidence = Math.min(0.99, Math.max(0.4, input.minConfidence));
   }

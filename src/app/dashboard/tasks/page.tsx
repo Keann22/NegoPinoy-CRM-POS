@@ -12,6 +12,7 @@ import { ReadyToPickBanner } from '@/components/dashboard/tasks/ready-to-pick-ba
 import { TaskItem } from '@/components/dashboard/tasks/task-item';
 import { SentNotesList } from '@/components/dashboard/tasks/sent-notes-list';
 import { UnseenNotesList } from '@/components/dashboard/tasks/unseen-notes-list';
+import { TasksAiChecksSection } from '@/components/dashboard/messenger-ai/tasks-ai-checks-section';
 
 /**
  * Tasks: staff see theirs and the order notes sent to them (open + done this week),
@@ -27,6 +28,7 @@ function TasksContent() {
   const { tasks, open, loaded } = useMyTasks();
   const { busyId, handlers, dialogs } = useTaskActions();
   const isManagement = (userProfile?.roles || []).some((r) => ['owner', 'admin'].includes(String(r).toLowerCase()));
+  const isSales = (userProfile?.roles || []).some((r) => String(r).toLowerCase() === 'sales');
   const recentDone = tasks.filter((t) => t.status === 'done');
 
   const mine = (
@@ -60,6 +62,7 @@ function TasksContent() {
       {isManagement && <OwnerTodoCard />}
       {isManagement && <UnseenNotesList />}
       {isManagement && <OwnerTasksList highlightId={params.get('task')} />}
+      {isSales && !isManagement && <TasksAiChecksSection />}
       {(!isManagement || tasks.length > 0) && mine}
       <SentNotesList />
       {dialogs}

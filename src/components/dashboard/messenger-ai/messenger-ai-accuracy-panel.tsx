@@ -12,6 +12,7 @@ import {
   type MessengerAiDashboardData,
   type VariantSearchResult,
 } from '@/types';
+import { isActionUrgentEligibleType, URGENCY_RULE_HINTS } from '@/lib/messenger-ai/urgency';
 
 interface MessengerAiAccuracyPanelProps {
   data: MessengerAiDashboardData;
@@ -49,6 +50,18 @@ export function MessengerAiAccuracyPanel({
     const id = focusSection === 'aliases' ? 'copilot-aliases' : 'copilot-lessons';
     document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [section, focusSection]);
+
+  // Show to Sales OFF → ON asks whether Sales start clean (hide older dry-run cards, D4).
+  const toggleShowToSales = (rule: MessengerAiDashboardData['rules'][number]) => {
+    if (rule.showInSalesTasks) return void onUpdateRule(rule.actionType, { showInSalesTasks: false });
+    const startFresh = window.confirm(
+      'Start fresh from now? Click OK to hide older dry-run checks from Sales (recommended), or Cancel to show existing pending checks too.'
+    );
+    void onUpdateRule(rule.actionType, {
+      showInSalesTasks: true,
+      salesVisibleSince: startFresh ? new Date().toISOString() : null,
+    });
+  };
 
   const accuracyMap = new Map<MessengerAiActionType, MessengerAiAccuracyRow>(
     data.accuracyByAction.map((a) => [a.actionType, a])
@@ -90,7 +103,7 @@ export function MessengerAiAccuracyPanel({
             <div>
               <h3 className="font-bold text-sm">Action Rules &amp; Accuracy Scoreboard</h3>
               <p className="text-xs text-muted-foreground">
-                Start in <b>Approval First</b> with <b>Sales Pop-up OFF</b> while testing. Toggle Sales Pop-up ON once ready, and graduate to Auto-Apply at 95%+ accuracy (30+ checks).
+                <b>Show to Sales</b> puts a check type on Sales&apos; AI Checks list and Tasks page (check-only, except payments). <b>Urgent Pop-up</b> also interrupts Sales, only for cards that meet the urgency rule below. Graduate to Auto-Apply at 95%+ accuracy (30+ checks).
               </p>
             </div>
           </div>
@@ -129,6 +142,12 @@ export function MessengerAiAccuracyPanel({
                         <span>No reviewed checks yet • {meta?.description}</span>
                       )}
                     </div>
+                    <div className="text-[10px] text-muted-foreground break-words">
+                      {URGENCY_RULE_HINTS[rule.actionType]}
+                      {rule.showInSalesTasks && rule.salesVisibleSince
+                        ? ` • Sales see checks from ${new Date(rule.salesVisibleSince).toLocaleString('en-PH', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
+                        : ''}
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
@@ -146,14 +165,31 @@ export function MessengerAiAccuracyPanel({
 
                     <button
                       type="button"
-                      onClick={() => void onUpdateRule(rule.actionType, { showSalesPopup: !rule.showSalesPopup })}
+                      onClick={() => toggleShowToSales(rule)}
                       className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${
-                        rule.showSalesPopup
+                        rule.showInSalesTasks
                           ? 'bg-blue-600 text-white border-blue-600'
                           : 'bg-background text-muted-foreground border-border hover:bg-muted'
                       }`}
                     >
-                      {rule.showSalesPopup ? 'Sales Pop-up ON' : 'Sales Pop-up OFF'}
+                      {rule.showInSalesTasks ? 'Show to Sales: ON' : 'Show to Sales: OFF'}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!isActionUrgentEligibleType(rule.actionType)}
+                      onClick={() => void onUpdateRule(rule.actionType, { showSalesPopup: !rule.showSalesPopup })}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold disabled:opacity-50 ${
+                        rule.showSalesPopup && isActionUrgentEligibleType(rule.actionType)
+                          ? 'bg-rose-600 text-white border-rose-600'
+                          : 'bg-background text-muted-foreground border-border hover:bg-muted'
+                      }`}
+                    >
+                      {!isActionUrgentEligibleType(rule.actionType)
+                        ? 'Checklist only'
+                        : rule.showSalesPopup
+                          ? 'Urgent Pop-up: ON'
+                          : 'Urgent Pop-up: OFF'}
                     </button>
 
                     <button

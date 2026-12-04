@@ -1114,6 +1114,8 @@ How it works (built 2026-11-20):
   - Counts: Tugma sa shelf → **Matches shelf**, Sobra / Kulang → **Over by / Short by**,
     Pag-usad ng Bilang → **Count progress**.
   - Nagmamadali → **Urgent**.
+  - Messenger AI cards: Tama → **Done — AI is right** / **Apply**, Mali → **Done — AI is wrong**, Bakit mali? →
+    **Done — Why was the AI wrong?**, Gawing Bagong Order → **Create New Order instead**.
 - **Still in Filipino on purpose:** what goes to customers or couriers (Live Chat
   quick replies, customer emails, the AI persona's draft messages, the SPX rider
   instruction), and whatever staff type themselves (notes, task text, hold notes).
@@ -1271,6 +1273,30 @@ How it works (built 2026-11-20):
       directly, and complex intents pass the Chatbot's instruction and matched products to
       Copilot; human-handled and live-selling threads continue using the same Shared Brain in
       silent observer mode.
+    - **Sales check-first mode & Urgent Pop-up (owner, 2026-12-04; built 2026-12-04).** The AI is still
+      learning and sales already do the work in the normal screens, so for Sales a card is a checklist
+      item, not a button that changes the CRM:
+      - **Payment proofs:** **Apply Payment** and **Edit** stay (they log the payment), plus **Done — AI is
+        right** (sales already logged it: closes the card, nothing logged twice) and **Done — AI is wrong**.
+      - **Every other card (Sales): check-only.** Sales handle it in the CRM (the card lists the customer's
+        open orders as links), then tap **Done — AI is right** (graded correct, nothing changed by the card)
+        or **Done — AI is wrong** (pick why; the AI saves the lesson). The server refuses Apply/Edit on these
+        cards from Sales. "I already did it" is no longer a wrong-reason: that is Done — AI is right.
+      - **No Draft Reply for Sales**, except on **Cancel**: a **Suggested Reply — Try to Save the Sale**
+        (warm, no pressure: hold until payday, lay-away, or a swap, tailored to the customer's reason).
+        Owners still see Draft Reply and Apply/Edit on every card on the AI Copilot page.
+      - **Two switches per check type** (Accuracy & Rollout Rules): **Show to Sales** puts it on Sales' **AI
+        Checks** list and a **Messenger Checks** box at the top of **Tasks** (top 3); **Urgent Pop-up** also
+        interrupts them (up to 10 cards, "Later" = 30 minutes; not on Tasks, AI Checks or the AI Copilot
+        page). Turning Show to Sales on asks **Start fresh from now?** (hides older dry-run cards from Sales).
+        Sales only see their own customers' cards; Inventory-only staff never get Messenger checks.
+      - **Urgent** (red "Urgent · reason" tag; no time limit, the card stays until cleared): payment with a
+        receiver warning, or an amount read at 75%+; cancel on a picked/packed/printed order, or 85%+ sure;
+        new order 80%+ with items; edit or hold on a Photo/Packed/For Shipping or printed order; damage 80%+.
+        Bus, payment promise, waiting-prompt reply and delivery notes are checklist only.
+      - Owners see a **Per-Sales Agent Summary** (pending, urgent, checked by the agent in 7 days).
+      - At the start (2026-12-04): only Payment Proof is shown to Sales (pop-up on). 121 of the 140 pending
+        dry-run cards met the urgency rules, so use Start fresh when turning other types on.
 
 - **Wais na Nanay Buying Assistant & Tier-2 Inquiry Chatbot (owner, 2026-11-28; built 2026-11-28)**:
   native Next.js + Supabase + Gemini 2.5 Flash inquiry chatbot (`src/lib/services/chatbot/*`)

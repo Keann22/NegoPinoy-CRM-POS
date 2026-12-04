@@ -214,7 +214,8 @@ export async function getRow(supabase: SupabaseClient, id: string) {
   return data;
 }
 
-export interface TaskCaller { id: string; name: string; isManagement: boolean }
+/** isSales comes from app_metadata roles (staffRoleNames), never user_metadata. */
+export interface TaskCaller { id: string; name: string; isManagement: boolean; isSales?: boolean }
 
 /**
  * When one copy of a grouped order note (`kind = 'note'`, same `group_id`) is

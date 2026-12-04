@@ -7,6 +7,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useMessengerAiDashboard } from '@/hooks/useMessengerAiActions';
 import type { MessengerAiActionType } from '@/types';
 import { MessengerAiAccuracyPanel } from '@/components/dashboard/messenger-ai/messenger-ai-accuracy-panel';
+import { MessengerAiAgentStatsStrip } from '@/components/dashboard/messenger-ai/messenger-ai-agent-stats-strip';
 import { MessengerAiCheckedPanel } from '@/components/dashboard/messenger-ai/messenger-ai-checked-panel';
 import { MessengerAiQueuePanel } from '@/components/dashboard/messenger-ai/messenger-ai-queue-panel';
 
@@ -177,7 +178,7 @@ export default function ApprovalQueuePage() {
             ? ` (last run ${new Date(data.lastAutoScanAt).toLocaleString('en-PH', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })})`
             : ''}
           {' • '}
-          <b>Meta Send permission pending:</b> No messages are sent automatically. Use <b>Copy Reply</b> to paste into Meta Business Suite / Messenger, and turn on <b>Sales Pop-up</b> under Accuracy &amp; Rollout Rules when ready for sales.
+          <b>Meta Send permission pending:</b> No messages are sent automatically. Use <b>Copy Reply</b> to paste into Meta Business Suite / Messenger. Under Accuracy &amp; Rollout Rules, <b>Show to Sales</b> puts a check type on Sales&apos; AI Checks list and Tasks page; <b>Urgent Pop-up</b> also interrupts them for urgent cards.
         </span>
       </div>
 
@@ -186,6 +187,8 @@ export default function ApprovalQueuePage() {
           {error}
         </div>
       )}
+
+      {data && <MessengerAiAgentStatsStrip stats={data.agentStats ?? []} />}
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -289,6 +292,7 @@ export default function ApprovalQueuePage() {
           actions={data?.pendingActions ?? []}
           busyId={busyId}
           onReview={reviewAction}
+          audience="owner"
           emptyHint="Click Scan Recent Chats above to analyze recent unanalyzed Messenger bursts and review what the Copilot proposes."
         />
       ) : tab === 'checked' && data ? (

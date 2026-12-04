@@ -192,7 +192,12 @@ export interface MessengerAiRule {
   phase: number;
   mode: MessengerAiExecutionMode;
   enabled: boolean;
+  /** Show to Sales: card is on the AI Checks list / Tasks page. */
+  showInSalesTasks: boolean;
+  /** Urgent Pop-up: urgent cards interrupt Sales (needs showInSalesTasks). */
   showSalesPopup: boolean;
+  /** Sales only see cards made on/after this time ("Start fresh from now"). */
+  salesVisibleSince: string | null;
   minConfidence: number;
   updatedAt: string;
   updatedByName: string | null;
@@ -278,6 +283,17 @@ export interface MessengerAiDashboardData {
   recentHandled: MessengerAiAction[];
   lessons: MessengerAiLesson[];
   aliases: MessengerProductAlias[];
+  agentStats: MessengerAiAgentStat[];
+}
+
+/** Who a card is shown to: Sales get check-only cards, owners get Apply/Edit + Draft Reply. */
+export type CopilotCardAudience = 'sales' | 'owner';
+
+export interface MessengerAiAgentStat {
+  assigneeName: string;
+  pendingCount: number;
+  urgentCount: number;
+  checkedLast7dCount: number;
 }
 
 export interface VariantSearchResult {
@@ -358,7 +374,12 @@ export const ERROR_CATEGORY_META: Record<MessengerAiErrorCategory, { label: stri
   other: { label: 'Other', hint: 'Other mistake (explain in note).' },
 };
 
-/** Fields an Edit can change (computePayloadDiff) that aren't also a Mali reason. */
+/** Reasons on "Done — Why was the AI wrong?" ("already done and AI was right" is Done — AI is right now). */
+export const REJECT_DIALOG_CATEGORIES = (
+  Object.entries(ERROR_CATEGORY_META) as [MessengerAiErrorCategory, { label: string; hint: string }][]
+).filter(([key]) => key !== 'already_done');
+
+/** Fields an Edit can change (computePayloadDiff) that aren't also a "wrong" reason. */
 const DIFF_FIELD_LABELS: Record<string, string> = {
   wrong_qty: 'Wrong quantity',
   wrong_date: 'Wrong date',

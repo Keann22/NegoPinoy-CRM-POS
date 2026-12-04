@@ -2,43 +2,51 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
-import {
-  Check, CheckCircle2, Pencil, X, Copy, ExternalLink, AlertTriangle, Sparkles,
-} from 'lucide-react';
+import { CheckCircle2, ExternalLink, AlertTriangle, Sparkles, Siren } from 'lucide-react';
 import {
   ACTION_TYPE_META,
   type CopilotActionPayload,
-  type HandledReason,
+  type CopilotCardAudience,
   type MessengerAiAction,
 } from '@/types';
-import { MessengerAiHandledButton } from './messenger-ai-handled-button';
+import { evaluateCopilotUrgency } from '@/lib/messenger-ai/urgency';
+import {
+  CancelSalvageReplyBox,
+  CheckOnlyOrderLinks,
+  CopilotReplyBox,
+  isCheckOnlyCard,
+  MessengerAiCardButtons,
+} from './messenger-ai-card-actions';
 import { MessengerAiPhotoPreview } from './messenger-ai-photo-preview';
-
 import { MessengerAiPhase2Preview } from './messenger-ai-phase2-preview';
 
 interface MessengerAiActionCardProps {
   action: MessengerAiAction;
   busy: boolean;
+  /** 'sales' = check-only on non-payment cards, no Draft Reply (except cancel). 'owner' = full card. */
+  audience?: CopilotCardAudience;
   pendingEditCard?: MessengerAiAction;
   onJumpToEdits?: () => void;
   onConfirm: (payload: CopilotActionPayload) => void;
   onEdit: (currentPayload: CopilotActionPayload) => void;
   onReject: () => void;
-  onHandled: (reason: HandledReason) => void;
+  onMarkDoneRight: () => void;
 }
 
 export function MessengerAiActionCard({
   action,
   busy,
+  audience = 'sales',
   pendingEditCard,
   onJumpToEdits,
   onConfirm,
   onEdit,
   onReject,
-  onHandled,
+  onMarkDoneRight,
 }: MessengerAiActionCardProps) {
   const [payload, setPayload] = useState<CopilotActionPayload>(action.proposedPayload);
-  const [copiedReply, setCopiedReply] = useState(false);
+  const checkOnly = isCheckOnlyCard(action, audience);
+  const urgency = evaluateCopilotUrgency(action);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- resets the edits when a different card is shown
@@ -70,17 +78,6 @@ export function MessengerAiActionCard({
     }
   };
 
-  const copyReply = async () => {
-    if (!action.draftReply) return;
-    try {
-      await navigator.clipboard.writeText(action.draftReply);
-      setCopiedReply(true);
-      setTimeout(() => setCopiedReply(false), 1800);
-    } catch {
-      // Ignore clipboard permission failure
-    }
-  };
-
   return (
     <div className="min-w-0 overflow-hidden border border-border rounded-2xl bg-card p-3 sm:p-4 space-y-2.5 sm:space-y-3 text-xs shadow-2xs">
       {/* Header */}
@@ -94,8 +91,17 @@ export function MessengerAiActionCard({
               {action.customerName || `Chat ${action.psid.slice(-4)}`}
             </span>
             <span className="text-[10px] text-muted-foreground">({confPct}% conf.)</span>
+            {urgency.isUrgent && (
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-600 text-white">
+                <Siren className="w-3 h-3" /> Urgent · {urgency.reason}
+              </span>
+            )}
             <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
-              {action.status === 'auto_applied_pending_check' ? 'Auto-Applied (Check / Undo)' : 'Approval First'}
+              {checkOnly
+                ? 'Check Only'
+                : action.status === 'auto_applied_pending_check'
+                  ? 'Auto-Applied (Check / Undo)'
+                  : 'Approval First'}
             </span>
           </div>
           <div className="text-[11px] font-medium text-foreground/90 break-words">{action.summaryTaglish}</div>
@@ -121,8 +127,10 @@ export function MessengerAiActionCard({
         {action.attachmentUrl && <MessengerAiPhotoPreview url={action.attachmentUrl} />}
       </div>
 
-      {/* Multi-Order 1-Tap Switcher */}
-      {showOrderSwitcher && openOrders.length > 0 && (
+      {checkOnly && <CheckOnlyOrderLinks orders={openOrders} />}
+
+      {/* Multi-Order 1-Tap Switcher (payment proofs and owners only) */}
+      {!checkOnly && showOrderSwitcher && openOrders.length > 0 && (
         <div className="min-w-0 border border-border/70 rounded-xl p-2.5 space-y-1.5 bg-background">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
@@ -172,7 +180,7 @@ export function MessengerAiActionCard({
                   onChange={() => switchTargetOrder(null, true)}
                 />
                 <span className="font-semibold text-emerald-700 dark:text-emerald-300">
-                  + Gawing Bagong Order (Create New Order instead)
+                  + Create New Order instead
                 </span>
               </label>
             )}
@@ -183,7 +191,7 @@ export function MessengerAiActionCard({
       {/* Proposed Change Preview */}
       <div className="min-w-0 break-words bg-blue-500/5 border border-blue-500/20 rounded-xl p-2.5 space-y-1 text-[11px]">
         <div className="text-[10px] font-bold uppercase tracking-wider text-blue-700 dark:text-blue-300 flex items-center gap-1">
-          <Sparkles className="w-3 h-3" /> Proposed CRM Action
+          <Sparkles className="w-3 h-3" /> {checkOnly ? 'AI Spotted — Please Check' : 'Proposed CRM Action'}
         </div>
         {payload.kind === 'order_edit_items' && (
           <div className="space-y-1">
@@ -278,57 +286,21 @@ export function MessengerAiActionCard({
         <div className="text-[10px] text-muted-foreground pt-0.5 break-words">AI note: {action.aiReasoning}</div>
       </div>
 
-      {/* Draft Reply (Copy-Paste for Meta Business Suite) */}
-      {action.draftReply && (
-        <div className="min-w-0 bg-muted/30 border border-border/60 rounded-xl p-2.5 space-y-1.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-              Draft Reply (copy &amp; send in Business Suite)
-            </span>
-            <button
-              type="button"
-              onClick={() => void copyReply()}
-              className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-background hover:bg-muted border border-border text-[10px] font-semibold"
-            >
-              {copiedReply ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-              <span>{copiedReply ? 'Copied!' : 'Copy Reply'}</span>
-            </button>
-          </div>
-          <p className="text-[11px] text-foreground whitespace-pre-wrap break-words leading-relaxed">{action.draftReply}</p>
-        </div>
+      {/* Draft Reply: owners always; Sales only the save-the-sale reply on cancels (D2) */}
+      {audience === 'owner' && action.draftReply && (
+        <CopilotReplyBox reply={action.draftReply} title="Draft Reply (copy & send in Business Suite)" />
       )}
+      <CancelSalvageReplyBox action={action} audience={audience} />
 
-      {/* Action Buttons */}
-      <div className="flex flex-wrap items-center gap-2 pt-1">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => onConfirm(payload)}
-          className="flex-1 min-w-[120px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-all disabled:opacity-50"
-        >
-          <Check className="w-3.5 h-3.5" />
-          <span>{busy ? 'Applying...' : 'Tama — Apply'}</span>
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => onEdit(payload)}
-          className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-background hover:bg-muted border border-border text-foreground text-xs font-semibold transition-all disabled:opacity-50"
-        >
-          <Pencil className="w-3.5 h-3.5" />
-          <span>Edit</span>
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={onReject}
-          className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-rose-700 dark:text-rose-300 text-xs font-semibold transition-all disabled:opacity-50"
-        >
-          <X className="w-3.5 h-3.5" />
-          <span>{action.status === 'auto_applied_pending_check' ? 'Undo / Mali' : 'Mali'}</span>
-        </button>
-        {action.status === 'pending_confirm' && <MessengerAiHandledButton busy={busy} onHandled={onHandled} />}
-      </div>
+      <MessengerAiCardButtons
+        action={action}
+        audience={audience}
+        busy={busy}
+        onApply={() => onConfirm(payload)}
+        onEdit={() => onEdit(payload)}
+        onMarkDoneRight={onMarkDoneRight}
+        onMarkWrong={onReject}
+      />
     </div>
   );
 }

@@ -1,11 +1,13 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { shelfNumberOf } from '@/lib/services/inventory/shelf-stock-service';
+import { evaluateCopilotUrgency, sortByCopilotUrgency } from '@/lib/messenger-ai/urgency';
 import type {
   CopilotActionPayload,
   CopilotOpenOrderOption,
   MessengerAiAction,
   MessengerAiActionStatus,
   MessengerAiActionType,
+  MessengerAiAgentStat,
   MessengerAiDashboardData,
   MessengerAiErrorCategory,
   MessengerAiRule,
@@ -24,7 +26,9 @@ export function toRule(r: Record<string, unknown>): MessengerAiRule {
     phase: Number(r.phase || 1),
     mode: String(r.mode) === 'auto_apply' ? 'auto_apply' : 'stage_confirm',
     enabled: Boolean(r.enabled),
+    showInSalesTasks: Boolean(r.show_in_sales_tasks),
     showSalesPopup: Boolean(r.show_sales_popup),
+    salesVisibleSince: r.sales_visible_since ? String(r.sales_visible_since) : null,
     minConfidence: Number(r.min_confidence ?? 0.72),
     updatedAt: String(r.updated_at),
     updatedByName: r.updated_by_name ? String(r.updated_by_name) : null,
@@ -68,8 +72,43 @@ export function toAction(r: Record<string, unknown>): MessengerAiAction {
   };
 }
 
+/**
+ * Per-Sales Agent Summary for owners (D9): pending/urgent cards by assignee ("Unassigned" when none),
+ * and cards an agent checked themselves in the last 7 days (reviewer is one of the card's assignees).
+ */
+export function buildAgentStats(
+  pending: MessengerAiAction[],
+  checkedRows: Array<{ reviewed_by_id?: unknown; reviewed_by_name?: unknown; assignee_ids?: unknown }>
+): MessengerAiAgentStat[] {
+  const stats = new Map<string, MessengerAiAgentStat>();
+  const statOf = (name: string) => {
+    const key = name.trim() || 'Unassigned';
+    let s = stats.get(key);
+    if (!s) {
+      s = { assigneeName: key, pendingCount: 0, urgentCount: 0, checkedLast7dCount: 0 };
+      stats.set(key, s);
+    }
+    return s;
+  };
+  for (const a of pending) {
+    const s = statOf(a.assigneeName || 'Unassigned');
+    s.pendingCount++;
+    if (evaluateCopilotUrgency(a).isUrgent) s.urgentCount++;
+  }
+  for (const r of checkedRows) {
+    const reviewerId = r.reviewed_by_id ? String(r.reviewed_by_id) : '';
+    const ids = Array.isArray(r.assignee_ids) ? r.assignee_ids.map(String) : [];
+    if (!reviewerId || !ids.includes(reviewerId) || !r.reviewed_by_name) continue;
+    statOf(String(r.reviewed_by_name)).checkedLast7dCount++;
+  }
+  return [...stats.values()].sort(
+    (a, b) => b.urgentCount - a.urgentCount || b.pendingCount - a.pendingCount || a.assigneeName.localeCompare(b.assigneeName)
+  );
+}
+
 export async function getCopilotDashboardData(supabase: SupabaseClient): Promise<MessengerAiDashboardData> {
-  const [rulesRes, pendingRows, reviewedRes, handledRes, statsRes, lessonsRes, aliasesRes] = await Promise.all([
+  const sevenDaysAgoIso = new Date(Date.now() - 7 * 86_400_000).toISOString();
+  const [rulesRes, pendingRows, reviewedRes, handledRes, statsRes, lessonsRes, aliasesRes, checked7dRes] = await Promise.all([
     supabase.from('messenger_ai_action_rules').select('*').order('phase').order('action_type'),
     fetchAllPendingActionRows(supabase),
     supabase
@@ -102,6 +141,12 @@ export async function getCopilotDashboardData(supabase: SupabaseClient): Promise
       .select('*')
       .order('hit_count', { ascending: false })
       .limit(100),
+    supabase
+      .from('messenger_ai_actions')
+      .select('reviewed_by_id, reviewed_by_name, assignee_ids')
+      .not('verdict', 'is', null)
+      .gte('reviewed_at', sevenDaysAgoIso)
+      .limit(5000),
   ]);
 
   if (rulesRes.error) throw rulesRes.error;
@@ -119,17 +164,19 @@ export async function getCopilotDashboardData(supabase: SupabaseClient): Promise
     (statsRes.data ?? []) as Array<{ action_type: string; verdict: string | null; error_category: string | null }>
   );
 
+  const pendingActions = pendingRows.map((r) => toAction(r));
   return {
     autoScanEnabled,
     lastAutoScanAt,
     rules,
     accuracyByAction,
     topErrorCategories,
-    pendingActions: pendingRows.map((r) => toAction(r)),
+    pendingActions,
     recentReviewed: (reviewedRes.data ?? []).map((r) => toAction(r as Record<string, unknown>)),
     recentHandled: (handledRes.data ?? []).map((r) => toAction(r as Record<string, unknown>)),
     lessons: (lessonsRes.data ?? []).map((r) => mapLessonRow(r as Record<string, unknown>)),
     aliases: (aliasesRes.data ?? []).map((r) => mapAliasRow(r as Record<string, unknown>)),
+    agentStats: buildAgentStats(pendingActions, (checked7dRes.data ?? []) as Array<Record<string, unknown>>),
   };
 }
 
@@ -167,26 +214,50 @@ export async function searchCatalogVariants(
     }));
 }
 
+type CopilotQueueCaller = { id: string; isManagement: boolean; isSales?: boolean };
+
+/**
+ * Pending cards a caller may see. 'queue' = AI Checks list / Tasks page; 'popup' = Urgent Pop-up.
+ * Owners see every card on the queue. Sales see only rules with Show to Sales, their own cards,
+ * and cards made after "Start fresh" (sales_visible_since). The pop-up adds Urgent Pop-up + urgency.
+ * Filters run before the superseded check so hidden backlog costs no extra queries.
+ */
 async function fetchVisibleOpenActions(
   supabase: SupabaseClient,
-  caller: { id: string; isManagement: boolean },
-  showAllForManagement: boolean
+  caller: CopilotQueueCaller,
+  mode: 'popup' | 'queue'
 ): Promise<MessengerAiAction[]> {
+  // Inventory-only staff and other roles never get Messenger checks (D8).
+  if (!caller.isManagement && !caller.isSales) return [];
+
   const [{ data: ruleRows }, actionRows] = await Promise.all([
-    supabase.from('messenger_ai_action_rules').select('action_type, show_sales_popup'),
+    supabase
+      .from('messenger_ai_action_rules')
+      .select('action_type, show_in_sales_tasks, show_sales_popup, sales_visible_since'),
     fetchAllPendingActionRows(supabase),
   ]);
 
-  const popupEnabled = new Set(
-    (ruleRows ?? []).filter((r) => Boolean(r.show_sales_popup)).map((r) => String(r.action_type))
+  const ruleByType = new Map(
+    (ruleRows ?? []).map((r) => [
+      String(r.action_type),
+      {
+        inTasks: Boolean(r.show_in_sales_tasks),
+        popup: Boolean(r.show_in_sales_tasks) && Boolean(r.show_sales_popup),
+        since: r.sales_visible_since ? new Date(String(r.sales_visible_since)).getTime() : null,
+      },
+    ])
   );
   const candidates = (actionRows ?? [])
     .map((r) => toAction(r as Record<string, unknown>))
     .filter((a) => {
-      const allowedByRule = (showAllForManagement && caller.isManagement) || popupEnabled.has(a.actionType);
-      if (!allowedByRule) return false;
       const isMine = a.assigneeIds.length === 0 || a.assigneeIds.includes(caller.id);
-      return caller.isManagement || isMine;
+      if (mode === 'queue' && caller.isManagement) return true;
+      const rule = ruleByType.get(a.actionType);
+      if (!rule) return false;
+      const freshEnough = caller.isManagement || rule.since === null || new Date(a.createdAt).getTime() >= rule.since;
+      if (!freshEnough || !(caller.isManagement || isMine)) return false;
+      if (mode === 'queue') return rule.inTasks;
+      return rule.popup && evaluateCopilotUrgency(a).isUrgent;
     });
 
   // The customer's last message per card, so work staff did before the scan also clears it.
@@ -230,29 +301,16 @@ async function fetchVisibleOpenActions(
       .in('id', ungradedIds)
       .eq('status', 'pending_confirm');
   }
-  const out = candidates.filter((_, i) => !superseded[i]);
-
-  // Show payment proofs first so sales clear GCash confirmations immediately.
-  return out.sort((a, b) => {
-    const aPay = a.actionType === 'payment_proof' ? 1 : 0;
-    const bPay = b.actionType === 'payment_proof' ? 1 : 0;
-    if (aPay !== bPay) return bPay - aPay;
-    return b.createdAt.localeCompare(a.createdAt);
-  });
+  // Urgent first (receiver warnings, risky cancels, payments...), then newest (D6).
+  return sortByCopilotUrgency(candidates.filter((_, i) => !superseded[i]));
 }
 
-export async function listPopupActions(
-  supabase: SupabaseClient,
-  caller: { id: string; isManagement: boolean }
-): Promise<MessengerAiAction[]> {
-  return fetchVisibleOpenActions(supabase, caller, false);
+export async function listPopupActions(supabase: SupabaseClient, caller: CopilotQueueCaller): Promise<MessengerAiAction[]> {
+  return fetchVisibleOpenActions(supabase, caller, 'popup');
 }
 
-export async function listQueueActions(
-  supabase: SupabaseClient,
-  caller: { id: string; isManagement: boolean }
-): Promise<MessengerAiAction[]> {
-  return fetchVisibleOpenActions(supabase, caller, true);
+export async function listQueueActions(supabase: SupabaseClient, caller: CopilotQueueCaller): Promise<MessengerAiAction[]> {
+  return fetchVisibleOpenActions(supabase, caller, 'queue');
 }
 
 /**

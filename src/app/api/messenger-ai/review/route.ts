@@ -43,6 +43,7 @@ export async function POST(req: Request) {
       errorCategory?: MessengerAiErrorCategory | null;
       staffNote?: string | null;
       handledReason?: HandledReason;
+      checkOnly?: boolean;
     };
 
     // "Already handled": closes the card with no lesson (staff did it outside Copilot).
@@ -64,6 +65,7 @@ export async function POST(req: Request) {
       finalPayload: body.finalPayload,
       errorCategory: body.errorCategory ?? null,
       staffNote: body.staffNote ?? null,
+      checkOnly: Boolean(body.checkOnly),
       caller,
     });
 

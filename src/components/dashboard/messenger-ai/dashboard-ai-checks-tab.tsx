@@ -27,13 +27,13 @@ export function DashboardAiChecksTab({ isManagement }: { isManagement: boolean }
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
+        <div className="min-w-0">
           <h2 className="text-lg font-bold flex items-center gap-2">
             <Bot className="w-5 h-5 text-blue-600" />
             Messenger AI Checks ({actions.length})
           </h2>
           <p className="text-xs text-muted-foreground">
-            Clear GCash/bank payment screenshots first, then order edits, holds, and cancellations. Copy Reply for Meta Business Suite.
+            Urgent checks come first. Handle each one in the CRM, then tap Done — AI is right or Done — AI is wrong. Payment proofs can be applied from the card.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -59,6 +59,7 @@ export function DashboardAiChecksTab({ isManagement }: { isManagement: boolean }
           actions={actions}
           busyId={busyId}
           onReview={reviewAction}
+          audience="sales"
           emptyTitle="All caught up — no pending AI checks"
           emptyHint="When customers send payment proofs or order requests on Messenger, they appear here once enabled."
         />

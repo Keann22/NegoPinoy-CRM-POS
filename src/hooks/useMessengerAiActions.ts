@@ -41,6 +41,8 @@ export interface ReviewActionInput {
   staffNote?: string | null;
   /** Set for "Already handled": the card closes with no lesson and verdict is ignored. */
   handledReason?: HandledReason;
+  /** "Done — AI is right": graded correct, nothing applied in the CRM. */
+  checkOnly?: boolean;
 }
 
 async function postReview(input: ReviewActionInput) {
@@ -59,11 +61,13 @@ async function postReview(input: ReviewActionInput) {
   return data;
 }
 
-export function useMessengerAiPopup() {
+/** enabled=false (e.g. Inventory-only staff) never polls the pop-up endpoint. */
+export function useMessengerAiPopup(enabled = true) {
   const [actions, setActions] = useState<MessengerAiAction[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
+    if (!enabled) return;
     try {
       const res = await fetch('/api/messenger-ai?view=popup', { cache: 'no-store' });
       if (!res.ok) return;
@@ -72,9 +76,10 @@ export function useMessengerAiPopup() {
     } catch {
       // Background poll; keep UI calm on transient errors.
     }
-  }, []);
+  }, [enabled]);
 
   useEffect(() => {
+    if (!enabled) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- loads the pop-up list from the API on mount
     void reload();
     const timer = setInterval(() => void reload(), POPUP_REFRESH_MS);
@@ -83,7 +88,7 @@ export function useMessengerAiPopup() {
       clearInterval(timer);
       stop();
     };
-  }, [reload]);
+  }, [reload, enabled]);
 
   const reviewAction = useCallback(async (input: ReviewActionInput) => {
     setBusyId(input.actionId);
@@ -98,7 +103,7 @@ export function useMessengerAiPopup() {
     }
   }, [reload]);
 
-  return { actions, busyId, reviewAction, reload };
+  return { actions: enabled ? actions : [], busyId, reviewAction, reload };
 }
 
 /*

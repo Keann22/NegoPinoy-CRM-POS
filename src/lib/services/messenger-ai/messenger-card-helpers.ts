@@ -134,7 +134,7 @@ export function assertCanShipTo(cust: { mobile_number?: string | null; address_l
   ].filter(Boolean);
   if (missing.length > 0) {
     throw new CopilotError(
-      `This customer has no ${missing.join(' or ')} on file. Ask for their details, then create the order in New Order (or tap Already handled).`
+      `This customer has no ${missing.join(' or ')} on file. Ask for their details, then create the order in New Order (then tap Done — AI is right / Done — AI is wrong).`
     );
   }
 }

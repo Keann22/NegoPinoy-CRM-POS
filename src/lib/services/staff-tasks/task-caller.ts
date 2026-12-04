@@ -1,5 +1,5 @@
 import { createClient as createSessionClient } from '@/lib/supabase/server';
-import { isStaffUser } from '@/lib/auth/staff-roles';
+import { isStaffUser, staffRoleNames } from '@/lib/auth/staff-roles';
 import { isManagementUser } from '@/lib/services/purchase-summary-service';
 import type { TaskCaller } from './staff-task-service';
 
@@ -13,5 +13,6 @@ export async function getTaskCaller(): Promise<TaskCaller | null> {
     id: user.id,
     name: `${meta.first_name || ''} ${meta.last_name || ''}`.trim() || user.email || 'Staff',
     isManagement: isManagementUser(user),
+    isSales: staffRoleNames(user).includes('Sales'),
   };
 }

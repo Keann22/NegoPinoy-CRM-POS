@@ -1,137 +1,46 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
-import { ArrowRight, Bot } from 'lucide-react';
+import { ArrowRight, Siren } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { usePopupSnooze } from '@/hooks/usePopupSnooze';
-import { useToast } from '@/hooks/use-toast';
+import { useUserProfile } from '@/hooks/useUserProfile';
 import { useMessengerAiPopup } from '@/hooks/useMessengerAiActions';
-import type { CopilotActionPayload, HandledReason, MessengerAiAction, MessengerAiErrorCategory } from '@/types';
-import { copyReplyToastAction } from './copy-reply-toast-action';
+import { sortByCopilotUrgency } from '@/lib/messenger-ai/urgency';
 import { MessengerAiActionCard } from './messenger-ai-action-card';
-import { MessengerAiEditDialog } from './messenger-ai-edit-dialog';
-import { sortQueueActions } from './messenger-ai-queue-panel';
-import { MessengerAiRejectDialog } from './messenger-ai-reject-dialog';
+import { useCopilotReviewHandlers } from './use-copilot-review-handlers';
 
-const MAX_POPUP_CARDS = 3;
+/** A focused login task list of urgent items (D6). */
+const MAX_POPUP_CARDS = 10;
 
 /**
- * Sales Verification Pop-up for Messenger AI Copilot.
- * Only surfaces actions whose rule has `show_sales_popup = true` (off by default
- * until owners finish dry-run tuning on /dashboard/approval-queue).
+ * Urgent Messenger Check pop-up for Sales (owner, 2026-12-04). The server only returns cards whose
+ * rule has Show to Sales + Urgent Pop-up ON and that meet the urgency rules (src/lib/messenger-ai/urgency.ts).
+ * Inventory-only staff never poll it. Hidden on pages that already list the checks.
  */
 export function MessengerAiCheckPopup() {
-  const { toast } = useToast();
-  const { actions, busyId, reviewAction, reload } = useMessengerAiPopup();
+  const { userProfile } = useUserProfile();
+  const roles = (userProfile?.roles || []).map((r) => String(r).toLowerCase());
+  const canSee = roles.some((r) => r === 'sales' || r === 'owner' || r === 'admin');
+  const { actions, busyId, reviewAction, reload } = useMessengerAiPopup(canSee);
   const { minimized, setMinimized } = usePopupSnooze('messenger-ai-check', reload);
-
-  const [editing, setEditing] = useState<{ action: MessengerAiAction; payload: CopilotActionPayload } | null>(null);
-  const [rejecting, setRejecting] = useState<MessengerAiAction | null>(null);
+  const { cardProps, dialogs, dialogOpen } = useCopilotReviewHandlers({ onReview: reviewAction, busyId, audience: 'sales' });
 
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  // The AI Checks tab already lists every card; don't cover it with the pop-up.
-  const onAiChecksTab = pathname === '/dashboard' && searchParams.get('tab') === 'ai-checks';
+  // These pages already list every check; don't cover them with the pop-up.
+  const suppressed =
+    pathname === '/dashboard/tasks' ||
+    pathname === '/dashboard/approval-queue' ||
+    (pathname === '/dashboard' && searchParams.get('tab') === 'ai-checks');
 
-  const sorted = useMemo(() => sortQueueActions(actions), [actions]);
-  if (sorted.length === 0 || onAiChecksTab) return null;
+  const sorted = useMemo(() => sortByCopilotUrgency(actions), [actions]);
+  if (!canSee || sorted.length === 0 || suppressed) return null;
   const visibleActions = sorted.slice(0, MAX_POPUP_CARDS);
   const remaining = sorted.length - visibleActions.length;
-
-  const handleHandled = async (action: MessengerAiAction, reason: HandledReason) => {
-    try {
-      // verdict is ignored when handledReason is set (no lesson is saved).
-      await reviewAction({ actionId: action.id, verdict: 'rejected', handledReason: reason });
-      toast({ title: 'Card closed', description: 'Nothing was changed and the AI was not marked wrong.' });
-    } catch (err) {
-      toast({ variant: 'destructive', title: 'Could not close', description: err instanceof Error ? err.message : String(err) });
-    }
-  };
-
-  const handleConfirm = async (action: MessengerAiAction, payload: CopilotActionPayload) => {
-    try {
-      const changed = JSON.stringify(payload) !== JSON.stringify(action.proposedPayload);
-      const res = await reviewAction({
-        actionId: action.id,
-        verdict: changed ? 'edited' : 'correct',
-        finalPayload: payload,
-      });
-      const reply = res.draftReply ?? action.draftReply;
-      toast({
-        title: res.appliedSummary || 'Applied & verified',
-        description: reply ? 'Tap Copy reply, then send it in Business Suite / Messenger.' : undefined,
-        action: copyReplyToastAction(reply),
-      });
-    } catch (err) {
-      toast({
-        variant: 'destructive',
-        title: 'Could not apply',
-        description: err instanceof Error ? err.message : String(err),
-      });
-    }
-  };
-
-  const modalDialogs = (
-    <>
-      <MessengerAiEditDialog
-        action={editing?.action ?? null}
-        initialPayload={editing?.payload ?? null}
-        open={Boolean(editing)}
-        busy={Boolean(editing && busyId === editing.action.id)}
-        onOpenChange={(o) => { if (!o) setEditing(null); }}
-        onSave={async (editedPayload) => {
-          if (!editing) return;
-          try {
-            const res = await reviewAction({
-              actionId: editing.action.id,
-              verdict: 'edited',
-              finalPayload: editedPayload,
-            });
-            const reply = res.draftReply ?? editing.action.draftReply;
-            setEditing(null);
-            toast({
-              title: res.appliedSummary || 'Saved & applied',
-              description: reply ? 'Tap Copy reply, then send it in Business Suite / Messenger.' : undefined,
-              action: copyReplyToastAction(reply),
-            });
-          } catch (err) {
-            toast({
-              variant: 'destructive',
-              title: 'Could not apply correction',
-              description: err instanceof Error ? err.message : String(err),
-            });
-          }
-        }}
-      />
-      <MessengerAiRejectDialog
-        open={Boolean(rejecting)}
-        busy={Boolean(rejecting && busyId === rejecting.id)}
-        onOpenChange={(o) => { if (!o) setRejecting(null); }}
-        onConfirmReject={async (cat: MessengerAiErrorCategory, note: string | null) => {
-          if (!rejecting) return;
-          try {
-            await reviewAction({
-              actionId: rejecting.id,
-              verdict: 'rejected',
-              errorCategory: cat,
-              staffNote: note,
-            });
-            setRejecting(null);
-            toast({ title: 'Marked wrong — AI saved the lesson' });
-          } catch (err) {
-            toast({
-              variant: 'destructive',
-              title: 'Could not save',
-              description: err instanceof Error ? err.message : String(err),
-            });
-          }
-        }}
-      />
-    </>
-  );
 
   if (minimized) {
     return (
@@ -139,61 +48,52 @@ export function MessengerAiCheckPopup() {
         <button
           type="button"
           onClick={() => setMinimized(false)}
-          className="fixed bottom-52 left-4 z-50 inline-flex items-center gap-2 rounded-full bg-blue-700 px-4 py-2 text-sm font-semibold text-white shadow-lg hover:bg-blue-800"
+          className="fixed bottom-52 left-4 z-50 inline-flex items-center gap-2 rounded-full bg-rose-600 px-4 py-2 text-sm font-semibold text-white shadow-lg hover:bg-rose-700"
         >
-          <Bot className="h-4 w-4" /> {actions.length} Messenger AI check{actions.length === 1 ? '' : 's'}
+          <Siren className="h-4 w-4" /> {sorted.length} urgent Messenger check{sorted.length === 1 ? '' : 's'}
         </button>
-        {modalDialogs}
+        {dialogs}
       </>
     );
   }
 
   return (
     <>
-      <Dialog open={!editing && !rejecting} onOpenChange={(o) => { if (!o) setMinimized(true); }}>
+      <Dialog open={!dialogOpen} onOpenChange={(o) => { if (!o) setMinimized(true); }}>
         <DialogContent
           className="w-[calc(100vw-1.5rem)] max-w-lg sm:max-w-xl max-h-[85dvh] overflow-y-auto overflow-x-hidden p-3.5 sm:p-5 rounded-xl gap-3"
           onPointerDownOutside={(e) => e.preventDefault()}
           onEscapeKeyDown={(e) => e.preventDefault()}
         >
           <DialogHeader className="min-w-0 pr-7 text-left space-y-1">
-            <DialogTitle className="flex items-center gap-2 text-base sm:text-lg text-blue-700 dark:text-blue-400">
-              <Bot className="h-5 w-5 shrink-0" /> Messenger AI Check ({sorted.length})
+            <DialogTitle className="flex items-center gap-2 text-base sm:text-lg text-rose-700 dark:text-rose-400">
+              <Siren className="h-5 w-5 shrink-0" /> Urgent Messenger Check ({sorted.length})
             </DialogTitle>
             <DialogDescription className="text-xs sm:text-sm break-words">
-              Check the AI&apos;s proposed CRM action from Messenger. Nothing is applied or sent until you tap <b>Tama</b> or <b>Edit</b>.
-              {remaining > 0 ? ` Showing top ${visibleActions.length} (payment screenshots first).` : ''}
+              The AI spotted these in Messenger and they need attention now. Handle each one in the CRM, then tap{' '}
+              <b>Done — AI is right</b> or <b>Done — AI is wrong</b>. Payment proofs can be applied from the card.
+              {remaining > 0 ? ` Showing the top ${visibleActions.length}.` : ''}
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-3 min-w-0">
+          <div className="grid grid-cols-1 gap-3 min-w-0">
             {visibleActions.map((a) => (
-              <MessengerAiActionCard
-                key={a.id}
-                action={a}
-                busy={busyId === a.id}
-                onConfirm={(p) => void handleConfirm(a, p)}
-                onEdit={(p) => setEditing({ action: a, payload: p })}
-                onReject={() => setRejecting(a)}
-              onHandled={(reason) => void handleHandled(a, reason)}
-              />
+              <MessengerAiActionCard key={a.id} action={a} {...cardProps(a)} />
             ))}
           </div>
-          {remaining > 0 && (
-            <Link
-              href="/dashboard?tab=ai-checks"
-              onClick={() => setMinimized(true)}
-              className="flex items-center justify-center gap-1.5 w-full rounded-xl bg-blue-600 hover:bg-blue-700 text-white py-2 px-3 text-xs font-semibold transition-colors"
-            >
-              <span>View all {sorted.length} in AI Checks tab</span>
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Link>
-          )}
+          <Link
+            href="/dashboard?tab=ai-checks"
+            onClick={() => setMinimized(true)}
+            className="flex items-center justify-center gap-1.5 w-full rounded-xl bg-blue-600 hover:bg-blue-700 text-white py-2 px-3 text-xs font-semibold transition-colors"
+          >
+            <span>Open all checks in AI Checks</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
           <Button variant="ghost" className="w-full" onClick={() => setMinimized(true)}>
             Later (comes back in 30 minutes)
           </Button>
         </DialogContent>
       </Dialog>
-      {modalDialogs}
+      {dialogs}
     </>
   );
 }

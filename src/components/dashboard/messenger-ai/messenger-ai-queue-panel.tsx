@@ -3,22 +3,15 @@
 import React, { useMemo, useState } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { useToast } from '@/hooks/use-toast';
-import type {
-  CopilotActionPayload,
-  HandledReason,
-  MessengerAiAction,
-  MessengerAiErrorCategory,
-  MessengerAiVerdict,
-} from '@/types';
-import { copyReplyToastAction } from './copy-reply-toast-action';
+import type { ReviewActionInput } from '@/hooks/useMessengerAiActions';
+import { evaluateCopilotUrgency, sortByCopilotUrgency } from '@/lib/messenger-ai/urgency';
+import type { CopilotCardAudience, MessengerAiAction } from '@/types';
 import { MessengerAiActionCard } from './messenger-ai-action-card';
-import { MessengerAiEditDialog } from './messenger-ai-edit-dialog';
-import { MessengerAiRejectDialog } from './messenger-ai-reject-dialog';
+import { useCopilotReviewHandlers } from './use-copilot-review-handlers';
 
-export type QueueFilterKey = 'all' | 'payments' | 'edits' | 'holds' | 'cancels' | 'other';
+export type QueueFilterKey = 'all' | 'urgent' | 'payments' | 'edits' | 'holds' | 'cancels' | 'other';
 
-function filterKeyOf(action: MessengerAiAction): Exclude<QueueFilterKey, 'all'> {
+function filterKeyOf(action: MessengerAiAction): Exclude<QueueFilterKey, 'all' | 'urgent'> {
   if (action.actionType === 'payment_proof' || action.actionType === 'payment_promise') return 'payments';
   if (action.actionType === 'order_edit_items') return 'edits';
   if (action.actionType === 'order_hold_or_reschedule' || action.actionType === 'bus_shipping_request') return 'holds';
@@ -26,26 +19,15 @@ function filterKeyOf(action: MessengerAiAction): Exclude<QueueFilterKey, 'all'> 
   return 'other';
 }
 
-export function sortQueueActions(list: MessengerAiAction[]): MessengerAiAction[] {
-  return [...list].sort((a, b) => {
-    const aPay = a.actionType === 'payment_proof' ? 1 : 0;
-    const bPay = b.actionType === 'payment_proof' ? 1 : 0;
-    if (aPay !== bPay) return bPay - aPay;
-    return b.createdAt.localeCompare(a.createdAt);
-  });
-}
+/** Urgent first (receiver warnings, risky cancels, payments...), then newest (D6). */
+export const sortQueueActions = sortByCopilotUrgency;
 
 interface MessengerAiQueuePanelProps {
   actions: MessengerAiAction[];
   busyId: string | null;
-  onReview: (input: {
-    actionId: string;
-    verdict: MessengerAiVerdict;
-    finalPayload?: CopilotActionPayload;
-    errorCategory?: MessengerAiErrorCategory | null;
-    staffNote?: string | null;
-    handledReason?: HandledReason;
-  }) => Promise<{ appliedSummary?: string | null; draftReply?: string | null }>;
+  onReview: (input: ReviewActionInput) => Promise<{ appliedSummary?: string | null; draftReply?: string | null }>;
+  /** 'sales' (default): check-only cards, no Draft Reply. 'owner': Apply/Edit + Draft Reply on every card. */
+  audience?: CopilotCardAudience;
   emptyTitle?: string;
   emptyHint?: string;
 }
@@ -54,20 +36,23 @@ export function MessengerAiQueuePanel({
   actions,
   busyId,
   onReview,
+  audience = 'sales',
   emptyTitle = 'No pending Messenger AI checks',
   emptyHint = 'Incoming customer messages and GCash/bank payment screenshots will appear here once scanned.',
 }: MessengerAiQueuePanelProps) {
-  const { toast } = useToast();
   const [filter, setFilter] = useState<QueueFilterKey>('all');
   const [displayLimit, setDisplayLimit] = useState(60);
-  const [editing, setEditing] = useState<{ action: MessengerAiAction; payload: CopilotActionPayload } | null>(null);
-  const [rejecting, setRejecting] = useState<MessengerAiAction | null>(null);
+  const { cardProps, dialogs } = useCopilotReviewHandlers({ onReview, busyId, audience });
 
+  const urgentIds = useMemo(
+    () => new Set(actions.filter((a) => evaluateCopilotUrgency(a).isUrgent).map((a) => a.id)),
+    [actions]
+  );
   const counts = useMemo(() => {
-    const c = { all: actions.length, payments: 0, edits: 0, holds: 0, cancels: 0, other: 0 };
+    const c = { all: actions.length, urgent: urgentIds.size, payments: 0, edits: 0, holds: 0, cancels: 0, other: 0 };
     for (const a of actions) c[filterKeyOf(a)]++;
     return c;
-  }, [actions]);
+  }, [actions, urgentIds]);
 
   const sorted = useMemo(() => sortQueueActions(actions), [actions]);
   const pendingEditByPsid = useMemo(() => {
@@ -80,45 +65,18 @@ export function MessengerAiQueuePanel({
     return map;
   }, [sorted]);
   const visible = useMemo(
-    () => (filter === 'all' ? sorted : sorted.filter((a) => filterKeyOf(a) === filter)),
-    [sorted, filter]
+    () =>
+      filter === 'all'
+        ? sorted
+        : filter === 'urgent'
+          ? sorted.filter((a) => urgentIds.has(a.id))
+          : sorted.filter((a) => filterKeyOf(a) === filter),
+    [sorted, filter, urgentIds]
   );
-
-  const handleHandled = async (action: MessengerAiAction, reason: HandledReason) => {
-    try {
-      // verdict is ignored when handledReason is set (no lesson is saved).
-      await onReview({ actionId: action.id, verdict: 'rejected', handledReason: reason });
-      toast({ title: 'Card closed', description: 'Nothing was changed and the AI was not marked wrong.' });
-    } catch (err) {
-      toast({ variant: 'destructive', title: 'Could not close', description: err instanceof Error ? err.message : String(err) });
-    }
-  };
-
-  const handleConfirm = async (action: MessengerAiAction, payload: CopilotActionPayload) => {
-    try {
-      const changed = JSON.stringify(payload) !== JSON.stringify(action.proposedPayload);
-      const res = await onReview({
-        actionId: action.id,
-        verdict: changed ? 'edited' : 'correct',
-        finalPayload: payload,
-      });
-      const reply = res.draftReply ?? action.draftReply;
-      toast({
-        title: res.appliedSummary || 'Applied & verified',
-        description: reply ? 'Tap Copy reply, then send it in Business Suite / Messenger.' : undefined,
-        action: copyReplyToastAction(reply),
-      });
-    } catch (err) {
-      toast({
-        variant: 'destructive',
-        title: 'Could not apply',
-        description: err instanceof Error ? err.message : String(err),
-      });
-    }
-  };
 
   const chips: Array<{ key: QueueFilterKey; label: string; count: number; highlight?: boolean }> = [
     { key: 'all', label: 'All', count: counts.all },
+    { key: 'urgent', label: 'Urgent', count: counts.urgent, highlight: counts.urgent > 0 },
     { key: 'payments', label: 'Payments', count: counts.payments, highlight: counts.payments > 0 },
     { key: 'edits', label: 'Edits', count: counts.edits },
     { key: 'holds', label: 'Holds', count: counts.holds },
@@ -140,7 +98,9 @@ export function MessengerAiQueuePanel({
                 className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border transition-colors ${
                   active
                     ? 'bg-primary text-primary-foreground border-primary'
-                    : ch.highlight
+                    : ch.highlight && ch.key === 'urgent'
+                      ? 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30 hover:bg-rose-500/20'
+                      : ch.highlight
                       ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/20'
                       : 'bg-background text-muted-foreground border-border hover:bg-muted'
                 }`}
@@ -168,13 +128,9 @@ export function MessengerAiQueuePanel({
               <MessengerAiActionCard
                 key={a.id}
                 action={a}
-                busy={busyId === a.id}
+                {...cardProps(a)}
                 pendingEditCard={a.actionType === 'payment_proof' ? pendingEditByPsid.get(a.psid) : undefined}
                 onJumpToEdits={() => setFilter('edits')}
-                onConfirm={(p) => void handleConfirm(a, p)}
-                onEdit={(p) => setEditing({ action: a, payload: p })}
-                onReject={() => setRejecting(a)}
-                onHandled={(reason) => void handleHandled(a, reason)}
               />
             ))}
           </div>
@@ -201,61 +157,7 @@ export function MessengerAiQueuePanel({
         </div>
       )}
 
-      <MessengerAiEditDialog
-        action={editing?.action ?? null}
-        initialPayload={editing?.payload ?? null}
-        open={Boolean(editing)}
-        busy={Boolean(editing && busyId === editing.action.id)}
-        onOpenChange={(o) => { if (!o) setEditing(null); }}
-        onSave={async (editedPayload) => {
-          if (!editing) return;
-          try {
-            const res = await onReview({
-              actionId: editing.action.id,
-              verdict: 'edited',
-              finalPayload: editedPayload,
-            });
-            const reply = res.draftReply ?? editing.action.draftReply;
-            setEditing(null);
-            toast({
-              title: res.appliedSummary || 'Saved & applied correction',
-              description: reply ? 'Tap Copy reply, then send it in Business Suite / Messenger.' : undefined,
-              action: copyReplyToastAction(reply),
-            });
-          } catch (err) {
-            toast({
-              variant: 'destructive',
-              title: 'Could not apply',
-              description: err instanceof Error ? err.message : String(err),
-            });
-          }
-        }}
-      />
-
-      <MessengerAiRejectDialog
-        open={Boolean(rejecting)}
-        busy={Boolean(rejecting && busyId === rejecting.id)}
-        onOpenChange={(o) => { if (!o) setRejecting(null); }}
-        onConfirmReject={async (cat: MessengerAiErrorCategory, note: string | null) => {
-          if (!rejecting) return;
-          try {
-            await onReview({
-              actionId: rejecting.id,
-              verdict: 'rejected',
-              errorCategory: cat,
-              staffNote: note,
-            });
-            setRejecting(null);
-            toast({ title: 'Marked wrong — AI saved the lesson' });
-          } catch (err) {
-            toast({
-              variant: 'destructive',
-              title: 'Error',
-              description: err instanceof Error ? err.message : String(err),
-            });
-          }
-        }}
-      />
+      {dialogs}
     </div>
   );
 }
