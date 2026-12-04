@@ -94,6 +94,8 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **2026-12-04** Messenger AI Copilot: **Sales check-first mode + Urgent Pop-up** (Claude, `b68cc2b`): Sales cards are check-only (Done — AI is right / wrong) except payment proofs (Apply Payment / Edit); Draft Reply hidden for Sales except the save-the-sale reply on cancels; per rule **Show to Sales** + **Urgent Pop-up** (+ "Start fresh"); urgency rules in `src/lib/messenger-ai/urgency.ts`; Messenger Checks on Tasks; Per-Sales Agent Summary for owners. Migration applied live (only Payment Proof shown to Sales).
+
 - **2026-12-04** OS items back on the shelf → **re-pick** (Claude, `e5008dd`): each OS item of a Picked (with issue) order is shared out on its own (paid first, then oldest); covered ones are "Back on shelf — re-pick" (warehouse) on the Priority List and Order Detail (93 items on 47 orders at release); Ready to Pick lists partly covered orders. Need to Buy unchanged.
 
 - **2026-12-04** Bell pop-up: **Open linked page** works (Claude, `706addb`): it now closes the pop-up and goes to the page (it used to navigate behind it). Bells saying "#922819F" / "#9DB6F98F" (no "Order") now show the related order card.
