@@ -157,6 +157,7 @@ export async function listDeliverySlips(
           productName: v.productName,
           receivedQty: v.receivedQty,
         })),
+        receivedElsewhere: l.checkStatus === 'removed' && !!l.otherPoHint,
       }));
 
     const ignoredLines: DeliverySlipIgnoredLine[] = checkedLines

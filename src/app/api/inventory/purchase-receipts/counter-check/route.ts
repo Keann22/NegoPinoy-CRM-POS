@@ -126,7 +126,8 @@ export async function PATCH(req: Request) {
     if (action === 'unmatch_line') {
       const lineId = typeof body.lineId === 'string' ? body.lineId : '';
       if (!lineId.trim()) return NextResponse.json({ error: 'Missing lineId' }, { status: 400 });
-      await unmatchReceiptLine(supabase, { lineId: lineId.trim() });
+      // Owners see the "received on another purchase" hint here and may still re-open.
+      await unmatchReceiptLine(supabase, { lineId: lineId.trim() }, { allowReceivedElsewhere: true });
       return NextResponse.json({ success: true });
     }
 

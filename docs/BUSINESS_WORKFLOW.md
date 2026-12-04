@@ -239,6 +239,17 @@ Receipts:
   mixed-variety lines at the same price, `Not a product`, and `Not in our list`)
   right inside each slip (replacing the standalone "From receipts: match these" box).
   Owners can also preview or copy/download the slip image from Snap Receipt (**Staff Slip**).
+- **Fixing a wrong match on a slip** (built 2026-12-04, `ac120a2` + fixes): staff tap
+  **Change** (matched, nothing received yet), **Re-match** (Removed) or **Undo** (Not a
+  product) to re-open the line. Nothing received can be changed. Undoing a match
+  never deletes a staff request: if the purchase had taken over the product's request
+  (half of receipt purchases do), the request and its order links go back on the
+  shopping list. The wrong remembered text and the wrong supplier code are removed,
+  so the next receipt doesn't repeat the match. A **Removed** line whose goods came in
+  on another delivery shows "Received on another delivery" instead of Re-match (found
+  2026-12-04: two such lines from Dec 3); only owners can re-open it, from Counter-Check.
+  Not undone: the supplier/cost the wrong match saved on the product, and costs filled
+  in on its waiting orders.
 
 ## Unallocated stock is kept and counted, not calculated (owner, 2026-10-30; on screens 2026-11-13)
 

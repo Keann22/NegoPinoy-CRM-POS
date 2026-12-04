@@ -131,6 +131,8 @@ export type DeliverySlipLine = {
   receivedQty: number;
   status: DeliverySlipLineStatus;
   variantSplits: DeliverySlipVariantSplit[];
+  /** "Removed" line whose goods came in on another delivery: not re-matchable by staff. */
+  receivedElsewhere?: boolean;
 };
 
 export type DeliverySlipIgnoredLine = {

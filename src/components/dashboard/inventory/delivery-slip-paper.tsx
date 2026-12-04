@@ -73,8 +73,10 @@ export function DeliverySlipPaper({
   const [splittingIds, setSplittingIds] = useState<Record<string, boolean>>({});
   const [showIgnored, setShowIgnored] = useState(false);
 
-  const canUnmatch = (status: DeliverySlipLineStatus) =>
-    status === 'pending' || status === 'removed' || status === 'not_in_list';
+  const canUnmatch = (line: DeliverySlipItem['lines'][number]) =>
+    line.status === 'pending' ||
+    line.status === 'not_in_list' ||
+    (line.status === 'removed' && !line.receivedElsewhere);
 
   const handleUnmatch = async (lineId: string) => {
     if (!onUnmatchLine) return;
@@ -215,7 +217,12 @@ export function DeliverySlipPaper({
                   </div>
                   <div className="shrink-0 flex flex-col items-end gap-1">
                     <LineStatusBadge status={line.status} qty={line.qty} receivedQty={line.receivedQty} />
-                    {onUnmatchLine && canUnmatch(line.status) && (
+                    {onUnmatchLine && line.status === 'removed' && line.receivedElsewhere && (
+                      <span data-no-export="true" className="max-w-[130px] text-right font-sans text-[10px] text-slate-500">
+                        Received on another delivery
+                      </span>
+                    )}
+                    {onUnmatchLine && canUnmatch(line) && (
                       <button
                         type="button"
                         data-no-export="true"
