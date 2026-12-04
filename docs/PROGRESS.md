@@ -94,6 +94,7 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **2026-12-04** Order Detail priority status review (Claude, `a50176f`): tested `98c79af` on 60 live Picked (with issue) orders (matches the Priority List, 0 differences); now reuses the Priority List step tables, counts payments for the recheck due date, fixed the hook lint error.
 - **2026-12-04** Rejecting a payment lowers the order's amount paid (Claude, `76d0ab7`): `payment-reject-money.ts` via
   Payments Log `bulk_status`; un-reject restores; overpayment credit taken back / given back (`store_credit_entries`);
   cancelled orders skipped; agent bell + order Activity. Test: `scripts/tests/payment-reject-money.test.ts` (6).
