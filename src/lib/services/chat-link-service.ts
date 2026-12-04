@@ -17,7 +17,7 @@ import type {
  * Every link is logged in customer_merges and can be undone.
  */
 
-export type ChatLinkMethod = 'manual' | 'auto_phone_name' | 'new_customer';
+export type ChatLinkMethod = 'manual' | 'auto_phone_name' | 'new_customer' | 'ai_check_claim';
 
 function parseMergeDetail(details: unknown): AccountMergeDetail {
   const empty: AccountMergeDetail = { name: null, orders: 0, store_credit: 0, carryovers: 0, bus_shipments: 0 };

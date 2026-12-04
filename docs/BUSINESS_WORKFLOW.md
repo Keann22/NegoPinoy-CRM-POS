@@ -1297,6 +1297,14 @@ How it works (built 2026-11-20):
       - Owners see a **Per-Sales Agent Summary** (pending, urgent, checked by the agent in 7 days).
       - At the start (2026-12-04): only Payment Proof is shown to Sales (pop-up on). 121 of the 140 pending
         dry-run cards met the urgency rules, so use Start fresh when turning other types on.
+      - **"Is this your customer?" (owner, 2026-12-04).** A card on a customer with no sales agent goes to all
+        Sales ("Sales Team"). Sales see **Yes, my customer** / **No, not mine** on it. Yes: **link the chat to the
+        customer's profile** (matching profiles by phone/name, a search, or **New customer: no profile yet**), and the
+        customer is **assigned to that agent** (same rule as a first order: only when nobody owns them; logged as
+        `ai_check_claim`). If the profile already has an agent, nothing is taken: the chat is linked and the card moves to
+        that agent. **No, not mine** hides the card for that agent only (`not_mine_ids`). Sales Team cards also move to
+        the customer's agent by themselves once the customer gets one (5 such cards moved on 2026-12-04). Owners still
+        reassign from Customers.
 
 - **Wais na Nanay Buying Assistant & Tier-2 Inquiry Chatbot (owner, 2026-11-28; built 2026-11-28)**:
   native Next.js + Supabase + Gemini 2.5 Flash inquiry chatbot (`src/lib/services/chatbot/*`)

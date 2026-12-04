@@ -24,6 +24,11 @@ function broadcastUpdate(source: UpdateSource | null = null) {
   }
 }
 
+/** Refresh every Messenger AI list in this tab (e.g. after a card was claimed or hidden). */
+export function notifyMessengerAiChanged() {
+  broadcastUpdate(null);
+}
+
 function onUpdateFromOthers(self: UpdateSource, handler: () => void) {
   const listener = (e: Event) => {
     const source = (e as CustomEvent<{ source?: UpdateSource | null }>).detail?.source;

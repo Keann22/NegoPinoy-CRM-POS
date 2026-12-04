@@ -234,6 +234,10 @@ export interface MessengerAiAction {
   reviewedByName: string | null;
   reviewedAt: string | null;
   createdAt: string;
+  /** Sales agents (account ids) who tapped "No, not mine" on this unassigned card. */
+  notMineIds?: string[];
+  /** No sales agent owns this customer yet: Sales see "Is this your customer?". */
+  needsOwner?: boolean;
 }
 
 export interface MessengerAiLesson {

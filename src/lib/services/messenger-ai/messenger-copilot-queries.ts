@@ -16,6 +16,7 @@ import type {
 } from '@/types';
 import { isActionSuperseded } from './messenger-action-executor';
 import { fetchAllPendingActionRows } from './messenger-card-helpers';
+import { syncTeamCardOwners } from './copilot-claim-service';
 import { gradeActionFromSales } from './messenger-sales-grader';
 import { buildAccuracySummary, mapAliasRow, mapLessonRow } from './messenger-learning-service';
 
@@ -69,6 +70,7 @@ export function toAction(r: Record<string, unknown>): MessengerAiAction {
     reviewedByName: r.reviewed_by_name ? String(r.reviewed_by_name) : null,
     reviewedAt: r.reviewed_at ? String(r.reviewed_at) : null,
     createdAt: String(r.created_at),
+    notMineIds: Array.isArray(r.not_mine_ids) ? r.not_mine_ids.map(String) : [],
   };
 }
 
@@ -247,11 +249,14 @@ async function fetchVisibleOpenActions(
       },
     ])
   );
-  const candidates = (actionRows ?? [])
-    .map((r) => toAction(r as Record<string, unknown>))
+  const allActions = (actionRows ?? []).map((r) => toAction(r as Record<string, unknown>));
+  // Sales Team cards follow the customer's agent once there is one; the rest ask "Is this your customer?".
+  await syncTeamCardOwners(supabase, allActions).catch((e) => console.error('syncTeamCardOwners failed:', e));
+  const candidates = allActions
     .filter((a) => {
       const isMine = a.assigneeIds.length === 0 || a.assigneeIds.includes(caller.id);
       if (mode === 'queue' && caller.isManagement) return true;
+      if (!caller.isManagement && (a.notMineIds ?? []).includes(caller.id)) return false;
       const rule = ruleByType.get(a.actionType);
       if (!rule) return false;
       const freshEnough = caller.isManagement || rule.since === null || new Date(a.createdAt).getTime() >= rule.since;
