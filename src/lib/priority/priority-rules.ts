@@ -233,9 +233,9 @@ export const OWNER_LABELS: Record<PriorityOwner, string> = {
 };
 
 /** Which blocked item decides the order's next step, most urgent first. */
-const STATE_PRECEDENCE: MissingState[] = ['decide', 'remove_item', 'buy', 'not_on_shelf', 'supplier_return', 'transit_late', 'in_transit', 'arrived'];
+export const STATE_PRECEDENCE: MissingState[] = ['decide', 'remove_item', 'buy', 'not_on_shelf', 'supplier_return', 'transit_late', 'in_transit', 'arrived'];
 
-const STATE_OWNER: Record<MissingState, PriorityOwner> = {
+export const STATE_OWNER: Record<MissingState, PriorityOwner> = {
   decide: 'sales',
   remove_item: 'sales',
   buy: 'buyer',
@@ -246,7 +246,7 @@ const STATE_OWNER: Record<MissingState, PriorityOwner> = {
   arrived: 'warehouse',
 };
 
-const STATE_DAYS: Record<MissingState, number | null> = {
+export const STATE_DAYS: Record<MissingState, number | null> = {
   decide: PRIORITY_RULES.decideDays,
   remove_item: PRIORITY_RULES.decideDays,
   buy: PRIORITY_RULES.buyDays,

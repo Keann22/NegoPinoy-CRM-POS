@@ -2,8 +2,10 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { applyOwedReplacements } from '@/lib/priority/owed-replacements';
 import {
   PRIORITY_RULES,
+  STATE_DAYS,
+  STATE_OWNER,
+  STATE_PRECEDENCE,
   type MissingItem,
-  type MissingState,
   type PriorityOwner,
   type PriorityStep,
 } from '@/lib/priority/priority-rules';
@@ -22,39 +24,6 @@ import { getOwedReplacements } from './supplier-return-service';
 import type { OrderMissingItemStatus, OrderPriorityIssueContext } from '@/types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-const STATE_PRECEDENCE: MissingState[] = [
-  'decide',
-  'remove_item',
-  'buy',
-  'not_on_shelf',
-  'supplier_return',
-  'transit_late',
-  'in_transit',
-  'arrived',
-];
-
-const STATE_OWNER: Record<MissingState, PriorityOwner> = {
-  decide: 'sales',
-  remove_item: 'sales',
-  buy: 'buyer',
-  not_on_shelf: 'buyer',
-  supplier_return: 'buyer',
-  transit_late: 'buyer',
-  in_transit: 'none',
-  arrived: 'warehouse',
-};
-
-const STATE_DAYS: Record<MissingState, number | null> = {
-  decide: PRIORITY_RULES.decideDays,
-  remove_item: PRIORITY_RULES.decideDays,
-  buy: PRIORITY_RULES.buyDays,
-  not_on_shelf: PRIORITY_RULES.buyDays,
-  supplier_return: null,
-  transit_late: null,
-  in_transit: null,
-  arrived: PRIORITY_RULES.arrivedDays,
-};
 
 function addDays(iso: string, days: number): string {
   return new Date(new Date(iso).getTime() + days * DAY_MS).toISOString();
@@ -157,7 +126,7 @@ export async function getOrderPriorityIssueContext(
   if (orderErr) throw orderErr;
   if (!order) return null;
 
-  const [issuesRes, sourcesRes, events, borrows, latestLogRes] = await Promise.all([
+  const [issuesRes, sourcesRes, events, borrows, latestLogRes, latestPaymentRes] = await Promise.all([
     supabase
       .from('order_issues')
       .select('order_id, product_id, status, out_of_stock_qty, created_at')
@@ -173,6 +142,13 @@ export async function getOrderPriorityIssueContext(
     loadBorrows(supabase, [orderId]),
     supabase
       .from('order_logs')
+      .select('created_at')
+      .eq('order_id', orderId)
+      .order('created_at', { ascending: false })
+      .limit(1),
+    // The Priority List counts payments as activity too (lastActivityAt for "recheck").
+    supabase
+      .from('payments')
       .select('created_at')
       .eq('order_id', orderId)
       .order('created_at', { ascending: false })
@@ -256,6 +232,8 @@ export async function getOrderPriorityIssueContext(
   let lastActivityAt: string | null = order.packed_at;
   const latestLogAt = (latestLogRes.data?.[0] as { created_at?: string } | undefined)?.created_at || null;
   lastActivityAt = maxIso(lastActivityAt, latestLogAt);
+  const latestPaymentAt = (latestPaymentRes.data?.[0] as { created_at?: string } | undefined)?.created_at || null;
+  lastActivityAt = maxIso(lastActivityAt, latestPaymentAt);
   issues.forEach((i) => {
     lastActivityAt = maxIso(lastActivityAt, i.created_at);
   });

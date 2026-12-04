@@ -18,7 +18,6 @@ const EXPLAIN: Record<OsDecision, string> = {
 
 interface Props {
   row: Pick<PriorityRow, 'id' | 'customerName'> | null;
-  action?: never;
   item: MissingItem | null;
   onClose: () => void;
   onSaved: () => void;
