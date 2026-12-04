@@ -130,7 +130,8 @@ export function usePddUnbox() {
         const result = await postUnboxRaw(
           {
             action: 'reconcile_item',
-            warehouseId: selectedWarehouseId || manifest?.package.warehouseId || null,
+            // The bag's own warehouse (4A, or 3C after the handoff) wins over the picker.
+            warehouseId: manifest?.package.warehouseId || selectedWarehouseId || null,
             ...input,
           },
           'Failed to save item check'
@@ -149,7 +150,7 @@ export function usePddUnbox() {
       if (!manifest?.package.id) throw new Error('No active bag');
       setBusy(true);
       try {
-        const result = await postUnboxRaw<{ status: string; missing_parcels_count: number }>(
+        const result = await postUnboxRaw<{ status: string; missing_parcels_count: number; short_lines_count?: number }>(
           { action: 'complete_package', packageId: manifest.package.id, notes: notes || null },
           'Failed to complete bag'
         );
@@ -183,6 +184,7 @@ export function usePddUnbox() {
           package_id: string;
           transfer_id: string | null;
           total_pieces: number;
+          bag_pieces?: number;
           item_count: number;
           warehouse_id?: string | null;
         }>({ action: 'transfer_to_3c', packageId }, 'Failed to transfer bag to 3C');

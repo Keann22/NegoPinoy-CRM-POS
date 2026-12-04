@@ -34,6 +34,7 @@ export default function PddUnboxPage() {
     busy,
     error,
     focusedParcelId,
+    setFocusedParcelId,
     lastInnerScanBanner,
     setLastInnerScanBanner,
     openBag,
@@ -80,10 +81,17 @@ export default function PddUnboxPage() {
 
   const handleComplete = async () => {
     const res = await completeBag();
-    if (res.missing_parcels_count > 0) {
+    const shortLines = Number(res.short_lines_count || 0);
+    if (res.missing_parcels_count > 0 || shortLines > 0) {
+      const parts = [
+        res.missing_parcels_count > 0 ? `${res.missing_parcels_count} missing parcel(s)` : '',
+        shortLines > 0 ? `${shortLines} uncounted line(s) marked short` : '',
+      ].filter(Boolean);
       setCompletionMsg(
-        `Bag closed with ${res.missing_parcels_count} missing parcel(s) flagged to Refund Guard (7-day deadline started).`
+        `Bag closed with ${parts.join(' and ')} flagged to Refund Guard (7-day deadline started).`
       );
+    } else if (res.status === 'discrepancy') {
+      setCompletionMsg('Bag closed. Shortages / damage already flagged to Refund Guard.');
     } else {
       setCompletionMsg('Bag unboxing completed cleanly.');
     }
@@ -286,6 +294,11 @@ export default function PddUnboxPage() {
         onReceiveSplitBagItem={receiveSplitBagItem}
         onReceiveOntoOpenPo={receiveOntoOpenPo}
         onLogExtra={logExtraParcel}
+        onGoToBagItem={(parcelId) => {
+          // Reset first so scrolling to the same box twice still works.
+          setFocusedParcelId(null);
+          setTimeout(() => setFocusedParcelId(parcelId), 50);
+        }}
       />
     </div>
   );

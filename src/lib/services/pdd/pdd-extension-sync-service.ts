@@ -222,7 +222,8 @@ export async function syncCapturedPddOrders(
           .filter((r) => r.expected_qty > 0);
 
         if (toInsert.length > 0) {
-          await supabase.from('inbound_parcel_items').insert(toInsert);
+          const { error: itemsErr } = await supabase.from('inbound_parcel_items').insert(toInsert);
+          if (itemsErr) throw itemsErr;
         }
       }
 

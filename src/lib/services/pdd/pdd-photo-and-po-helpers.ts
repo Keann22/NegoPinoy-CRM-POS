@@ -173,7 +173,13 @@ export async function searchReceivableProducts(
   supabase: SupabaseClient,
   query: string
 ): Promise<UnboxSearchProduct[]> {
-  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  // Characters that break PostgREST's or=(...) filter (e.g. "rice cooker, 1.8L") are dropped.
+  const tokens = query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .map((t) => t.replace(/[,()*%\\:"']/g, ''))
+    .filter(Boolean);
   let req = supabase
     .from('products')
     .select('id, name, variant_name, sku, images')

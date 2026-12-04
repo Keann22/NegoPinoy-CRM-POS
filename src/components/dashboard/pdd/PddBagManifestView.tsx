@@ -73,6 +73,7 @@ export function PddBagManifestView({
     await onSubmitInnerCode(clean);
   };
 
+  const isClosed = manifest.package.status === 'completed' || manifest.package.status === 'discrepancy';
   const pendingParcelsCount = manifest.parcels.filter((p) =>
     p.items.some((i) => i.condition === 'pending')
   ).length;
@@ -292,18 +293,25 @@ export function PddBagManifestView({
           <CardContent className="p-3 sm:p-4 space-y-2">
             {pendingParcelsCount > 0 && (
               <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded p-2">
-                <strong>{pendingParcelsCount} parcel(s)</strong> still have unverified items. Completing now will flag any completely unverified parcel as <strong>Missing from Bag</strong> for the 7-day Refund Guard.
+                <strong>{pendingParcelsCount} parcel(s)</strong> still have unverified items. Completing now will flag a box nobody opened as <strong>Missing from Bag</strong>, and lines nobody counted in an opened box as <strong>Short</strong>, for the 7-day Refund Guard.
               </p>
             )}
-            <Button
-              type="button"
-              disabled={busy}
-              onClick={onCompleteBag}
-              className="w-full h-12 text-base font-bold bg-emerald-600 hover:bg-emerald-700"
-            >
-              <PackageCheck className="w-5 h-5 mr-2" />
-              Complete Bag Unbox
-            </Button>
+            {manifest.package.handoffStatus !== 'transferred_to_3c' && (
+              <Button
+                type="button"
+                disabled={busy}
+                onClick={onCompleteBag}
+                variant={isClosed ? 'outline' : 'default'}
+                className={
+                  isClosed
+                    ? 'w-full h-10 text-sm font-semibold'
+                    : 'w-full h-12 text-base font-bold bg-emerald-600 hover:bg-emerald-700'
+                }
+              >
+                <PackageCheck className="w-5 h-5 mr-2" />
+                {isClosed ? 'Update Bag Status (after changes)' : 'Complete Bag Unbox'}
+              </Button>
+            )}
             {manifest.package.handoffStatus === 'ready_for_3c' && (
               <Button
                 type="button"

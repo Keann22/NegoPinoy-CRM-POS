@@ -44,6 +44,7 @@ interface PddBindParcelDialogProps {
     notes?: string | null;
   }) => Promise<unknown>;
   onLogExtra?: (input: { chinaTrackingNo: string; labelPhotoPath?: string | null; notes?: string | null }) => Promise<unknown>;
+  onGoToBagItem?: (parcelId: string) => void;
 }
 
 export function PddBindParcelDialog({
@@ -62,6 +63,7 @@ export function PddBindParcelDialog({
   onReceiveSplitBagItem,
   onReceiveOntoOpenPo,
   onLogExtra,
+  onGoToBagItem,
 }: PddBindParcelDialogProps) {
   const [tab, setTab] = useState<'product' | 'po'>(initialTrackingNo ? 'product' : 'po');
   const [trackingInput, setTrackingInput] = useState(initialTrackingNo);
@@ -203,6 +205,15 @@ export function PddBindParcelDialog({
                 onLabelPhotoChange={setLabelPhoto}
                 onSearchProducts={onSearchProducts}
                 onMatchOpenPos={onMatchOpenPos}
+                onGoToBagItem={
+                  onGoToBagItem
+                    ? (parcelId) => {
+                        setTrackingInput('');
+                        onOpenChange(false);
+                        onGoToBagItem(parcelId);
+                      }
+                    : undefined
+                }
                 onReceiveSplitBagItem={async (input) => {
                   await onReceiveSplitBagItem(input);
                   setTrackingInput('');

@@ -148,7 +148,7 @@ export async function updatePddDispute(
   const { error: updErr } = await supabase.from('pdd_dispute_claims').update(update).eq('id', id);
   if (updErr) throw updErr;
 
-  if (patch.status && ['refunded', 'closed'].includes(patch.status) && existing.order_issue_id) {
+  if (patch.status && ['refunded', 'closed', 'rejected'].includes(patch.status) && existing.order_issue_id) {
     await supabase
       .from('order_issues')
       .update({ status: 'resolved' })

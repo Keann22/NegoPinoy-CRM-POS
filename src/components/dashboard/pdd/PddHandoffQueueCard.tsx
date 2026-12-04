@@ -51,8 +51,9 @@ export function PddHandoffQueueCard({
     setTransferringId(pkg.id);
     setDoneMsg(null);
     try {
+      let result: { total_pieces?: number; bag_pieces?: number } | null = null;
       if (onTransfer) {
-        await onTransfer(pkg.id);
+        result = (await onTransfer(pkg.id)) as typeof result;
       } else {
         const res = await fetch('/api/inventory/pdd/unbox', {
           method: 'POST',
@@ -61,9 +62,17 @@ export function PddHandoffQueueCard({
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Transfer failed');
+        result = data.result || null;
         await fetchQueue();
       }
-      setDoneMsg(`Moved ${pkg.phTrackingNo} (${pkg.goodPiecesCount} pcs) from 4A → 3C. No recount needed.`);
+      const moved = Number(result?.total_pieces ?? pkg.goodPiecesCount);
+      const bagPieces = Number(result?.bag_pieces ?? pkg.goodPiecesCount);
+      // Picks may already have moved some 4A pieces to 3C; those aren't moved twice.
+      const alreadyIn3c = Math.max(0, bagPieces - moved);
+      setDoneMsg(
+        `Moved ${pkg.phTrackingNo} (${moved} pcs) from 4A → 3C. No recount needed.` +
+          (alreadyIn3c > 0 ? ` ${alreadyIn3c} pc(s) were already on 3C's number after picks.` : '')
+      );
       onTransferred?.();
     } catch (e: unknown) {
       alert(e instanceof Error ? e.message : 'Failed to transfer bag to 3C');

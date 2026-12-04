@@ -390,8 +390,16 @@ export async function completePackageUnbox(
   });
   if (error) throw error;
 
-  const result = data as { package_id: string; status: string; missing_parcels_count: number; created_claim_ids: string[] };
-  if (result.missing_parcels_count > 0 || result.status === 'discrepancy') {
+  const result = data as {
+    package_id: string;
+    status: string;
+    missing_parcels_count: number;
+    short_lines_count?: number;
+    created_claim_ids: string[];
+  };
+  // Only when this Complete opened new claims: tapping Complete again on a bag that
+  // already has claims must not ring the owners' bell again.
+  if ((result.created_claim_ids || []).length > 0) {
     const recipients = resolveRecipientNames(await getAdminAndInventoryLeadNames(supabase), editor.name);
     if (recipients.length > 0) {
       await fanOutStaffNotifications(supabase, recipients, {

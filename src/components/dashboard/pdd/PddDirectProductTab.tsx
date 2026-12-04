@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import type { UnboxOpenPoMatch, UnboxParcel, UnboxSearchProduct } from '@/types';
 import { PddPhotoCaptureButton } from './PddPhotoCaptureButton';
-import { PddSmartMatchBanner } from './PddSmartMatchBanner';
+import { PddSmartMatchBanner, type InBagMatch } from './PddSmartMatchBanner';
 import { PddExtraBoxFallback } from './PddExtraBoxFallback';
 
 interface PddDirectProductTabProps {
@@ -52,6 +52,7 @@ interface PddDirectProductTabProps {
     labelPhotoPath?: string | null;
     notes?: string | null;
   }) => Promise<unknown>;
+  onGoToBagItem?: (parcelId: string) => void;
 }
 
 export function PddDirectProductTab({
@@ -67,6 +68,7 @@ export function PddDirectProductTab({
   onReceiveOntoOpenPo,
   onReceiveProduct,
   onLogExtra,
+  onGoToBagItem,
 }: PddDirectProductTabProps) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<UnboxSearchProduct[]>([]);
@@ -78,20 +80,29 @@ export function PddDirectProductTab({
   const [notes, setNotes] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
 
-  const inBagMatch = (() => {
+  // Same product already on this bag's list. Pending (nobody counted it yet, and staff
+  // can't see its expected qty under blind count): count every box on that line.
+  // Counted but short: this box is the rest of it (split box).
+  const inBagMatch = useMemo(() => {
     if (!selected) return null;
+    let shortMatch: InBagMatch | null = null;
     for (const parcel of bagParcels) {
       for (const it of parcel.items) {
-        if (it.productId === selected.id && it.expectedQty !== null && it.receivedQty < it.expectedQty) {
-          return { parcelItem: it, chinaTrackingNo: parcel.chinaTrackingNo };
+        if (it.productId !== selected.id) continue;
+        if (it.condition === 'pending') {
+          return { parcelItem: it, chinaTrackingNo: parcel.chinaTrackingNo, kind: 'pending' } as InBagMatch;
+        }
+        if (!shortMatch && it.expectedQty !== null && it.receivedQty < it.expectedQty) {
+          shortMatch = { parcelItem: it, chinaTrackingNo: parcel.chinaTrackingNo, kind: 'short' };
         }
       }
     }
-    return null;
-  })();
+    return shortMatch;
+  }, [selected, bagParcels]);
+  const inBagMatchId = inBagMatch?.parcelItem.id || null;
 
   useEffect(() => {
-    if (!selected || inBagMatch) {
+    if (!selected || inBagMatchId) {
       setOpenPoMatches([]);
       setLoadingMatches(false);
       return;
@@ -114,7 +125,7 @@ export function PddDirectProductTab({
     return () => {
       active = false;
     };
-  }, [selected, inBagMatch, bagParcels, onMatchOpenPos]);
+  }, [selected, inBagMatchId, bagParcels, onMatchOpenPos]);
 
   useEffect(() => {
     let active = true;
@@ -269,6 +280,7 @@ export function PddDirectProductTab({
             loadingMatches={loadingMatches}
             inBagMatch={inBagMatch}
             openPoMatch={openPoMatches[0] || null}
+            onGoToBagItem={onGoToBagItem}
             onReceiveSplitBagItem={async (parcelItemId) => {
               setLocalError(null);
               try {
@@ -307,26 +319,28 @@ export function PddDirectProductTab({
               label={labelPhoto ? 'Retake Label Photo' : 'Snap Box Label Photo'}
               compact
             />
-            <Button
-              type="button"
-              variant={inBagMatch || openPoMatches[0] ? 'outline' : 'default'}
-              disabled={busy || qty < 1}
-              onClick={handleReceive}
-              className={
-                inBagMatch || openPoMatches[0]
-                  ? 'h-9 px-3 text-xs font-medium'
-                  : 'h-10 px-4 bg-emerald-600 hover:bg-emerald-700 font-bold text-xs sm:text-sm'
-              }
-            >
-              {busy ? (
-                <Loader2 className="w-4 h-4 animate-spin mr-1.5" />
-              ) : (
-                <Check className="w-4 h-4 mr-1.5" />
-              )}
-              {inBagMatch || openPoMatches[0]
-                ? `Or Receive +${qty} as Direct Entry (No PO)`
-                : `Receive +${qty} into Bag & Stock`}
-            </Button>
+            {inBagMatch?.kind !== 'pending' && (
+              <Button
+                type="button"
+                variant={inBagMatch || openPoMatches[0] ? 'outline' : 'default'}
+                disabled={busy || qty < 1}
+                onClick={handleReceive}
+                className={
+                  inBagMatch || openPoMatches[0]
+                    ? 'h-9 px-3 text-xs font-medium'
+                    : 'h-10 px-4 bg-emerald-600 hover:bg-emerald-700 font-bold text-xs sm:text-sm'
+                }
+              >
+                {busy ? (
+                  <Loader2 className="w-4 h-4 animate-spin mr-1.5" />
+                ) : (
+                  <Check className="w-4 h-4 mr-1.5" />
+                )}
+                {inBagMatch || openPoMatches[0]
+                  ? `Or Receive +${qty} as Direct Entry (No PO)`
+                  : `Receive +${qty} into Bag & Stock`}
+              </Button>
+            )}
           </div>
         </div>
       )}

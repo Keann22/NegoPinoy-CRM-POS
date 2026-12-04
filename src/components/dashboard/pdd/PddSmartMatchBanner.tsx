@@ -1,12 +1,14 @@
 'use client';
 
 import { Button } from '@/components/ui/button';
-import { CheckCircle2, Link2, Loader2, Sparkles } from 'lucide-react';
+import { CheckCircle2, Link2, ListChecks, Loader2, Sparkles } from 'lucide-react';
 import type { UnboxOpenPoMatch, UnboxParcelItem } from '@/types';
 
-interface InBagMatch {
+export interface InBagMatch {
   parcelItem: UnboxParcelItem;
   chinaTrackingNo: string | null;
+  /** pending = on the list, nobody counted it yet; short = counted, some still missing. */
+  kind: 'pending' | 'short';
 }
 
 interface PddSmartMatchBannerProps {
@@ -17,6 +19,7 @@ interface PddSmartMatchBannerProps {
   openPoMatch: UnboxOpenPoMatch | null;
   onReceiveSplitBagItem: (parcelItemId: string) => Promise<void>;
   onReceiveOntoOpenPo: (poItemId: string) => Promise<void>;
+  onGoToBagItem?: (parcelId: string) => void;
 }
 
 export function PddSmartMatchBanner({
@@ -27,7 +30,39 @@ export function PddSmartMatchBanner({
   openPoMatch,
   onReceiveSplitBagItem,
   onReceiveOntoOpenPo,
+  onGoToBagItem,
 }: PddSmartMatchBannerProps) {
+  if (inBagMatch?.kind === 'pending') {
+    // Nobody counted this line yet (staff can't see its expected qty). Adding stock here
+    // would count these pieces twice once the line is counted, so count them on the line.
+    const it = inBagMatch.parcelItem;
+    return (
+      <div className="rounded-lg border-2 border-emerald-500 bg-emerald-50 p-2.5 space-y-2">
+        <div className="flex items-start gap-2 text-xs text-emerald-950">
+          <ListChecks className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-bold">Already on this bag&apos;s list, not counted yet</p>
+            <p className="text-[11px] text-emerald-800">
+              {inBagMatch.chinaTrackingNo ? `Box ${inBagMatch.chinaTrackingNo}. ` : ''}
+              Count the pieces from every box together (including this one) on that line, then save the count there.
+            </p>
+          </div>
+        </div>
+        {onGoToBagItem && (
+          <Button
+            type="button"
+            disabled={busy}
+            onClick={() => onGoToBagItem(it.parcelId)}
+            className="w-full h-10 bg-emerald-600 hover:bg-emerald-700 font-bold text-xs sm:text-sm"
+          >
+            <ListChecks className="w-4 h-4 mr-1.5" />
+            Go to that line
+          </Button>
+        )}
+      </div>
+    );
+  }
+
   if (inBagMatch) {
     const it = inBagMatch.parcelItem;
     const exp = Number(it.expectedQty || 0);
