@@ -94,7 +94,7 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
-- **2026-12-04** Chatbot → Copilot handoff fixes (Claude, HASH): a failed chatbot reply, or a chat with payment/cancel/hold/bus/damage words, no longer counts as "just a question" that hides the messages from Copilot; Copilot gets the customer's real message times (they were repeated as "earlier chat"). Test: `scripts/tests/chatbot-copilot-handoff.test.ts` (no DB). No handoff had run live yet (0 chatbot drafts since 7b31a62 as of 10:12 AM).
+- **2026-12-04** Chatbot → Copilot handoff fixes (Claude, `69f162a`): a failed chatbot reply, or a chat with payment/cancel/hold/bus/damage words, no longer counts as "just a question" that hides the messages from Copilot; Copilot gets the customer's real message times (they were repeated as "earlier chat"). Test: `scripts/tests/chatbot-copilot-handoff.test.ts` (no DB). No handoff had run live yet (0 chatbot drafts since 7b31a62 as of 10:12 AM).
 
 - **2026-12-04** PDD `Ready at 4A — Bring to 3C` Handoff Queue Fix (Antigravity): updated `getUnboxOverview` (`src/lib/services/pdd/pdd-receiving-service.ts`) to always fetch all `handoff_status = 'ready_for_3c'` bags plus the 60 most recently updated bags and scope `inbound_parcels` to those package IDs, fixing bag `910661361587` being truncated by the old `created_at DESC limit(40)` query. Verified `npm run check:lines` (0 offenders), `npm run typecheck`, and `npm run build`.
 
