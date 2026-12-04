@@ -71,6 +71,27 @@ export function isBankDatePrefixedRef(ref: string | null | undefined): boolean {
   return /^(202[4-9]|026|251[0-2]|260|261)/.test(clean);
 }
 
+/** Note written when a Cash / COD Payed payment's proof is a digital transfer: "[Logged as Cash, but proof …]". */
+export const CASH_MISMATCH_NOTE_RE = /\[Logged as (?:Cash|COD Payed), but proof/;
+
+/** Methods that mean money handed over in person (or by the courier), not a transfer to our accounts. */
+export const IN_PERSON_METHODS = ['Cash', 'COD Payed'] as const;
+
+/**
+ * Logged as Cash / COD Payed, but the proof is a GCash, InstaPay, bank or remittance screenshot
+ * (found 2026-12-04: 10 such payments sat under Cash / COD, e.g. #FD87DD7 GCash ₱800 to 0917).
+ * Known from the receiver check, its note, or a reference number OCR read off the screenshot
+ * (a GCash ref, or a bank one like BN-20261201-…). Walk-in cash proofs ("WALK IN" photo) have none.
+ */
+export function isDigitalProofLoggedInPerson(
+  p: Pick<PaymentLogItem, 'payment_method' | 'notes' | 'reference_number' | 'receiver_check_status'>,
+): boolean {
+  if (!(IN_PERSON_METHODS as readonly string[]).includes(p.payment_method)) return false;
+  if (p.receiver_check_status === 'cash_mismatch') return true;
+  if (CASH_MISMATCH_NOTE_RE.test(p.notes || '')) return true;
+  return isStandardGcashRef(p.reference_number) || isBankDatePrefixedRef(p.reference_number);
+}
+
 export function isPaymentFlagged(
   notes: string | null | undefined,
   receiverCheckStatus?: ReceiverCheckStatus | null,
@@ -86,14 +107,14 @@ export function isPaymentFlagged(
   return (
     notes.includes('[Not sent to our GCash') ||
     notes.includes('[Not sent to our account') ||
-    notes.includes('[Logged as Cash, but proof') ||
+    CASH_MISMATCH_NOTE_RE.test(notes) ||
     notes.includes('[GCash reference already used')
   );
 }
 
 export function classifyPaymentBucket(p: PaymentLogItem): Exclude<PaymentBucket, 'all'> {
   if (p.order_status === 'Cancelled') return 'cancelled';
-  if (isPaymentFlagged(p.notes, p.receiver_check_status)) return 'flagged';
+  if (isPaymentFlagged(p.notes, p.receiver_check_status) || isDigitalProofLoggedInPerson(p)) return 'flagged';
   if (['Cash', 'COD Payed', 'Shopee Platform Payouts'].includes(p.payment_method)) {
     return 'cash_cod';
   }

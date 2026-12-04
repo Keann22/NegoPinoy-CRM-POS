@@ -44,6 +44,19 @@ function hasMaskedLast4(flat: string, last4: string): boolean {
 }
 
 /**
+ * Phone masked in the middle, e.g. "917*****54" or "0923•••••28" (remittance apps).
+ * Matches when the visible start and end are the start and end of `normalized` (9XXXXXXXXX).
+ */
+function hasMaskedMiddlePhone(flat: string, normalized: string): boolean {
+  const re = /(?:\+?\s*63|\b0)?[\s-]*\b(9\d{2})[\s-]*[*•●·xX]{3,}[\s*•●·xX-]*(\d{2,4})\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(flat)) !== null) {
+    if (normalized.startsWith(m[1]) && normalized.endsWith(m[2])) return true;
+  }
+  return false;
+}
+
+/**
  * Inspects OCR/chat text + logged payment method against all accepted official accounts:
  * - GCash: 0917 186 9554, 0923 290 2128
  * - PayMaya / Maya: ONLY 0923 290 2128
@@ -106,14 +119,14 @@ export function inspectPaymentReceiver(
   const isExclusiveMaya = hasMaya && !hasGcash;
   if (isExclusiveMaya) {
     // Maya: ONLY 0923 290 2128 is accepted (NOT 0917 186 9554)
-    if (phones.includes('9232902128') || hasMaskedLast4(flat, '2128')) {
+    if (phones.includes('9232902128') || hasMaskedLast4(flat, '2128') || hasMaskedMiddlePhone(flat, '9232902128')) {
       return { status: 'matched', matchedAccount: 'Maya ·2128', detectedChannel: 'Maya', others: [], looksLikeDigitalReceipt: true };
     }
   } else {
-    if (phones.includes('9171869554') || hasMaskedLast4(flat, '9554')) {
+    if (phones.includes('9171869554') || hasMaskedLast4(flat, '9554') || hasMaskedMiddlePhone(flat, '9171869554')) {
       return { status: 'matched', matchedAccount: 'GCash ·9554', detectedChannel: detectedChannel || 'GCash', others: [], looksLikeDigitalReceipt: true };
     }
-    if (phones.includes('9232902128') || hasMaskedLast4(flat, '2128')) {
+    if (phones.includes('9232902128') || hasMaskedLast4(flat, '2128') || hasMaskedMiddlePhone(flat, '9232902128')) {
       const label = hasMaya && !hasGcash ? 'Maya ·2128' : 'GCash ·2128';
       return { status: 'matched', matchedAccount: label, detectedChannel: detectedChannel || 'GCash', others: [], looksLikeDigitalReceipt: true };
     }

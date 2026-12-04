@@ -22,6 +22,7 @@ export function PaymentHistoryTable({
   handleStatusChange,
   onSaveReference,
   onRerunOcr,
+  onChangeMethod,
   rerunningOcrId,
 }: {
   isLoading: boolean;
@@ -32,6 +33,7 @@ export function PaymentHistoryTable({
   handleStatusChange: (paymentId: string, newStatus: PaymentStatus) => void;
   onSaveReference: (paymentId: string, refNo: string | null) => Promise<boolean>;
   onRerunOcr: (payment: PaymentLogItem) => void;
+  onChangeMethod: (payment: PaymentLogItem, method: string) => void;
   rerunningOcrId: string | null;
 }) {
   const allOnPageSelected =
@@ -91,6 +93,7 @@ export function PaymentHistoryTable({
               handleStatusChange={handleStatusChange}
               onSaveReference={onSaveReference}
               onRerunOcr={onRerunOcr}
+              onChangeMethod={onChangeMethod}
               isRerunningOcr={rerunningOcrId === payment.id}
             />
           ))}

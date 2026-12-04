@@ -508,6 +508,15 @@ Owner decisions:
   - **BPI:** `3905842246`
   - **BDO:** `012900000463`
   Masked last-4 digits (`•••• 9554`, `•••• 2128`, `•••• 2246`, `•••• 0463`) count as valid when consistent with the channel, and cross-channel transfers (e.g. GCash → BPI/BDO) match the bank account. Screenshots showing another number/account, no receiver digits, or a digital receipt logged under `Cash` are flagged in the Payments Log, Owner To-Do, and Owner bell.
+- **GCash / bank screenshots logged as Cash (found 2026-12-04).** The Payments Log's Cash / COD
+  filter held 10 GCash, InstaPay and remittance screenshots sent to our 0917 (9 logged as Cash, mostly
+  Nov 27 - Dec 3, and #A364A77 as COD Payed); real walk-in cash has the "WALK IN" photo. A Cash or COD
+  Payed payment whose proof is a transfer (receiver check, or a GCash / bank reference read off the
+  screenshot) is now **Flagged** ("Cash w/ Digital Proof"), and statement matching looks at it too. Owners
+  fix it with ⋯ → **Change method to…** (GCash / Maya / Bank Transfer / Other): it leaves the cashier's
+  cash list and the proof is checked again. Blocked once the cashier confirmed it as cash. Log Payment's
+  Cash box tells sales to pick GCash or Bank Transfer for screenshots. COD Payed with a chat screenshot
+  is no longer flagged "receiver not shown". Masked numbers like `917*****54` count as ours.
 - **Walk-in Cash & Office Cash Box (owner, 2026-12-04):** **Czary** (primary cashier) and **Jas** (backup cashier) hold the `Cashier` role and manage physical cash on `/dashboard/cash-box` (isolated from confidential accounting/supplier/cost pages). Sales logs walk-in `Cash` without needing a photo (`pending_cashier`); Cashier taps **Confirm Cash Received** (`held_by_cashier`). Bus/cargo SF is **not** paid from this cash box; cash-outs are mainly **Staff Cash Advances (Vale)** (kept in Cash Box for salary deduction without double-posting to `expenses`) or occasional supplies/refunds (Owners can post non-vale items to `expenses` in 1 tap). Daily cash counts are optional (used only when turning over or spot-checking). Turnovers are physical cash handed to **Keneth** or **Danna** (not bank/GCash deposits) — when an Owner confirms the turnover, covered walk-in `Cash` payments automatically become `Verified` (`remitted`).
 - **The app pre-fills each order's share; the agent edits it.** Pre-fill what
   each order needs now: a lay-away's monthly installment (never more than its

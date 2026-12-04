@@ -5,6 +5,7 @@ import { pddDisputesTodoRow } from '@/lib/services/pdd/pdd-dispute-service';
 import { paymentAuditTodoRow } from '@/lib/services/owner-todo/payment-audit-todo';
 import { cashBoxTodoRow } from '@/lib/services/owner-todo/cash-box-todo';
 import { PAYMENT_REVIEW_START_UTC } from '@/lib/services/payments/payment-review-cutoff';
+import { CASH_MISMATCH_NOTE_RE } from '@/lib/services/payments/payment-ref-utils';
 import type { FlaggedPayment, OwnerTodoItem, OwnerTodoResponse, OwnerUploadKind } from '@/types/owner-todo.types';
 
 /**
@@ -22,7 +23,9 @@ const NOT_MANUAL = '("SPX COD Remittance","Store Credit")';
 const REF_REUSED_MARK = '[GCash reference already used';
 const RECEIVER_MARK = '[Not sent to our GCash';
 const ACCOUNT_MARK = '[Not sent to our account';
-const CASH_MISMATCH_MARK = '[Logged as Cash, but proof';
+/** "[Logged as Cash, but proof …]" / "[Logged as COD Payed, …]". The filter can't hold its comma: PostgREST
+ * splits or() on commas, which broke this whole row (400) from 2026-12-04 until the fix. */
+const CASH_MISMATCH_MARK = '[Logged as ';
 
 const peso = (n: number) => `₱${Math.round(n || 0).toLocaleString('en-PH')}`;
 const phDate = (iso: string) =>
@@ -165,7 +168,8 @@ async function flaggedRow(supabase: SupabaseClient): Promise<OwnerTodoItem | nul
   if (rows.length === 0) return null;
   const flagged: FlaggedPayment[] = rows.map((r) => {
     const notes = r.notes || '';
-    const mark = [REF_REUSED_MARK, ACCOUNT_MARK, CASH_MISMATCH_MARK, RECEIVER_MARK].find((m) => notes.includes(m));
+    const mark = [REF_REUSED_MARK, ACCOUNT_MARK, RECEIVER_MARK].find((m) => notes.includes(m))
+      ?? (CASH_MISMATCH_NOTE_RE.test(notes) ? CASH_MISMATCH_MARK : undefined);
     let reason = 'Flagged for account verification';
     if (mark) {
       const start = notes.indexOf(mark);
@@ -176,16 +180,17 @@ async function flaggedRow(supabase: SupabaseClient): Promise<OwnerTodoItem | nul
     } else if (r.receiver_check_status === 'receiver_not_shown') {
       reason = 'Receiver account not shown on proof';
     } else if (r.receiver_check_status === 'cash_mismatch') {
-      reason = 'Logged as Cash, but proof looks like a digital transfer';
+      reason = `Logged as ${r.payment_method}, but proof looks like a digital transfer`;
     }
     return { id: r.id, orderId: r.order_id, amount: Number(r.amount) || 0, method: r.payment_method, createdAt: r.created_at, reason };
   });
   const reused = flagged.filter((f) => f.reason.startsWith('GCash reference')).length;
-  const notOurs = flagged.length - reused;
+  const wrongMethod = flagged.filter((f) => f.reason.startsWith('Logged as')).length;
+  const notOurs = flagged.length - reused - wrongMethod;
   return {
     key: 'flagged_payments',
     title: 'Check flagged payments',
-    detail: [notOurs ? `${plural(notOurs, 'payment')} not sent to our accounts (or receiver not shown)` : '', reused ? `${reused} with a reference used twice` : '']
+    detail: [notOurs ? `${plural(notOurs, 'payment')} not sent to our accounts (or receiver not shown)` : '', reused ? `${reused} with a reference used twice` : '', wrongMethod ? `${plural(wrongMethod, 'Cash/COD payment')} with a GCash or bank screenshot` : '']
       .filter(Boolean).join(', ') + '. Open the order, look at the screenshot, then verify or fix it.',
     count: flagged.length,
     amount: flagged.reduce((s, f) => s + f.amount, 0),

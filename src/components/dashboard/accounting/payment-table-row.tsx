@@ -10,14 +10,22 @@ import { Input } from '@/components/ui/input';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
 import { Check, Eye, Loader2, MoreHorizontal, Pencil, ScanText, X } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import { isOwnPhoneNumberRef } from '@/lib/services/payments/payment-ref-utils';
+import {
+  IN_PERSON_METHODS,
+  isDigitalProofLoggedInPerson,
+  isOwnPhoneNumberRef,
+} from '@/lib/services/payments/payment-ref-utils';
+import { FIXABLE_METHODS } from '@/lib/services/payments/payment-method-fix';
 import type { PaymentLogItem, PaymentStatus } from '@/types/payment-log.types';
 
 function getStatusVariant(status: PaymentStatus) {
@@ -38,6 +46,7 @@ export function PaymentTableRow({
   handleStatusChange,
   onSaveReference,
   onRerunOcr,
+  onChangeMethod,
   isRerunningOcr,
 }: {
   payment: PaymentLogItem;
@@ -46,6 +55,7 @@ export function PaymentTableRow({
   handleStatusChange: (paymentId: string, newStatus: PaymentStatus) => void;
   onSaveReference: (paymentId: string, refNo: string | null) => Promise<boolean>;
   onRerunOcr: (payment: PaymentLogItem) => void;
+  onChangeMethod: (payment: PaymentLogItem, method: string) => void;
   isRerunningOcr: boolean;
 }) {
   const [editingRef, setEditingRef] = useState(false);
@@ -69,7 +79,8 @@ export function PaymentTableRow({
     recvStatus === 'receiver_not_shown' ||
     notes.includes('[Not sent to our GCash?') ||
     notes.includes('[Not sent to our account?');
-  const hasCashMismatch = recvStatus === 'cash_mismatch' || notes.includes('[Logged as Cash, but proof');
+  const hasCashMismatch = isDigitalProofLoggedInPerson(payment);
+  const canFixMethod = (IN_PERSON_METHODS as readonly string[]).includes(payment.payment_method);
   const isReceiverMatched = recvStatus === 'matched' && Boolean(payment.receiver_matched_account);
   const canRerunOcr = Boolean(
     payment.proof_url &&
@@ -257,8 +268,12 @@ export function PaymentTableRow({
                 </Badge>
               )}
               {hasCashMismatch && (
-                <Badge variant="outline" className="border-amber-400 text-amber-700 text-[10px] px-1.5 py-0">
-                  Cash w/ Digital Proof
+                <Badge
+                  variant="outline"
+                  className="border-amber-400 text-amber-700 text-[10px] px-1.5 py-0"
+                  title="The proof is a GCash / bank screenshot. Use ⋯ → Change method."
+                >
+                  {payment.payment_method === 'Cash' ? 'Cash' : 'COD'} w/ Digital Proof
                 </Badge>
               )}
               {payment.cashier_status === 'pending_cashier' && (
@@ -310,6 +325,19 @@ export function PaymentTableRow({
               <DropdownMenuRadioItem value="Verified">Verified</DropdownMenuRadioItem>
               <DropdownMenuRadioItem value="Rejected">Rejected</DropdownMenuRadioItem>
             </DropdownMenuRadioGroup>
+            {canFixMethod && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+                  Change method to…
+                </DropdownMenuLabel>
+                {FIXABLE_METHODS.map((m) => (
+                  <DropdownMenuItem key={m} onSelect={() => onChangeMethod(payment, m)}>
+                    {m}
+                  </DropdownMenuItem>
+                ))}
+              </>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       </TableCell>

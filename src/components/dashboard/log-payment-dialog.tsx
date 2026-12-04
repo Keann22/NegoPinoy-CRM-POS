@@ -349,6 +349,10 @@ export function LogPaymentDialog(props: LogPaymentDialogProps) {
                 <p className="text-amber-800 dark:text-amber-300">
                   Walk-in cash is tracked in <b>Office Cash Box</b> (Czary / backup Jas). Proof photo is optional.
                 </p>
+                <p className="text-amber-800 dark:text-amber-300">
+                  Customer sent a GCash, InstaPay, bank or remittance screenshot? Pick <b>GCash</b> or{" "}
+                  <b>Bank Transfer</b> instead, not Cash.
+                </p>
                 {isCashierOrMgmt && (
                   <label className="flex items-center gap-2 cursor-pointer font-medium text-foreground">
                     <input

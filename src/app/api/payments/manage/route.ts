@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import { getTaskCaller } from '@/lib/services/staff-tasks/task-caller';
 import { fetchAllProofPayments } from '@/lib/services/payments/payment-log-queries';
 import { isOwnPhoneNumberRef } from '@/lib/services/payments/payment-ref-utils';
+import { changePaymentMethod, FIXABLE_METHODS } from '@/lib/services/payments/payment-method-fix';
 import { PAYMENT_REVIEW_START_UTC } from '@/lib/services/payments/payment-review-cutoff';
 import type { PaymentLogCounts, PaymentStatus } from '@/types/payment-log.types';
 
@@ -68,6 +69,7 @@ export async function GET(request: Request) {
 type ManageBody =
   | { action: 'bulk_status'; paymentIds: string[]; status: PaymentStatus; note?: string }
   | { action: 'update_reference'; paymentId: string; referenceNumber: string | null }
+  | { action: 'update_method'; paymentId: string; method: string }
   | {
       action: 'confirm_statement_matches';
       matches: {
@@ -147,6 +149,15 @@ export async function POST(request: Request) {
       if (error) throw error;
 
       return NextResponse.json({ success: true, referenceNumber: cleaned || null });
+    }
+
+    if (body.action === 'update_method') {
+      if (!(FIXABLE_METHODS as readonly string[]).includes(body.method)) {
+        return NextResponse.json({ error: 'Pick GCash, Maya, Bank Transfer or Other.' }, { status: 400 });
+      }
+      const result = await changePaymentMethod(supabase, body.paymentId, body.method, caller.name);
+      if (!result.ok) return NextResponse.json({ error: result.error }, { status: 400 });
+      return NextResponse.json({ success: true, ...result });
     }
 
     if (body.action === 'confirm_statement_matches') {

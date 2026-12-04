@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { inspectPaymentReceiver } from '../../src/lib/services/payments/official-accounts';
-import { isOwnPhoneNumberRef } from '../../src/lib/services/payments/payment-ref-utils';
+import {
+  classifyPaymentBucket,
+  isDigitalProofLoggedInPerson,
+  isOwnPhoneNumberRef,
+} from '../../src/lib/services/payments/payment-ref-utils';
+import type { PaymentLogItem } from '../../src/types/payment-log.types';
 
 let passed = 0;
 function check(name: string, fn: () => void) {
@@ -85,6 +90,50 @@ check('isOwnPhoneNumberRef rejects BPI and BDO account numbers as reference_numb
   assert.equal(isOwnPhoneNumberRef('3905842246'), true);
   assert.equal(isOwnPhoneNumberRef('012900000463'), true);
   assert.equal(isOwnPhoneNumberRef('9047123456789'), false);
+});
+
+check('Remittance with middle-masked 917*****54 matches GCash ·9554 (#BDBE955)', () => {
+  const r = inspectPaymentReceiver('Collection method GCash Account Receiving account 917*****54 Receipt amount PHP 2,000.00', 'Cash');
+  assert.equal(r.status, 'matched');
+  assert.equal(r.matchedAccount, 'GCash ·9554');
+});
+
+check('Middle-masked number of someone else is not ours', () => {
+  const r = inspectPaymentReceiver('GCash Account Receiving account 917*****11 Amount PHP 500.00', 'GCash');
+  assert.notEqual(r.status, 'matched');
+});
+
+const base: PaymentLogItem = {
+  id: 'x', order_id: 'fd87dd7', amount: 800, payment_date: '2026-12-03T04:12:24Z', created_at: '2026-12-03T04:12:24Z',
+  payment_method: 'Cash', notes: null, reference_number: null, proof_url: 'p', ocr_amount: null,
+  ocr_payment_date: null, ocr_payment_time: null, status: 'Pending', transfer_id: null, transfer_amount: null,
+  order_status: 'Processing', customer_id: null, customer_name: 'A', sales_person_name: 'B',
+};
+
+check('Cash with a GCash ref is a digital proof, flagged (not Cash / COD)', () => {
+  const p = { ...base, reference_number: '9047953687193' };
+  assert.equal(isDigitalProofLoggedInPerson(p), true);
+  assert.equal(classifyPaymentBucket(p), 'flagged');
+});
+
+check('COD Payed with a bank ref (BN-20261202-…) is flagged', () => {
+  const p = { ...base, payment_method: 'COD Payed', reference_number: '2026120290598' };
+  assert.equal(classifyPaymentBucket(p), 'flagged');
+});
+
+check('Walk-in cash (no ref) stays in Cash / COD', () => {
+  assert.equal(isDigitalProofLoggedInPerson(base), false);
+  assert.equal(classifyPaymentBucket(base), 'cash_cod');
+});
+
+check('COD Payed with OCR junk ref from a chat screenshot stays in Cash / COD', () => {
+  const p = { ...base, payment_method: 'COD Payed', reference_number: '2430090987240' };
+  assert.equal(classifyPaymentBucket(p), 'cash_cod');
+});
+
+check('COD mismatch note is flagged', () => {
+  const p = { ...base, payment_method: 'COD Payed', notes: '[Logged as COD Payed, but proof looks like a digital transfer]' };
+  assert.equal(classifyPaymentBucket(p), 'flagged');
 });
 
 console.log(`\nAll ${passed} receiver verification tests passed.`);

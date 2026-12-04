@@ -92,7 +92,7 @@ export function usePaymentsLog(enabled: boolean) {
   }, [payments]);
 
   const filteredPayments = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = search.trim().toLowerCase().replace(/^#/, '');
     return payments.filter((p) => {
       if (activeTab === 'Pending' && bucket !== 'all' && classifyPaymentBucket(p) !== bucket) {
         return false;
@@ -255,6 +255,41 @@ export function usePaymentsLog(enabled: boolean) {
     [fetchPayments, toast],
   );
 
+  /** Fix a GCash/bank screenshot logged as Cash / COD Payed, then re-read the proof for the new method. */
+  const changeMethod = useCallback(
+    async (payment: PaymentLogItem, method: string) => {
+      setIsMutating(true);
+      try {
+        const res = await fetch('/api/payments/manage', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'update_method', paymentId: payment.id, method }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to change the payment method.');
+        setPayments((prev) =>
+          prev.map((p) =>
+            p.id === payment.id
+              ? { ...p, payment_method: method, notes: data.notes ?? null, receiver_check_status: null, cashier_status: null }
+              : p,
+          ),
+        );
+        toast({ title: 'Method Changed', description: `#${(payment.order_id || '').slice(0, 7).toUpperCase()} is now ${method}. Checking the receiver again…` });
+      } catch (err: unknown) {
+        toast({
+          variant: 'destructive',
+          title: 'Could Not Change Method',
+          description: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      } finally {
+        setIsMutating(false);
+      }
+      if (payment.proof_url) await rerunOcr({ ...payment, payment_method: method });
+    },
+    [rerunOcr, toast],
+  );
+
   const confirmStatementMatches = useCallback(
     async (candidates: StatementDateAmountCandidate[]) => {
       if (candidates.length === 0) return false;
@@ -326,6 +361,7 @@ export function usePaymentsLog(enabled: boolean) {
     bulkUpdateStatus,
     updateReference,
     rerunOcr,
+    changeMethod,
     confirmStatementMatches,
     refresh: fetchPayments,
   };

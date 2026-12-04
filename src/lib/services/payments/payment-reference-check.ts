@@ -107,11 +107,13 @@ export async function afterReferenceRead(
 
 const RECEIVER_MARK = '[Not sent to our account';
 const LEGACY_RECEIVER_MARK = '[Not sent to our GCash';
-const CASH_MISMATCH_MARK = '[Logged as Cash, but proof';
+/** "[Logged as Cash, but proof …]" or "[Logged as COD Payed, but proof …]". */
+const cashMismatchMark = (method: string) => `[Logged as ${method}, but proof`;
+const IN_PERSON_METHODS = new Set(['Cash', 'COD Payed']);
 const SKIP_RECEIVER_METHODS = new Set(['SPX COD Remittance', 'Store Credit', 'Shopee Platform Payouts']);
 
 const STALE_RECEIVER_NOTE_RE =
-  /\s*\[(?:Not sent to our (?:GCash|account)[^\]]*|Logged as Cash, but proof[^\]]*)\]/g;
+  /\s*\[(?:Not sent to our (?:GCash|account)[^\]]*|Logged as (?:Cash|COD Payed), but proof[^\]]*)\]/g;
 
 /**
  * Inspects OCR/chat text against all accepted official accounts:
@@ -160,7 +162,9 @@ export async function checkReceiver(
 
   const res = inspectPaymentReceiver(text, method);
 
-  if (method === 'Cash') {
+  // Cash or COD Payed: money handed over, so no receiver to check. A digital receipt
+  // means the method is wrong (it should be GCash / Bank Transfer and go through the statement).
+  if (IN_PERSON_METHODS.has(method)) {
     if (!res.looksLikeDigitalReceipt) {
       await supabase
         .from('payments')
@@ -174,7 +178,8 @@ export async function checkReceiver(
         : res.others.length > 0
           ? ` (shows ${res.others.slice(0, 2).join(', ')})`
           : '';
-    const note = `${CASH_MISMATCH_MARK} looks like a digital transfer${extra}]`;
+    const mark = cashMismatchMark(method);
+    const note = `${mark} looks like a digital transfer${extra}]`;
     await supabase
       .from('payments')
       .update({
@@ -183,13 +188,13 @@ export async function checkReceiver(
         receiver_detected_value: res.others.length > 0 ? res.others.slice(0, 2).join(', ') : null,
       })
       .in('id', groupIds);
-    const flagged = await markPayments(supabase, groupIds, CASH_MISMATCH_MARK, note);
+    const flagged = await markPayments(supabase, groupIds, mark, note);
     if (flagged) {
       const order = `#${shortId(payment.order_id)} (${peso(Number(payment.amount))})`;
       await notifyOwners(
         supabase,
-        'Cash payment has digital receipt',
-        `Payment on ${order} was logged as Cash, but the uploaded proof looks like a digital transfer${extra}. Check the payment method.`,
+        `${method} payment has digital receipt`,
+        `Payment on ${order} was logged as ${method}, but the uploaded proof looks like a digital transfer${extra}. Check the payment method.`,
       );
     }
     return { status: 'cash_mismatch', matchedAccount: res.matchedAccount };

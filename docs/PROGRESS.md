@@ -94,6 +94,12 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **2026-12-04** Payments Log fixes (Claude): Cash / COD filter had 10 GCash/InstaPay/remittance screenshots
+  logged as Cash or COD Payed; they are Flagged now (+ ⋯ Change method, statement Pass 2 includes them,
+  Log Payment hint) and the 11 live rows were marked `cash_mismatch` (backup local). Owner To-Do "Check flagged
+  payments" had been failing (400: comma in the `.or()` filter) since `9083eb8`. COD Payed chat screenshots no
+  longer flagged "no receiver"; `917*****54` matches. Search takes `#ORDER`. Test: `payment-receiver-check.test.ts` (20).
+
 - **2026-12-04** Part-only returns (Claude, `cfa3e88`): customer returns can split a bundle into parts when checking (good parts back on the shelf), say which part of a single product is damaged, and pick parts when opening a case / logging a parcel; RTS re-ship can swap a fresh part from the shelf into the parcel (`swap_from_shelf`, off shelf stock) so the order goes back to For Shipping; replacement orders send the whole item, a loose catalog part, or a `[PART ONLY]` note line with no product. Supplier returns: bundles pick the part, single products can go part only with "Take unit off shelf stock" (off = stock unchanged, not counted as owed). `process_order_transaction` and order edits skip product-less lines. `2026-12-04_part_only_returns.sql` (applied). Not tested by hand in the app yet.
 
 - **2026-12-04** Snap Receipt / Delivery Slip review fixes (Claude, `c3d7eac`): line claimed before its purchase is recorded (no double purchase from two taps); stable per-day slip numbers (Staff Slip = Receiving); old unmatched lines shown on Receiving; plain text no longer remembered/trusted onto one of several variants (`receipt-alias-rules.ts`; 3 wrong aliases deleted); owner Edit on variant-split lines changes only the remainder; print escapes receipt text; suggestion shorthand drops g/r/kit; receipt-lines API owner/admin/inventory only.

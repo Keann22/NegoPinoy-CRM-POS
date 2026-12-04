@@ -2,6 +2,7 @@ import {
   cleanNumericRef,
   extractGcashRefFromNotes,
   isBankDatePrefixedRef,
+  isDigitalProofLoggedInPerson,
   isPaymentFlagged,
   isStandardGcashRef,
 } from './payment-ref-utils';
@@ -153,7 +154,9 @@ export function matchStatementPayments(params: {
       !verifiedSet.has(p.id) &&
       !mismatchPaymentIds.has(p.id) &&
       !p.transfer_id &&
-      !['Cash', 'COD Payed', 'Shopee Platform Payouts'].includes(p.payment_method) &&
+      // Cash / COD are skipped, unless the proof is really a GCash/bank transfer (wrong method picked).
+      (!['Cash', 'COD Payed', 'Shopee Platform Payouts'].includes(p.payment_method) ||
+        isDigitalProofLoggedInPerson(p)) &&
       Number(p.amount) > 0,
   );
 

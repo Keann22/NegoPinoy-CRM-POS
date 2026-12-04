@@ -178,6 +178,7 @@ export default function PaymentsPage() {
             handleStatusChange={log.updateStatus}
             onSaveReference={log.updateReference}
             onRerunOcr={log.rerunOcr}
+            onChangeMethod={log.changeMethod}
             rerunningOcrId={log.rerunningOcrId}
           />
 
