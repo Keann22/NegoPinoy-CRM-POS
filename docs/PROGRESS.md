@@ -94,7 +94,7 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
-- **2026-12-04** Rejecting a payment lowers the order's amount paid (Claude): `payment-reject-money.ts` via
+- **2026-12-04** Rejecting a payment lowers the order's amount paid (Claude, `76d0ab7`): `payment-reject-money.ts` via
   Payments Log `bulk_status`; un-reject restores; overpayment credit taken back / given back (`store_credit_entries`);
   cancelled orders skipped; agent bell + order Activity. Test: `scripts/tests/payment-reject-money.test.ts` (6).
 
