@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { Package, ShoppingCart, MessageSquare, ExternalLink, AlertTriangle, Send } from 'lucide-react';
 
 import {
@@ -81,6 +81,7 @@ export function NotificationDetailsDialog({
 }: NotificationDetailsDialogProps) {
   const { userProfile } = useUserProfile();
   const { toast } = useToast();
+  const router = useRouter();
   // Suppliers are Owner/Admin only.
   const isManagement = !!userProfile?.roles.some((r: string) => ['Admin', 'Owner'].includes(r));
   const [context, setContext] = useState<NotificationContext | null>(null);
@@ -214,9 +215,12 @@ export function NotificationDetailsDialog({
       <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="pr-6">{notification.title}</DialogTitle>
-          <DialogDescription className="flex flex-wrap items-center gap-2">
-            <Badge variant="secondary" className="font-normal">{sourceLabel}</Badge>
-            <span className="text-xs">{new Date(notification.created_at).toLocaleString()}</span>
+          {/* A <div>, not the default <p>: the Badge is a div (invalid inside <p>). */}
+          <DialogDescription asChild>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="secondary" className="font-normal">{sourceLabel}</Badge>
+              <span className="text-xs">{new Date(notification.created_at).toLocaleString()}</span>
+            </div>
           </DialogDescription>
         </DialogHeader>
 
@@ -371,21 +375,30 @@ export function NotificationDetailsDialog({
           </div>
         )}
 
-        {/* Nothing extra resolved — still show the raw destination if any */}
         {!isLoading && !hasContext && (
           <div className="text-sm text-muted-foreground">
             No extra details are linked to this notification.
-            {rawLink && (
-              <>
-                <Separator className="my-2" />
-                <Button asChild variant="outline" size="sm">
-                  <Link href={rawLink}>
-                    <ExternalLink className="h-3 w-3 mr-1" /> Open linked page
-                  </Link>
-                </Button>
-              </>
-            )}
           </div>
+        )}
+
+        {/* The page the notification points to. The pop-up must close on click:
+            otherwise the page changes behind it (or not at all, when already
+            there) and the button looks dead. */}
+        {!isLoading && rawLink && (
+          <>
+            <Separator />
+            <Button
+              variant="outline"
+              size="sm"
+              className="w-fit"
+              onClick={() => {
+                onOpenChange(false);
+                router.push(rawLink);
+              }}
+            >
+              <ExternalLink className="h-3 w-3 mr-1" /> Open linked page
+            </Button>
+          </>
         )}
       </DialogContent>
     </Dialog>

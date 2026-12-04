@@ -72,9 +72,8 @@ type NotificationContext = {
 
 /**
  * Pulls an order reference out of a notification, if it has one: either a full
- * order UUID in the link (/dashboard/orders/<uuid>) or the short "Order #XXXXXXX"
- * id (first 7 hex chars of the UUID) in the text. Mirrors the client helper in
- * notification-bell.tsx so both agree on what counts as an order reference.
+ * order UUID in the link (/dashboard/orders/<uuid>) or the short "#XXXXXXX" id
+ * (first 7 hex chars of the UUID) in the text, with or without "Order" before it.
  */
 function extractOrderRef(notif: { link?: string; title?: string; message?: string }): OrderRef | null {
   const uuidMatch = String(notif.link || '').match(
@@ -82,7 +81,9 @@ function extractOrderRef(notif: { link?: string; title?: string; message?: strin
   );
   if (uuidMatch) return { kind: 'id', value: uuidMatch[1] };
 
-  const shortMatch = `${notif.title || ''} ${notif.message || ''}`.match(/Order #([0-9A-Fa-f]{7})/);
+  // "Order #922819F" or a bare "#922819F" ("Payment on #922819F (₱5,003.39)"),
+  // 7 or 8 chars ("while picking #9DB6F98F").
+  const shortMatch = `${notif.title || ''} ${notif.message || ''}`.match(/(?:^|[\s(])#([0-9A-Fa-f]{7,8})(?![0-9A-Za-z])/);
   if (shortMatch) return { kind: 'prefix', value: shortMatch[1].toLowerCase() };
 
   return null;
@@ -106,12 +107,14 @@ async function loadOrderContext(ref: OrderRef): Promise<OrderContext | null> {
   if (ref.kind === 'id') {
     query = query.eq('id', ref.value);
   } else {
-    // A 7-hex-char prefix of the UUID. PostgREST rejects `id::text` cast filters,
-    // but uuids compare bytewise, so a prefix match is a range check over the
-    // 8th hex digit: [prefix0-000..., prefixf-fff...].
+    // A 7- or 8-hex-char prefix of the UUID. PostgREST rejects `id::text` cast
+    // filters, but uuids compare bytewise, so a prefix match is a range check:
+    // pad the first 8-char group with 0s / fs.
+    const lo = ref.value.padEnd(8, '0');
+    const hi = ref.value.padEnd(8, 'f');
     query = query
-      .gte('id', `${ref.value}0-0000-0000-0000-000000000000`)
-      .lte('id', `${ref.value}f-ffff-ffff-ffff-ffffffffffff`);
+      .gte('id', `${lo}-0000-0000-0000-000000000000`)
+      .lte('id', `${hi}-ffff-ffff-ffff-ffffffffffff`);
   }
 
   const { data: order, error } = await query.limit(1).maybeSingle();
