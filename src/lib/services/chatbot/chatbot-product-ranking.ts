@@ -32,25 +32,53 @@ const STOP_WORDS = new Set([
   // Filler that crowded the product name out of the 6 keywords (2026-12-01).
   'bawat', 'free', 'delivery', 'deliver', 'nak', 'pong', 'alin', 'malaman', 'gusto', 'ninyong', 'niyong',
   'kayong', 'ating', 'aming', 'namin', 'natin', 'available', 'mayroon', 'meron', 'ganito', 'ganyan',
+  // Inquiry, payment, policy, greeting, and address filler (2026-12-03).
+  'installment', 'layaway', 'hulugan', 'plan', 'pagbili', 'warranty', 'down', 'downpayment', 'monthly',
+  'cash', 'payment', 'bayad', 'update', 'cancel', 'tracking', 'mabuhay', 'interest', 'safe', 'gamitin',
+  'perfect', 'iyong', 'business', 'pamilya', 'detalye', 'complete', 'address', 'number', 'name', 'contact',
+  'purok', 'brgy', 'barangay', 'street', 'subd', 'blk', 'lot', 'phase', 'district', 'province',
+  'paano', 'aling', 'ngayon', 'noted', 'wait', 'pangalan', 'numero', 'kontak', 'kumpletong', 'gets',
+  'usap', 'muna', 'partner', 'wais', 'desisyon', 'nandito', 'andito', 'open', 'approval', 'paalala',
+  'handled', 'chat', 'team', 'assist', 'ready', 'message', 'ulit', 'forward', 'computation', 'guide',
+  'next', 'steps', 'process', 'mahingi', 'kmi',
 ]);
 
 /** Words customers type vs how the catalog names things (kaldero → casserole / cookware). */
 const SYNONYMS: Record<string, string[]> = {
+  wok: ['wok', 'wokpan'],
   wokpan: ['wok'],
+  kawa: ['wok', 'kawa'],
+  pangkawa: ['wok', 'pangkawa', 'syanse', 'sandok'],
   kaldero: ['kaldero', 'casserole', 'cookware', 'pot'],
   kawali: ['kawali', 'wok', 'frying pan'],
   bigas: ['rice'],
   takure: ['kettle', 'takure'],
   kalan: ['stove', 'kalan'],
+  casserole: ['casserole', 'cookware', 'vichelena'],
+  stockpot: ['stockpot', 'stock pot', 'stock pots'],
+  stockpots: ['stockpot', 'stock pot', 'stock pots'],
+  pangkayod: ['pangkayod'],
+  gulong: ['wheels', 'wheel', 'gulong'],
+  gasul: ['lpg', 'gasul'],
+  lagayan: ['barrel', 'organizer', 'holder', 'rack', 'canister'],
+  sweeper: ['sweeper'],
 };
+
+const PAYMENT_RECEIPT_TEXT_RE =
+  /\b(gcash|reference|ref\.?\s*no|sent\s+p?\d|successfully\s+sent|instapay|pesonet|maribank|seabank|maya|bdo|bpi|landbank|unionbank|bayad|paid|payment|hulog|resibo|receipt)\b/i;
+
+/** True when the customer message contains explicit payment/receipt keywords (vs product photo inquiry). */
+export function isLikelyPaymentReceiptText(text: string): boolean {
+  return PAYMENT_RECEIPT_TEXT_RE.test(text || '');
+}
 
 /** Details about the buyer's kitchen, not the product: they count less than the item word. */
 const CONTEXT_WORDS = new Set(['gas', 'stove', 'kalan', 'induction', 'electric', 'bahay', 'negosyo', 'pamilya', 'family']);
 
-const UNIT_RE = /(\d+(?:\.\d+)?)\s*-?\s*(kgs?|kilos?|cm|mm|ml|liters?|litres?|ltrs?|l|pcs|pc|inch(?:es)?|layers?|tiers?)\b/g;
+const UNIT_RE = /(\d+(?:\.\d+)?)\s*-?\s*(kgs?|kilos?|kls?|kl|cm|mm|ml|liters?|litres?|ltrs?|l|pcs|pc|inch(?:es)?|layers?|tiers?)\b/gi;
 
 function unitAlternatives(unit: string): string[] {
-  if (/^kg|^kilo/.test(unit)) return ['kg', 'kilo'];
+  if (/^kg|^kilo|^kl/.test(unit)) return ['kg', 'kilo'];
   if (/^lit|^ltr|^l$/.test(unit)) return ['l', 'liter'];
   if (/^pc/.test(unit)) return ['pc'];
   if (/^inch/.test(unit)) return ['inch'];
@@ -99,8 +127,26 @@ export interface SearchKeyword {
   test: RegExp;
 }
 
+const ADDRESS_LINE_RE =
+  /\b(purok|brgy|barangay|blk|block|lot|subd|subdivision|phase|district|street|st\.|avenue|ave\.|city|province|complete\s+(?:name|address)|contact\s+number|pangalan|numero\s+ng\s+kontak|kumpletong\s+address|cp#|09\d{2}[\s-]?\d{3}[\s-]?\d{4})\b/i;
+const INQUIRY_LINE_RE = /\?|\b(magkano|hm|presyo|price|available|avail|size|sizes|meron|may|set)\b/i;
+
+/** Drops pasted address/contact lines when an inquiry line exists, and puts question lines first. */
+function prioritizeInquiryLines(text: string): string {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length <= 1) return text;
+  const nonAddress = lines.filter((l) => !ADDRESS_LINE_RE.test(l));
+  const kept = nonAddress.length > 0 ? nonAddress : lines;
+  const inquiry = kept.filter((l) => INQUIRY_LINE_RE.test(l));
+  const rest = kept.filter((l) => !INQUIRY_LINE_RE.test(l));
+  return [...inquiry, ...rest].join('\n');
+}
+
 export function extractSearchKeywords(text: string, max = 6): SearchKeyword[] {
-  const lower = text.toLowerCase();
+  const lower = prioritizeInquiryLines(text).toLowerCase();
   const out: SearchKeyword[] = [];
   const seen = new Set<string>();
 
@@ -129,16 +175,20 @@ export function extractSearchKeywords(text: string, max = 6): SearchKeyword[] {
     if (seen.has(w)) continue;
     seen.add(w);
     const alts = SYNONYMS[w] ?? [w];
+    const isLowSignal = CONTEXT_WORDS.has(w) || VAGUE_WORDS.has(w);
     out.push({
       label: w,
       isUnit: false,
-      weight: CONTEXT_WORDS.has(w) ? 1 : 3,
+      weight: isLowSignal ? 1 : 3,
       namePatterns: alts.map((a) => `%${a}%`),
       // Start of a word: "wok" still matches "Wokpan", but "nito" no longer matches "Monitor".
       test: new RegExp(`(^|[^a-z0-9])(${alts.map(escapeRe).join('|')})`, 'i'),
     });
   }
-  return out.slice(0, max);
+
+  const specific = out.filter((k) => k.isUnit || (!VAGUE_WORDS.has(k.label) && !CONTEXT_WORDS.has(k.label)));
+  const lowSignal = out.filter((k) => !k.isUnit && (VAGUE_WORDS.has(k.label) || CONTEXT_WORDS.has(k.label)));
+  return [...specific, ...lowSignal].slice(0, max);
 }
 
 /** Name hits count most; a product whose name has every keyword gets a bonus. */

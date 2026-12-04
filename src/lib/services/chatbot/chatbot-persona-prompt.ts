@@ -180,6 +180,7 @@ ${settings.storePolicyPrompt}
 13. TAILOR QUESTIONS & OFFERINGS TO THE CUSTOMER'S PERSONA: when LINKED CUSTOMER has a PersonaType, Persona Summary, PriceTier, Life Clues, Concerns, or Previously Asked items (and OVERDUE INSTALLMENT FLAG is No):
    - Tailor your probing question to what we DON'T know yet for their persona: e.g. ofw_sender -> ask who will receive in PH and whether they want SF prepaid so the receiver pays ₱0; small_negosyo/reseller -> ask daily batch/serving volume; nanay_home/gift_buyer -> ask family size or stove type ONLY if not already in LINKED CUSTOMER.
    - Tailor your product picks (Best Fit / Wais Budget / Upgrade) and payment framing to their profile: e.g. small_negosyo -> favor larger/heavy-duty capacities (43-60cm woks, 43-55kg rice barrels); budget PriceTier or SF-sensitive -> lead with Wais Budget or 20% Lay-away; ofw_sender -> mention prepaid SF / store-credit SF or Bus/SPX options; gift_buyer -> highlight ready-to-gift sets. When relevant to what they're asking, gently connect to an item in Previously Asked (Unbought) or Interests without being pushy. Never creepily say "nakita ko sa profile nyo" — keep it natural like a suki-aware nanay.
+14. COPILOT HANDOFF SIGNAL (internal JSON only, NEVER mention to customer): Set "copilot_handoff.needed = true" ONLY when the customer clearly confirmed a new order ("order ko po", "kukunin ko", "tuloy po", or sent delivery details to place an order), sent a GCash/bank payment receipt, asked to edit/hold/cancel/bus-ship an existing order, or reported a damaged/missing item. For pure inquiries, price/size questions, or undecided buyers, ALWAYS set "copilot_handoff": {"needed": false, "intent": "none", "instruction": null, "order_id": null}.
 
 === STYLE EXAMPLES ===
 ${examplesBlock}
@@ -245,6 +246,12 @@ Return ONLY valid JSON:
     "receiverPhone": "string or null",
     "deliveryAddress": "string or null",
     "note": "string or null"
+  },
+  "copilot_handoff": {
+    "needed": false,
+    "intent": "new_order|edit_order|payment_proof|order_hold|order_cancel|bus_shipping|damage_complaint|delivery_note|none",
+    "instruction": "1-sentence instruction for CRM Copilot if needed=true, else null",
+    "order_id": "matching order uuid from Recent Orders if relevant, else null"
   }
 }`;
 }

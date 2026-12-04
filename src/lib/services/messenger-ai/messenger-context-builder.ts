@@ -1,20 +1,25 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { SharedCatalogSnapshot } from '@/lib/services/customers/customer-profile-context';
-import { shelfNumberOf } from '@/lib/services/inventory/shelf-stock-service';
 import { listPeople } from '@/lib/services/staff-tasks/staff-task-service';
-import { OPEN_ORDER_STATUSES, shortOrderId } from '@/lib/shipping/ship-hold-rules';
-import { getHoldDetails } from '@/lib/services/shipping/ship-hold-service';
 import { isMetaSystemNotice } from '@/lib/meta-system-notice';
 import type {
+  CopilotHandoffInstruction,
   CopilotOpenOrderOption,
   CopilotWaitingPrompt,
-  MessengerAiActionType,
   MessengerAiLesson,
   VariantSearchResult,
 } from '@/types';
-import { findExtraCopilotOrders } from './messenger-card-helpers';
-import { isValidProductAliasPhrase } from './messenger-learning-service';
+import { findExtraCopilotOrders, loadCustomerOpenOrdersForCopilot } from './messenger-card-helpers';
+import { mapLessonRow } from './messenger-learning-service';
 import { loadCustomerPhase2Context } from './messenger-phase2-context';
+import { buildCatalogLeafSummary, retrieveCopilotCandidateVariants, type CopilotAliasRow } from './messenger-product-retrieval';
+import {
+  buildCopilotThreadContext,
+  CONFIRMATION_ONLY_RE,
+  loadChatbotSessionHint,
+  shouldKeepConfirmationBurst,
+  type ChatbotSessionHint,
+} from './messenger-thread-context';
 
 export class CopilotError extends Error {
   constructor(message: string, public status = 400) {
@@ -43,7 +48,13 @@ export interface BurstContext {
   recentClosedOrders: CopilotOpenOrderOption[];
   waitingPrompts: CopilotWaitingPrompt[];
   recentThread: Array<{ senderType: string; text: string; createdAt: string }>;
+  formattedEarlierThread: string;
+  lastStaffQuestion: string | null;
+  chatbotHint: ChatbotSessionHint | null;
+  customerProfileHint: string | null;
+  visualMatchCount: number;
   candidateVariants: VariantSearchResult[];
+  catalogLeaves?: VariantSearchResult[];
   matchedAliases: Array<{ phrase: string; productId: string; productName: string }>;
   lessons: MessengerAiLesson[];
   assigneeIds: string[];
@@ -55,7 +66,16 @@ export const COPILOT_LOOKBACK_HOURS = 2;
 /** A burst that fails this many scans is given up (no more Gemini calls). */
 export const COPILOT_MAX_SCAN_ATTEMPTS = 3;
 
-const TRIVIAL_RE = /^(hi+|hello+|hey+|po|opo|((yes+|oo|ok+|okay|oke|sige|ge|ty|thank\s*you|thanks|salamat|noted)(\s*po)?)|amen|god\s*bless|welcome|👍+|🙏+|❤️+|\[sent\s+a\s+sticker\]|\[thumbs\s+up\])[.!?\s👍🙏❤️]*$/i;
+const TRIVIAL_RE = /^(hi+|hello+|hey+|((ty|thank\s*you|thanks|salamat|noted)(\s*po)?)|amen|god\s*bless|welcome|👍+|🙏+|❤️+|\[sent\s+a\s+sticker\]|\[thumbs\s+up\])[.!?\s👍🙏❤️]*$/i;
+
+export function isConfirmationOnlyBurst(
+  messages: Array<{ text: string; imageUrl: string | null }>
+): boolean {
+  if (messages.some((m) => Boolean(m.imageUrl))) return false;
+  const combined = messages.map((m) => (m.text || '').trim()).filter(Boolean).join(' ');
+  if (!combined) return false;
+  return messages.every((m) => CONFIRMATION_ONLY_RE.test((m.text || '').trim()));
+}
 
 export function isTrivialBurst(
   messages: Array<{ text: string; imageUrl: string | null }>
@@ -120,6 +140,7 @@ export async function findReadyMessageBursts(
 
   const now = Date.now();
   const candidates: Array<ReadyMessageBurst & { sortMs: number }> = [];
+  const confirmationCandidates: Array<ReadyMessageBurst & { sortMs: number }> = [];
 
   for (const [psid, msgs] of byPsid.entries()) {
     const firstMs = new Date(msgs[0].createdAt).getTime();
@@ -139,14 +160,31 @@ export async function findReadyMessageBursts(
       .filter(Boolean)
       .join('\n')
       .slice(0, 1200);
-    candidates.push({
+    const entry = {
       psid,
       logIds: msgs.map((m) => m.id),
       messages: msgs,
       chatExcerpt,
       attachmentUrl,
       sortMs: lastMs,
-    });
+    };
+
+    if (isConfirmationOnlyBurst(msgs)) {
+      confirmationCandidates.push(entry);
+    } else {
+      candidates.push(entry);
+    }
+  }
+
+  if (confirmationCandidates.length > 0) {
+    const keepPsids = await shouldKeepConfirmationBurst(
+      supabase,
+      confirmationCandidates.map((c) => c.psid)
+    );
+    for (const c of confirmationCandidates) {
+      if (keepPsids.has(c.psid)) candidates.push(c);
+      else trivialLogIds.push(...c.logIds);
+    }
   }
 
   // Prioritize photo bursts (payment screenshots) newest-first, then text bursts oldest-first.
@@ -164,34 +202,27 @@ export async function findReadyMessageBursts(
   return { readyBursts, trivialLogIds };
 }
 
-function normTokens(s: string): string[] {
-  return s
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .split(/\s+/)
-    .filter((w) => w.length >= 3 || /^(?:[a-z]\d|\d[a-z])$/.test(w));
-}
-
 export async function buildBurstContext(
   supabase: SupabaseClient,
   burst: ReadyMessageBurst,
   catalog: SharedCatalogSnapshot,
-  asOfIso?: string
+  asOfIso?: string,
+  opts?: { chatbotHandoffOverride?: CopilotHandoffInstruction | null; skipVisualSearch?: boolean }
 ): Promise<BurstContext> {
   let threadQuery = supabase
     .from('conversation_logs')
-    .select('sender_type, message_text, created_at')
+    .select('id, sender_type, message_text, created_at, metadata')
     .eq('customer_psid', burst.psid);
   if (asOfIso) threadQuery = threadQuery.lte('created_at', asOfIso);
 
-  const [{ data: custRow }, { data: threadRows }, { data: aliasRows }, { data: lessonRows }, staffPeople] =
+  const [{ data: custRow }, { data: threadRows }, { data: aliasRows }, { data: lessonRows }, staffPeople, chatbotHintRaw] =
     await Promise.all([
       supabase
         .from('customers')
-        .select('id, full_name, mobile_number, address_line, city, province, store_credit, assigned_agent_id, assigned_agent_name')
+        .select('id, full_name, mobile_number, address_line, city, province, store_credit, assigned_agent_id, assigned_agent_name, preferred_payment')
         .eq('psid', burst.psid)
         .maybeSingle(),
-      threadQuery.order('created_at', { ascending: false }).limit(32),
+      threadQuery.order('created_at', { ascending: false }).limit(45),
       supabase
         .from('messenger_product_aliases')
         .select('phrase_normalized, product_id, product_name, hit_count')
@@ -203,60 +234,31 @@ export async function buildBurstContext(
         .eq('active', true)
         .order('created_at', { ascending: false })
         .limit(10),
-      listPeople(supabase),
+      listPeople(supabase).catch(() => []),
+      loadChatbotSessionHint(supabase, burst.psid, asOfIso).catch(() => null),
     ]);
 
-  let openOrders: CopilotOpenOrderOption[] = [];
-  const salesNames: string[] = [];
+  const chatbotHint = opts?.chatbotHandoffOverride
+    ? {
+        ...(chatbotHintRaw ?? {
+          metaThreadState: null,
+          transferReason: null,
+          buyerNeeds: null,
+          orderDraft: null,
+          recentTopic: null,
+          recentReasoning: null,
+          matchedProducts: [],
+          recommendedPicks: [],
+        }),
+        handoff: opts.chatbotHandoffOverride,
+      }
+    : chatbotHintRaw;
 
-  if (custRow?.id) {
-    let ordQuery = supabase
-      .from('orders')
-      .select(
-        'id, status, order_date, created_at, payment_method, total_amount, balance_due, is_printed, sales_person_name, order_items(product_id, product_name, quantity, selling_price_at_sale, unit_price)'
-      )
-      .eq('customer_id', custRow.id)
-      .in('status', OPEN_ORDER_STATUSES);
-    if (asOfIso) ordQuery = ordQuery.lte('created_at', asOfIso);
-    const { data: ordRows, error: ordErr } = await ordQuery
-      .order('created_at', { ascending: false })
-      .limit(12);
-    if (ordErr) throw ordErr;
-
-    const orderIds = (ordRows ?? []).map((o) => String(o.id));
-    await getHoldDetails(supabase, orderIds).catch(() => new Map());
-
-    openOrders = (ordRows ?? []).map((o) => {
-      if (o.sales_person_name) salesNames.push(String(o.sales_person_name));
-      const rawItems = (o.order_items ?? []) as Array<{
-        product_id: string | null;
-        product_name: string | null;
-        quantity: number | null;
-        selling_price_at_sale: number | null;
-        unit_price: number | null;
-      }>;
-      const items = rawItems
-        .filter((it) => Boolean(it.product_id))
-        .map((it) => ({
-          productId: String(it.product_id),
-          productName: String(it.product_name || 'Item'),
-          quantity: Number(it.quantity || 1),
-          unitPrice: Number(it.selling_price_at_sale ?? it.unit_price ?? 0),
-        }));
-      return {
-        id: String(o.id),
-        shortId: shortOrderId(String(o.id)),
-        status: String(o.status || 'Processing'),
-        orderDate: String(o.order_date || o.created_at).slice(0, 10),
-        paymentMethod: String(o.payment_method || 'COD'),
-        totalAmount: Number(o.total_amount || 0),
-        balanceDue: Number(o.balance_due || 0),
-        isPrinted: Boolean(o.is_printed),
-        itemsSummary: items.map((i) => `${i.quantity}x ${i.productName}`).join(', ') || 'No items',
-        items,
-      };
-    });
-  }
+  let { openOrders, salesNames } = await loadCustomerOpenOrdersForCopilot(
+    supabase,
+    custRow?.id ? String(custRow.id) : null,
+    asOfIso
+  );
 
   const chatTexts = [burst.chatExcerpt, ...(threadRows ?? []).map((t) => String(t.message_text || ''))];
   const extra = await findExtraCopilotOrders(supabase, {
@@ -270,60 +272,52 @@ export async function buildBurstContext(
   salesNames.push(...extra.salesNames);
 
   const openOrderIds = openOrders.map((o) => o.id);
-  const { waitingPrompts, recentClosedOrders } = await loadCustomerPhase2Context(
-    supabase,
-    custRow?.id ? String(custRow.id) : null,
-    openOrderIds
+  const [{ waitingPrompts, recentClosedOrders }, profileRes] = await Promise.all([
+    loadCustomerPhase2Context(supabase, custRow?.id ? String(custRow.id) : null, openOrderIds),
+    custRow?.id
+      ? supabase
+          .from('customer_profiles')
+          .select('persona_type, persona_label, buying_style')
+          .eq('customer_id', String(custRow.id))
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+  ]);
+
+  const buyingStyle = (profileRes.data?.buying_style && typeof profileRes.data.buying_style === 'object'
+    ? profileRes.data.buying_style
+    : {}) as Record<string, unknown>;
+  const customerProfileHint = [
+    profileRes.data?.persona_type ? `persona=${profileRes.data.persona_type}` : null,
+    custRow?.preferred_payment ? `prefPay=${custRow.preferred_payment}` : null,
+    typeof buyingStyle.shippingPreference === 'string' && buyingStyle.shippingPreference
+      ? `prefShip=${buyingStyle.shippingPreference}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(' | ') || null;
+
+  const threadContext = buildCopilotThreadContext(
+    (threadRows ?? []).map((r) => ({
+      id: String(r.id),
+      sender_type: String(r.sender_type || 'customer'),
+      message_text: r.message_text ? String(r.message_text) : null,
+      created_at: String(r.created_at),
+      metadata: (r.metadata && typeof r.metadata === 'object' ? r.metadata : null) as Record<string, unknown> | null,
+    })),
+    burst.messages[0]?.createdAt ?? null
   );
 
-  const cleanThreadRows = (threadRows ?? []).filter((t) => !isMetaSystemNotice(String(t.message_text || ''))).slice(0, 24);
-  const threadSearchText = cleanThreadRows.map((t) => String(t.message_text || '')).join('\n');
-  const lowerBurst = burst.chatExcerpt.toLowerCase();
-  const lowerCombined = `${lowerBurst}\n${threadSearchText.toLowerCase()}`;
-  const allAliases = ((aliasRows ?? []) as Array<{ phrase_normalized: string; product_id: string; product_name: string }>).filter(
-    (a) => isValidProductAliasPhrase(a.phrase_normalized)
-  );
-  const matchesAlias = (text: string, phrase: string): boolean => {
-    const p = phrase.trim().toLowerCase();
-    return p.length <= 3 ? new RegExp(`\\b${p}\\b`, 'i').test(text) : text.includes(p);
-  };
-  const burstAliases = allAliases.filter((a) => matchesAlias(lowerBurst, a.phrase_normalized));
-  const threadAliases = allAliases.filter(
-    (a) => !matchesAlias(lowerBurst, a.phrase_normalized) && matchesAlias(lowerCombined, a.phrase_normalized)
-  );
-  const matchedAliases = [...burstAliases, ...threadAliases]
-    .slice(0, 8)
-    .map((a) => ({ phrase: a.phrase_normalized, productId: a.product_id, productName: a.product_name }));
-
-  const parentIds = new Set(catalog.productList.map((p) => p.parent_id).filter((id): id is string => Boolean(id)));
-  const aliasIds = new Set(matchedAliases.map((a) => a.productId));
-  const burstTokens = normTokens(burst.chatExcerpt);
-  const burstTokenSet = new Set(burstTokens);
-  const threadTokens = normTokens(threadSearchText).filter((t) => !burstTokenSet.has(t));
-
-  const candidateVariants: VariantSearchResult[] = catalog.productList
-    .filter((p) => !parentIds.has(p.id))
-    .map((p) => {
-      const nameLow = p.name.toLowerCase();
-      const nameTokenSet = new Set(nameLow.replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean));
-      const hasToken = (t: string) => (t.length < 3 ? nameTokenSet.has(t) : nameLow.includes(t));
-      let score = aliasIds.has(p.id) ? 50 : 0;
-      for (const t of burstTokens) if (hasToken(t)) score += t.length < 3 ? 10 : 6;
-      for (const t of threadTokens) if (hasToken(t)) score += t.length < 3 ? 5 : 3;
-      const shelf = shelfNumberOf({ shelf_stock: p.shelf_stock, stock_level: p.stock_level }, 0);
-      if (shelf > 0) score += 1;
-      return {
-        id: p.id,
-        name: p.name,
-        sellingPrice: Number(p.is_on_sale && p.sale_price ? p.sale_price : p.selling_price || 0),
-        shelfStock: shelf,
-        score,
-      };
-    })
-    .filter((x) => x.score > 1)
-    .sort((a, b) => b.score - a.score || b.shelfStock - a.shelfStock)
-    .slice(0, 25)
-    .map(({ id, name, sellingPrice, shelfStock }) => ({ id, name, sellingPrice, shelfStock }));
+  const { candidateVariants, matchedAliases, visualMatchCount } = await retrieveCopilotCandidateVariants(supabase, {
+    psid: burst.psid,
+    burstText: burst.chatExcerpt,
+    attachmentUrl: burst.attachmentUrl,
+    earlierSearchText: threadContext.cleanTextForSearch,
+    catalog,
+    aliasRows: (aliasRows ?? []) as CopilotAliasRow[],
+    chatbotHint,
+    asOfIso,
+    skipVisualSearch: opts?.skipVisualSearch,
+  });
 
   // CRM customer owner ALWAYS wins over order fallback.
   const crmAgentId = custRow?.assigned_agent_id ? String(custRow.assigned_agent_id).trim() : '';
@@ -351,29 +345,13 @@ export async function buildBurstContext(
     ? String(custRow.assigned_agent_name)
     : salesNames[0] || (salesPeople.length ? 'Sales Team' : null);
 
-  const lessons: MessengerAiLesson[] = ((lessonRows ?? []) as Array<Record<string, unknown>>).map((r) => ({
-    id: String(r.id),
-    actionId: r.action_id ? String(r.action_id) : null,
-    actionType: String(r.action_type) as MessengerAiActionType,
-    verdict: (String(r.verdict) === 'rejected' ? 'rejected' : 'edited'),
-    errorCategory: r.error_category ? String(r.error_category) : null,
-    chatExcerpt: String(r.chat_excerpt || ''),
-    whatAiDid: (r.what_ai_did as Record<string, unknown>) || {},
-    whatWasRight: (r.what_was_right as Record<string, unknown>) || {},
-    lessonText: String(r.lesson_text || ''),
-    active: Boolean(r.active),
-    createdByName: r.created_by_name ? String(r.created_by_name) : null,
-    createdAt: String(r.created_at),
-  }));
+  const lessons: MessengerAiLesson[] = ((lessonRows ?? []) as Array<Record<string, unknown>>).map(mapLessonRow);
 
-  const recentThread = [...cleanThreadRows]
-    .reverse()
-    .map((m) => ({
-      senderType: String(m.sender_type || 'customer'),
-      text: String(m.message_text || '').trim(),
-      createdAt: String(m.created_at),
-    }))
-    .filter((m) => m.text.length > 0);
+  const recentThread = threadContext.lines.slice(-24).map((m) => ({
+    senderType: m.speaker === 'customer' ? 'customer' : 'agent',
+    text: m.text,
+    createdAt: m.createdAt,
+  }));
 
   return {
     burst,
@@ -388,7 +366,13 @@ export async function buildBurstContext(
     recentClosedOrders,
     waitingPrompts,
     recentThread,
+    formattedEarlierThread: threadContext.earlierFormatted,
+    lastStaffQuestion: threadContext.lastStaffQuestion,
+    chatbotHint,
+    customerProfileHint,
+    visualMatchCount,
     candidateVariants,
+    catalogLeaves: buildCatalogLeafSummary(catalog),
     matchedAliases,
     lessons: lessons.slice(0, 8),
     assigneeIds,

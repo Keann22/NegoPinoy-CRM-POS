@@ -69,7 +69,15 @@ function buildAnalyzerPrompt(
     : 'None';
 
   const variantsText = ctx.candidateVariants.length
-    ? ctx.candidateVariants.map((v) => `- id="${v.id}" | ${v.name} | ₱${v.sellingPrice} | shelf=${v.shelfStock}`).join('\n')
+    ? ctx.candidateVariants
+        .map((v) => {
+          const tags = [
+            v.visualSimilarity ? `VISUAL PHOTO MATCH ${Math.round(v.visualSimilarity * 100)}%` : null,
+            v.fromChatbotDraft ? 'IN CHATBOT DRAFT' : null,
+          ].filter(Boolean);
+          return `- id="${v.id}" | ${v.name} | ₱${v.sellingPrice} | shelf=${v.shelfStock}${tags.length ? ` [${tags.join(', ')}]` : ''}`;
+        })
+        .join('\n')
     : 'None matched';
   const aliasText = ctx.matchedAliases.length
     ? ctx.matchedAliases.map((a) => `- "${a.phrase}" => ${a.productName} (id="${a.productId}")`).join('\n')
@@ -77,15 +85,38 @@ function buildAnalyzerPrompt(
   const lessonsText = ctx.lessons.length
     ? ctx.lessons.map((l) => `- [${l.actionType} / ${l.verdict}] ${l.lessonText}`).join('\n')
     : 'None yet';
-  const threadText = ctx.recentThread
-    .map((m) => `[${m.senderType === 'customer' ? 'CUSTOMER' : 'STAFF'}]: ${m.text}`)
-    .join('\n');
+  const threadText =
+    ctx.formattedEarlierThread ||
+    ctx.recentThread.map((m) => `[${m.senderType === 'customer' ? 'CUSTOMER' : 'SALES'}]: ${m.text}`).join('\n') ||
+    '(no earlier messages)';
+
+  const chatbotHintLines: string[] = [];
+  if (ctx.chatbotHint) {
+    const h = ctx.chatbotHint;
+    if (h.handoff?.needed) {
+      chatbotHintLines.push(
+        `- SALES CHATBOT INSTRUCTION: intent=${h.handoff.intent}${h.handoff.orderId ? `, orderId=${h.handoff.orderId}` : ''} — "${h.handoff.instruction || 'Follow customer confirmation'}"`
+      );
+    }
+    if (h.recentTopic) chatbotHintLines.push(`- Chatbot topic: ${h.recentTopic}${h.transferReason ? ` (transfer: ${h.transferReason})` : ''}`);
+    if (h.orderDraft?.items?.length) {
+      chatbotHintLines.push(
+        `- Chatbot staged items: ${h.orderDraft.items.map((i) => `${i.quantity}x ${i.productName}${i.productId ? ` [${i.productId}]` : ''}`).join(', ')}`
+      );
+    }
+    if (h.buyerNeeds && Object.values(h.buyerNeeds).some(Boolean)) {
+      chatbotHintLines.push(`- Buyer needs: ${JSON.stringify(h.buyerNeeds)}`);
+    }
+  }
+  const chatbotSection = chatbotHintLines.length
+    ? `\nSALES CHATBOT CONTEXT (from active/recent session):\n${chatbotHintLines.join('\n')}\n`
+    : '';
 
   return `You are the AI Sales Copilot for NegosyantengPinoy.Ph (Philippine cookware/appliances on Facebook Messenger: COD, Lay-away/Hulugan, Installment, GCash).
-Analyze the customer's LATEST MESSAGE BURST and decide if it requires a CRM action from this allowed list: ${enabledTypes.join(', ')}, or "none" if it is just an inquiry ("magkano", "available pa?"), casual chat, or not actionable yet.
+First analyze the FULL CONVERSATION (timestamps, who spoke: [META AI] vs [SALES] vs [CUSTOMER], what Sales just asked, and existing OPEN ORDERS), then decide if the LATEST CUSTOMER BURST requires a CRM action from: ${enabledTypes.join(', ')}, or "none".
 
 TODAY (PHT): ${phtToday()}
-CUSTOMER: ${ctx.customer.fullName || 'Unknown'} (id=${ctx.customer.id || 'unlinked'})
+CUSTOMER: ${ctx.customer.fullName || 'Unknown'} (id=${ctx.customer.id || 'unlinked'})${ctx.customerProfileHint ? ` | ${ctx.customerProfileHint}` : ''}
 OPEN ORDERS:
 ${ordersText}
 
@@ -105,36 +136,54 @@ ${variantsText}
 
 RECENT MISTAKE LESSONS FROM STAFF CORRECTIONS (avoid repeating these!):
 ${lessonsText}
-
-RECENT THREAD CONTEXT:
+${chatbotSection}
+EARLIER CONVERSATION (oldest -> newest):
 ${threadText}
+
+LAST MESSAGE FROM SALES/PAGE BEFORE THIS BURST:
+${ctx.lastStaffQuestion || 'None'}
 
 LATEST CUSTOMER BURST TO ANALYZE:
 ${ctx.burst.chatExcerpt}
 ${
   hasVisibleImage
-    ? '(Customer attached a photo — inspect carefully: ONLY return payment_proof if the image is clearly a GCash/Bank/remittance receipt showing a paid peso amount. Product photos, catalog screenshots, or selfies are NOT payment proofs!)'
+    ? ctx.visualMatchCount > 0
+      ? '(Customer attached a photo — visual catalog search found matching product(s) marked [VISUAL PHOTO MATCH]. Inspect carefully: ONLY return payment_proof if the image is clearly a GCash/Bank/remittance receipt showing a paid peso amount and/or reference number. Product photos are NOT payment proofs!)'
+      : '(Customer attached a photo — inspect carefully: ONLY return payment_proof if the image is clearly a GCash/Bank/remittance receipt showing a paid peso amount. Product photos, catalog screenshots, or selfies are NOT payment proofs!)'
     : ctx.burst.attachmentUrl
       ? '(Customer attached a photo, but the image could not be loaded — do NOT guess payment_proof unless the text explicitly gives a peso amount and/or reference number.)'
       : ''
 }
 
 CRITICAL RULES:
-1. If the customer is ONLY asking price/availability without confirming an order, change, cancel, hold, payment, complaint, or reply, return action_type="none".
-1b. NEW ORDER (use action_type="order_edit_items" with createNewOrder=true) only when the customer clearly says they are buying ("order ko po", "kukunin ko", "mine", "pa-order", "game", or sends their name + address + number for an order). Naming a product, sending a product photo, asking "magkano / available / pwede installment?", or "how to order?" is NOT an order: return action_type="none" and let sales answer. When the customer confirms ("Yes, proceed", "sige order ko") or sends their shipping address/phone, check RECENT THREAD CONTEXT to extract the exact product(s) they agreed to buy. Never return order_edit_items with an empty items array — if no concrete item is identifiable, return action_type="none".
-1c. INQUIRY & CONDITIONAL GUARD: Asking which items are ready to ship ("ano po ready na ma-ship?"), asking if an order can be combined without confirming a date, or conditionally asking to reserve/pay later when OPEN ORDERS is empty ("pwede ba sa Dec 4 pag nag-pension?") is NOT an order edit or payment_promise — return action_type="none".
+1. UNDERSTAND THE CONVERSATION STAGE FIRST:
+   - Short confirmations ("Opo", "Yes po", "Ok po", "White na lang po") MUST be read as answers to LAST MESSAGE FROM SALES/PAGE BEFORE THIS BURST and EARLIER CONVERSATION.
+   - If the customer is ONLY asking price/availability/sizes without confirming an order, change, cancel, hold, payment, complaint, or reply, return action_type="none".
+   - If the customer is only confirming/checking items that are ALREADY encoded in OPEN ORDERS (already_encoded_in_crm=true) with no new add/remove/swap requested, return action_type="none".
+   - If SALES CHATBOT INSTRUCTION is present above, follow its intent unless clearly contradicted by OPEN ORDERS or the attached image.
+1b. NEW ORDER (action_type="order_edit_items" with createNewOrder=true) only when the customer clearly says they are buying ("order ko po", "kukunin ko", "mine [item/price]", "pa-order", "tuloy po", "COD na lang po", "oo cash ko na", or sends their name + address + phone number — even if they also ask "magkano shipping?"). Naming a product, sending a product photo, asking "how to order?", "try lang po sana", "COD po ba?", or saying "pa-reserve" alone with NO open order, NO address, and NO phone is NOT an order: return action_type="none". When the customer confirms ("Opo tuloy po", "COD na lang", sends address/phone) after discussing products in EARLIER CONVERSATION, extract EVERY exact product & size they agreed to buy. Never return order_edit_items with an empty items array.
+1c. INQUIRY & FUTURE RESERVATION GUARD: Asking which items are ready to ship, asking to combine without confirming, or asking for a future payday/next-month/January reservation ("sa Jan ko pay", "pag nag-pension", "reserve sa sahod") without an existing order/deposit is NOT an order edit or payment_promise — return action_type="none".
 2. MULTI-ORDER & ADD-ON RULE:
    - For payment_proof when the customer has 2+ open orders without naming one: first check if totalAmount matches an open order's exact balanceDue or totalAmount (within ₱10) — if uniquely matched, pick that orderId (ambiguous_order=false); if chat says "layaway"/"hulog"/"hulugan", prefer their open Lay-away order over COD; otherwise pick the newest unpaid order with ambiguous_order=true.
-   - For add-ons ("kuha", "dagdag", "isabay", "pahabol"): if their open order is already Packed/For Shipping or printed=true, OR uses a different payment method (e.g., open order is Lay-away and they ask "pde cod?"), set createNewOrder=true and order_id=null. Otherwise if unsure which open order they mean, set ambiguous_order=true and pick your best guess in orderId.
-3. For payment_proof: ONLY return payment_proof if a REAL payment receipt screenshot is visible OR the text states an explicit peso amount/reference number. Never trigger payment_proof on product photos, chat screenshots, or unloaded images with no amount (if they just say "nagbayad na po" with no visible receipt and no amount, return action_type="none"). Read totalAmount, 13-digit referenceNumber, ocrText snippet (incl. receiver phone), and split shares across open orders if mentioned.
+   - For add-ons ("kuha", "dagdag", "isabay", "pahabol"): NEVER add new items onto an order whose status is Picked, Picked (with issue), Photo, Packed, For Shipping, For Pick-up, Shipped, or Delivered, or printed=true, or uses a different payment method — set createNewOrder=true and order_id=null. Otherwise if unsure which open order they mean, set ambiguous_order=true and pick your best guess in orderId.
+2b. HOLD vs PAYMENT PROMISE: If the customer asks to delay payment or shipping on an UNSHIPPED open order ("next month na lang bayad lahat", "wag muna i-ship", "sa Monday na ibook", "walang tao sa bahay"), return order_hold_or_reschedule (holdKind="payment" or "date"), NOT payment_promise. Use payment_promise only when promising a payment date on an already-delivered Installment or ongoing Lay-away without requesting a shipping hold.
+2c. BUS SHIPPING: When the customer asks to send ALL their open orders via bus ("lahat yan", "sabay-sabay sa Victory"), include ALL open order IDs in payload.orderIds.
+3. For payment_proof: ONLY return payment_proof if a REAL payment receipt screenshot is visible OR the text states an explicit peso amount/reference number. Never trigger payment_proof on product photos (especially when [VISUAL PHOTO MATCH] is present), chat screenshots, or unloaded images with no amount. Read totalAmount, 13-digit referenceNumber, ocrText snippet (incl. receiver phone), and split shares across open orders if mentioned.
 4. For waiting_prompt_reply: ONLY match if OPEN WAITING PROMPTS has an active prompt for this customer/order; reuse its exact promptId and one of its allowedChoices.
 5. For damage_or_complaint: match against delivered/shipped/open order items ("basag", "sira", "kulang", "maling item").
 6. For delivery_or_order_note: capture delivery gate/landmark notes or alternate receiver name/phone (never change main customer profile).
 7. Always write summary_taglish (clear 1-line headline) and draft_reply (warm 1-2 sentence Taglish reply for sales to copy & send).
-8. draft_reply must NEVER claim something staff or owners have not done yet. Payment screenshots are checked by the owners against the GCash/bank statement later, so for payment_proof say the screenshot was received and will be checked and posted to the order (e.g. "Salamat po! Natanggap na po namin ang screenshot ng payment ninyo, iche-check at ipo-post po namin sa order #ABC1234."). Never write "na-receive/confirmed/verified na ang payment" or "processing na ang order". Likewise never promise a ship date, refund, replacement, or that a cancel/change is already done: say it will be arranged/checked. Never guess Ma'am or Sir from the name: use the first name with "po" or "Ma'am/Sir".
+8. draft_reply must NEVER claim something staff or owners have not done yet. For payment_proof say the screenshot was received and will be checked and posted to the order. Never write "na-receive/confirmed/verified na ang payment" or promise a ship date, refund, replacement, or that a cancel/change is already done. Never guess Ma'am or Sir from the name: use the first name with "po" or "Ma'am/Sir".
 
 Return ONLY JSON:
 {
+  "conversation_analysis": {
+    "conversation_stage": "inquiring|choosing_variant|confirming_new_order|editing_open_order|sending_payment|requesting_hold|requesting_cancel|requesting_bus|reporting_issue|already_handled|casual_chat",
+    "what_sales_last_asked": "short summary or null",
+    "products_being_discussed": ["product + size/color from full thread"],
+    "already_encoded_in_crm": false,
+    "why_action_or_none": "1-2 sentences tying the latest burst to the earlier conversation and open orders"
+  },
   "action_type": "${enabledTypes.join('|')}|none",
   "confidence": 0.0 to 1.0,
   "ambiguous_order": true/false,
@@ -200,8 +249,8 @@ export async function analyzeMessengerBurst(
             generationConfig: {
               temperature: 0.15,
               responseMimeType: 'application/json',
-              maxOutputTokens: 2048,
-              thinkingConfig: { thinkingBudget: 0 },
+              maxOutputTokens: 2560,
+              thinkingConfig: { thinkingBudget: Math.max(0, Number(process.env.COPILOT_THINKING_BUDGET ?? 512)) },
             },
           }),
         }
@@ -239,6 +288,15 @@ export async function analyzeMessengerBurst(
   }
 
   const parsed = JSON.parse(rawText) as Record<string, unknown>;
+  const convAnalysis =
+    parsed.conversation_analysis && typeof parsed.conversation_analysis === 'object'
+      ? (parsed.conversation_analysis as Record<string, unknown>)
+      : null;
+  const reasonedExplanation =
+    (typeof convAnalysis?.why_action_or_none === 'string' && convAnalysis.why_action_or_none.trim()) ||
+    (typeof parsed.ai_reasoning === 'string' && parsed.ai_reasoning.trim()) ||
+    '';
+
   let rawType = String(parsed.action_type || 'none').trim().toLowerCase();
   if ((rawType === 'new_order' || rawType === 'create_order') && enabledTypes.includes('order_edit_items')) {
     rawType = 'order_edit_items';
@@ -251,7 +309,7 @@ export async function analyzeMessengerBurst(
       confidence: Number(parsed.confidence || 0),
       ambiguousOrder: false,
       orderId: null,
-      aiReasoning: String(parsed.ai_reasoning || 'No CRM action needed.'),
+      aiReasoning: reasonedExplanation || 'No CRM action needed.',
       summaryTaglish: '',
       draftReply: null,
       proposedPayload: null,
@@ -311,7 +369,7 @@ export async function analyzeMessengerBurst(
     confidence: Number.isFinite(conf) ? Math.min(1, Math.max(0.1, conf)) : 0.6,
     ambiguousOrder,
     orderId,
-    aiReasoning: String(parsed.ai_reasoning || 'Detected from Messenger chat.'),
+    aiReasoning: reasonedExplanation || 'Detected from Messenger chat.',
     summaryTaglish: String(parsed.summary_taglish || `Action: ${actionType}`).slice(0, 160),
     draftReply: typeof parsed.draft_reply === 'string' && parsed.draft_reply.trim() ? parsed.draft_reply.trim() : null,
     proposedPayload,

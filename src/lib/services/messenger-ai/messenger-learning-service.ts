@@ -70,7 +70,7 @@ export function computePayloadDiff(
 
 const SHORT_MODEL_CODE_RE = /^(?:[a-z]\d{1,2}|\d{1,2}[a-z])$/i;
 const GENERIC_ALIAS_RE =
-  /^(confirm|ok|okay|yes|opo|cod(\s+n\s*lng\s*po)?|\d+\s*-?\s*(black|white|green|blue|red|pink|beige|gray|grey|silver|gold))$/i;
+  /^(confirm|ok|okay|yes|opo|cod(\s+n\s*lng\s*po)?|(?:small|medium|large|xl|xxl)(?:\s+(?:po|combo|set|size))?|\d+\s*-?\s*(black|white|green|blue|red|pink|beige|gray|grey|silver|gold))$/i;
 
 /** Guards `messenger_product_aliases` against generic words, color-only strings, and long sentences. */
 export function isValidProductAliasPhrase(raw: string): boolean {

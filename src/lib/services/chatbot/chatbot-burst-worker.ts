@@ -9,6 +9,7 @@ import { ChatbotError } from './chatbot-knowledge-service';
 import { generateChatbotReply } from './chatbot-reply-engine';
 import { retrieveChatbotContext } from './chatbot-retrieval-service';
 import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
+import { handleChatbotCopilotHandoff } from '@/lib/services/messenger-ai/messenger-chatbot-bridge';
 import {
   chatContextForSearch,
   classifyMetaThread,
@@ -366,6 +367,16 @@ export async function scanTransferredInquiries(
 
       draftsCreated++;
       await markLogsProcessed(supabase, unprocIds);
+      await handleChatbotCopilotHandoff(supabase, {
+        psid,
+        customerId: ctx.customer?.id ?? null,
+        customerName: custName,
+        customerLogIds: customerLines.map((l) => l.id),
+        chatExcerpt: latestCustomerText,
+        attachmentUrl,
+        generated,
+        transferReason: cls.transferReason,
+      }).catch((handoffErr) => console.warn('[ChatbotHandoff] skipped:', handoffErr));
 
       const rule = ruleMap.get(generated.topic);
       await maybeDispatchAutoReply(supabase, {

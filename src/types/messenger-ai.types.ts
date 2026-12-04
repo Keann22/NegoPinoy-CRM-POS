@@ -285,6 +285,8 @@ export interface VariantSearchResult {
   name: string;
   sellingPrice: number;
   shelfStock: number;
+  visualSimilarity?: number;
+  fromChatbotDraft?: boolean;
 }
 
 export const ACTION_TYPE_META: Record<

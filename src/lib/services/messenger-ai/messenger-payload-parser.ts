@@ -18,6 +18,40 @@ const VALID_DAMAGE_REASONS: ReadonlySet<DamageComplaintReason> = new Set([
   'Other',
 ]);
 
+const PARSER_UNIT_RE = /\b\d+(?:\.\d+)?\s*(?:cm|mm|kg|kilos?|ml|l|pcs|pc|layer|tier)\b/gi;
+
+function findVariantByName(
+  rawName: string,
+  variantMap: Map<string, VariantSearchResult>,
+  fallbackList: VariantSearchResult[] = []
+): VariantSearchResult | undefined {
+  const norm = rawName.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!norm || norm === 'item') return undefined;
+  const searchPool = [...variantMap.values(), ...fallbackList];
+  for (const v of searchPool) {
+    if (v.name.trim().toLowerCase().replace(/\s+/g, ' ') === norm) return v;
+  }
+  const tokens = norm.replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter((t) => t.length >= 2);
+  if (tokens.length < 2) return undefined;
+  const rawUnits = (norm.match(PARSER_UNIT_RE) ?? []).map((u) => u.replace(/\s+/g, ''));
+
+  let best: { v: VariantSearchResult; score: number } | null = null;
+  const seenIds = new Set<string>();
+  for (const v of searchPool) {
+    if (seenIds.has(v.id)) continue;
+    seenIds.add(v.id);
+    const vNorm = v.name.toLowerCase();
+    if (rawUnits.some((u) => !vNorm.replace(/\s+/g, '').includes(u))) continue;
+    const hits = tokens.filter((t) => vNorm.includes(t)).length;
+    const ratio = hits / tokens.length;
+    const threshold = variantMap.has(v.id) ? 0.75 : 0.8;
+    if (ratio >= threshold && (!best || ratio > best.score)) {
+      best = { v, score: ratio };
+    }
+  }
+  return best?.v;
+}
+
 export function parseAnalyzedPayload(params: {
   actionType: MessengerAiActionType;
   parsed: Record<string, unknown>;
@@ -45,8 +79,10 @@ export function parseAnalyzedPayload(params: {
         if (!x || typeof x !== 'object') return null;
         const r = x as Record<string, unknown>;
         const op = (['add', 'remove', 'set_qty', 'swap'].includes(String(r.op)) ? String(r.op) : 'add') as OrderEditItemChange['op'];
-        const pid = typeof r.productId === 'string' && variantMap.has(r.productId) ? r.productId : null;
-        const v = pid ? variantMap.get(pid) : undefined;
+        const rawPid = typeof r.productId === 'string' && variantMap.has(r.productId) ? r.productId : null;
+        const matchedByName = !rawPid ? findVariantByName(String(r.productName || ''), variantMap, ctx.catalogLeaves) : undefined;
+        const pid = rawPid ?? matchedByName?.id ?? null;
+        const v = pid ? (variantMap.get(pid) ?? matchedByName) : undefined;
         const repId = typeof r.replaceProductId === 'string' && variantMap.has(r.replaceProductId) ? r.replaceProductId : null;
         return {
           op,
@@ -182,7 +218,16 @@ export function parseAnalyzedPayload(params: {
     const rawIds = (Array.isArray(rawPayload.orderIds) ? rawPayload.orderIds : [])
       .map(String)
       .filter((id) => openOrderIds.has(id));
-    const orderIds = rawIds.length > 0 ? Array.from(new Set(rawIds)) : orderId ? [orderId] : [];
+    const wantsAllOrders =
+      ctx.openOrders.length >= 2 &&
+      /\b(lahat|all\s+orders?|sabay[\s-]?sabay|combine\s+all)\b/i.test(ctx.burst.chatExcerpt);
+    const orderIds = wantsAllOrders
+      ? ctx.openOrders.map((o) => o.id)
+      : rawIds.length > 0
+        ? Array.from(new Set(rawIds))
+        : orderId
+          ? [orderId]
+          : [];
     return {
       orderId: orderId || orderIds[0] || null,
       ambiguousOrder,

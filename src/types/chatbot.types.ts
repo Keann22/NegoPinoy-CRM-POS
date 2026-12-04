@@ -32,6 +32,24 @@ export type ChatbotReplyStatus =
 
 export type ChatbotVerdict = 'good' | 'edited' | 'wrong';
 
+export type CopilotHandoffIntent =
+  | 'new_order'
+  | 'edit_order'
+  | 'payment_proof'
+  | 'order_hold'
+  | 'order_cancel'
+  | 'bus_shipping'
+  | 'damage_complaint'
+  | 'delivery_note'
+  | 'none';
+
+export interface CopilotHandoffInstruction {
+  needed: boolean;
+  intent: CopilotHandoffIntent;
+  instruction: string | null;
+  orderId: string | null;
+}
+
 export type ProductAvailabilityStatus =
   | 'available_on_hand'
   | 'available_preorder'

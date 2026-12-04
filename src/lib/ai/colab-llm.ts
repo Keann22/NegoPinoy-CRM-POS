@@ -58,7 +58,7 @@ async function postOllamaChat(
         ],
         options: {
           temperature: opts.temperature ?? 0.15,
-          num_predict: Math.min(opts.maxTokens ?? 768, 768),
+          num_predict: Math.min(opts.maxTokens ?? 1024, 1024),
           num_ctx: 8192,
         },
       }),

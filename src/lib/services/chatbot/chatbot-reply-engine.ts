@@ -2,11 +2,14 @@ import type {
   BuyerNeedsMemory,
   ChatbotSettings,
   ChatbotTopic,
+  CopilotHandoffInstruction,
+  CopilotHandoffIntent,
   MetaTransferReason,
   OrderIntakeDraft,
   RecommendedPick,
 } from '@/types';
 import { stripDataUri } from '@/lib/services/product-image-embedding-service';
+import { callColabChatJson, isColabLlmEnabled } from '@/lib/ai/colab-llm';
 import { ChatbotError } from './chatbot-knowledge-service';
 import { mergeOrderIntakeDraft } from './chatbot-order-intake';
 import { buildChatbotPrompt } from './chatbot-persona-prompt';
@@ -22,7 +25,27 @@ export interface GeneratedChatbotReply {
   buyerNeeds: BuyerNeedsMemory;
   recommendedPicks: RecommendedPick[];
   orderDraft: OrderIntakeDraft | null;
+  copilotHandoff: CopilotHandoffInstruction;
 }
+
+const VALID_HANDOFF_INTENTS = new Set<CopilotHandoffIntent>([
+  'new_order',
+  'edit_order',
+  'payment_proof',
+  'order_hold',
+  'order_cancel',
+  'bus_shipping',
+  'damage_complaint',
+  'delivery_note',
+  'none',
+]);
+
+const DEFAULT_HANDOFF: CopilotHandoffInstruction = {
+  needed: false,
+  intent: 'none',
+  instruction: null,
+  orderId: null,
+};
 
 const VALID_TOPICS = new Set<ChatbotTopic>([
   'buying_consultation',
@@ -133,8 +156,9 @@ export async function generateChatbotReply(input: {
   attachmentUrl?: string | null;
   imageDataUri?: string | null;
 }): Promise<GeneratedChatbotReply> {
+  const useColab = isColabLlmEnabled();
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new ChatbotError('GEMINI_API_KEY is not configured on the server.', 500);
+  if (!useColab && !apiKey) throw new ChatbotError('GEMINI_API_KEY is not configured on the server.', 500);
 
   const enabled = input.enabledTopics.length ? input.enabledTopics : Array.from(VALID_TOPICS);
   const promptText = buildChatbotPrompt({
@@ -157,7 +181,15 @@ export async function generateChatbotReply(input: {
   const backoffs = [1500, 4000];
   let rawText: string | undefined;
 
-  for (let attempt = 0; attempt < 3; attempt++) {
+  if (useColab) {
+    rawText = await callColabChatJson({
+      promptText,
+      inlineImageBase64: inlineImg?.data,
+      temperature: 0.25,
+      maxTokens: 2048,
+    });
+  } else {
+    for (let attempt = 0; attempt < 3; attempt++) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 28_000);
     try {
@@ -203,6 +235,7 @@ export async function generateChatbotReply(input: {
     } finally {
       clearTimeout(timer);
     }
+    }
   }
 
   if (!rawText) {
@@ -216,6 +249,7 @@ export async function generateChatbotReply(input: {
       buyerNeeds: input.prevBuyerNeeds,
       recommendedPicks: [],
       orderDraft: input.prevOrderDraft,
+      copilotHandoff: DEFAULT_HANDOFF,
     };
   }
 
@@ -277,6 +311,32 @@ export async function generateChatbotReply(input: {
     input.context.customer
   );
 
+  const rawHandoff = (parsed.copilot_handoff && typeof parsed.copilot_handoff === 'object'
+    ? parsed.copilot_handoff
+    : {}) as Record<string, unknown>;
+  const rawIntent = String(rawHandoff.intent || 'none').trim() as CopilotHandoffIntent;
+  const handoffIntent: CopilotHandoffIntent = VALID_HANDOFF_INTENTS.has(rawIntent) ? rawIntent : 'none';
+  let copilotHandoff: CopilotHandoffInstruction = {
+    needed: Boolean(rawHandoff.needed) && handoffIntent !== 'none',
+    intent: handoffIntent,
+    instruction:
+      typeof rawHandoff.instruction === 'string' && rawHandoff.instruction.trim()
+        ? rawHandoff.instruction.trim().slice(0, 260)
+        : null,
+    orderId:
+      typeof rawHandoff.order_id === 'string' && rawHandoff.order_id.trim() && rawHandoff.order_id.trim().toLowerCase() !== 'null'
+        ? rawHandoff.order_id.trim()
+        : null,
+  };
+  if (input.transferReason === 'payment_completed' && !copilotHandoff.needed) {
+    copilotHandoff = {
+      needed: true,
+      intent: 'payment_proof',
+      instruction: 'Meta flagged payment_completed transfer — verify payment proof if attached.',
+      orderId: copilotHandoff.orderId,
+    };
+  }
+
   const draftReply = toMessengerText(String(parsed.draft_reply || '')) ||
     'Hello po! Pasensya na po, paki-confirm lang ng detalye para ma-check po namin nang tama para sa inyo. Salamat po!';
 
@@ -290,5 +350,6 @@ export async function generateChatbotReply(input: {
     buyerNeeds,
     recommendedPicks,
     orderDraft,
+    copilotHandoff,
   };
 }

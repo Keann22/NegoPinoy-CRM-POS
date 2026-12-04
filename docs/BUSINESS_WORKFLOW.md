@@ -1141,6 +1141,20 @@ How it works (built 2026-11-20):
       name, photo or "magkano?" isn't an order); Tama refuses when the customer has no phone or
       address on file; and items **Out at supplier** are sent to New Order / Edit Order (where
       "customer knows and agrees" is ticked), on new orders and on edits.
+    - **Shared Conversation Brain & Sales Chatbot → Copilot Handoff (built 2026-12-04):**
+      AI Copilot and the Sales Chatbot now share the same thread parser (`classifyMetaThread`,
+      `[META AI]` vs `[SALES]` vs `[OUR BOT]` vs `[CUSTOMER]` speaker tags, PHT timestamps,
+      gap markers, and `lastStaffQuestion` anchoring), the same Taglish + visual product
+      retrieval (`product_image_embeddings` for non-receipt photos + `kawa`/`pangkawa`/`gulong`
+      synonyms), and `chatbot_sessions` memory. Short confirmations (`"Opo"`, `"Yes po"`,
+      `"Ok po"`) are kept whenever Sales just asked a confirmation/choice question. Copilot runs
+      understand-first (`conversation_analysis` before `action_type`, `COPILOT_THINKING_BUDGET`
+      default `512`). When the Sales Chatbot is active on a Meta-transferred chat, it emits a
+      `copilot_handoff` instruction (`handleChatbotCopilotHandoff`): pure inquiries skip
+      Copilot (preventing false positives), confirmed new orders with resolved variants stage
+      directly, and complex intents pass the Chatbot's instruction and matched products to
+      Copilot; human-handled and live-selling threads continue using the same Shared Brain in
+      silent observer mode.
 
 - **Wais na Nanay Buying Assistant & Tier-2 Inquiry Chatbot (owner, 2026-11-28; built 2026-11-28)**:
   native Next.js + Supabase + Gemini 2.5 Flash inquiry chatbot (`src/lib/services/chatbot/*`)

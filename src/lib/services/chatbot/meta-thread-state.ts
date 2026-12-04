@@ -138,10 +138,10 @@ export function chatContextForSearch(
   const burst = new Set(latestCustomerText.split('\n').map((s) => s.trim()));
   return transcript
     .filter((t) => !burst.has(t.text.trim()))
-    .slice(-4)
+    .slice(-8)
     .map((t) => t.text)
     .join('\n')
-    .slice(-500);
+    .slice(-900);
 }
 
 /**

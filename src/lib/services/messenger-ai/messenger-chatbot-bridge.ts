@@ -1,0 +1,191 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type { GeneratedChatbotReply } from '@/lib/services/chatbot/chatbot-reply-engine';
+import { loadSharedCatalogSnapshot } from '@/lib/services/customers/customer-profile-context';
+import type { MetaTransferReason, MessengerAiActionType, OrderEditItemsPayload } from '@/types';
+import { analyzeMessengerBurst } from './messenger-ai-analyzer';
+import { buildBurstContext, type ReadyMessageBurst } from './messenger-context-builder';
+import { persistMessengerAttachment, persistMessengerProofImage } from './messenger-proof-and-autoscan';
+import { claimBurstLogs, releaseBurstLogs } from './messenger-scan-claims';
+
+export type ChatbotHandoffOutcome =
+  | 'skipped_inquiry'
+  | 'staged_direct'
+  | 'staged_via_analyzer'
+  | 'none';
+
+/**
+ * Direct Sales Chatbot -> AI Copilot instruction bridge.
+ * 1) Pure inquiries (`copilotHandoff.needed === false`, no photo): mark logs analyzed so Copilot doesn't double-scan or emit false positives.
+ * 2) Confirmed `new_order` with resolved variant IDs: stage `pending_confirm` Copilot card directly (zero extra Gemini call).
+ * 3) Other intents (payment_proof, edit, hold, cancel, bus, damage): hand the Chatbot's instruction + context to Copilot's analyzer.
+ */
+export async function handleChatbotCopilotHandoff(
+  supabase: SupabaseClient,
+  params: {
+    psid: string;
+    customerId: string | null;
+    customerName: string | null;
+    customerLogIds: string[];
+    chatExcerpt: string;
+    attachmentUrl: string | null;
+    generated: GeneratedChatbotReply;
+    transferReason: MetaTransferReason | null;
+  }
+): Promise<{ outcome: ChatbotHandoffOutcome }> {
+  const { psid, customerLogIds, chatExcerpt, attachmentUrl, generated, transferReason } = params;
+  if (customerLogIds.length === 0) return { outcome: 'none' };
+
+  const handoff = generated.copilotHandoff;
+
+  // Case A: Pure inquiry (no action needed and no attached photo/payment transfer) -> mark analyzed to prevent false-positive cards.
+  if (!handoff.needed && !attachmentUrl && transferReason !== 'payment_completed') {
+    const now = new Date().toISOString();
+    for (let i = 0; i < customerLogIds.length; i += 200) {
+      await supabase
+        .from('conversation_logs')
+        .update({ ai_analyzed_at: now })
+        .in('id', customerLogIds.slice(i, i + 200))
+        .is('ai_analyzed_at', null);
+    }
+    return { outcome: 'skipped_inquiry' };
+  }
+
+  // Only proceed if at least one Copilot rule is enabled.
+  const { data: ruleRows } = await supabase
+    .from('messenger_ai_action_rules')
+    .select('action_type, enabled')
+    .eq('enabled', true);
+  const enabledTypes = (ruleRows ?? []).map((r) => String(r.action_type) as MessengerAiActionType);
+  if (enabledTypes.length === 0) return { outcome: 'none' };
+
+  if (!(await claimBurstLogs(supabase, customerLogIds).catch(() => false))) {
+    return { outcome: 'none' };
+  }
+
+  try {
+    const catalog = await loadSharedCatalogSnapshot(supabase);
+    const parentIds = new Set(catalog.productList.map((p) => p.parent_id).filter((id): id is string => Boolean(id)));
+    const draft = generated.orderDraft;
+
+    // Case B: Direct new_order staging when Chatbot already resolved every leaf variant ID.
+    const canStageDirect =
+      handoff.needed &&
+      handoff.intent === 'new_order' &&
+      enabledTypes.includes('order_edit_items') &&
+      Boolean(draft && draft.items.length > 0 && draft.items.every((i) => Boolean(i.productId) && !parentIds.has(i.productId!)));
+
+    const burst: ReadyMessageBurst = {
+      psid,
+      logIds: customerLogIds,
+      messages: [{ id: customerLogIds[0], text: chatExcerpt, createdAt: new Date().toISOString(), imageUrl: attachmentUrl }],
+      chatExcerpt: chatExcerpt.slice(0, 1200),
+      attachmentUrl,
+    };
+
+    const ctx = await buildBurstContext(supabase, burst, catalog, undefined, {
+      chatbotHandoffOverride: handoff,
+      skipVisualSearch: canStageDirect,
+    });
+
+    if (canStageDirect && draft) {
+      const paymentType: OrderEditItemsPayload['newOrderPaymentType'] =
+        draft.paymentMethod === 'Lay-away' || draft.paymentMethod === 'Full Payment'
+          ? draft.paymentMethod
+          : 'COD';
+      const proposedPayload: OrderEditItemsPayload = {
+        kind: 'order_edit_items',
+        orderId: null,
+        createNewOrder: true,
+        newOrderPaymentType: paymentType,
+        items: draft.items.map((it) => ({
+          op: 'add',
+          productId: it.productId,
+          productName: it.productName,
+          replaceProductId: null,
+          replaceProductName: null,
+          quantity: Math.max(1, it.quantity),
+          unitPrice: it.unitPrice,
+          phraseUsed: null,
+        })),
+        note: [draft.receiverName, draft.receiverPhone, draft.deliveryAddress, draft.note].filter(Boolean).join(' • ') || null,
+      };
+      const itemsSummary = proposedPayload.items.map((i) => `${i.quantity}x ${i.productName}`).join(', ');
+      const { error: insErr } = await supabase.from('messenger_ai_actions').insert({
+        psid,
+        customer_id: ctx.customer.id ?? params.customerId,
+        customer_name: ctx.customer.fullName ?? params.customerName,
+        order_id: null,
+        source_log_ids: customerLogIds,
+        chat_excerpt: burst.chatExcerpt,
+        attachment_url: attachmentUrl,
+        action_type: 'order_edit_items',
+        execution_mode: 'stage_confirm',
+        confidence: generated.confidence,
+        ambiguous_order: false,
+        ai_reasoning: `[Sales Chatbot Handoff] ${handoff.instruction || generated.aiReasoning}`.slice(0, 500),
+        summary_taglish: `Bagong order (from Chatbot): ${itemsSummary}`.slice(0, 160),
+        draft_reply: generated.draftReply,
+        before_snapshot: {},
+        proposed_payload: proposedPayload,
+        open_orders_snapshot: ctx.openOrders,
+        status: 'pending_confirm',
+        assignee_ids: ctx.assigneeIds,
+        assignee_name: ctx.assigneeName,
+      });
+      if (insErr) throw insErr;
+      return { outcome: 'staged_direct' };
+    }
+
+    // Case C: Complex CRM action or ambiguous photo -> run Copilot analyzer with Chatbot's instruction in context.
+    const result = await analyzeMessengerBurst(ctx, enabledTypes);
+    const emptyPay =
+      result.actionType === 'payment_proof' &&
+      result.proposedPayload?.kind === 'payment_proof' &&
+      result.proposedPayload.totalAmount <= 0 &&
+      !result.proposedPayload.referenceNumber;
+
+    if (result.actionType === 'none' || !result.proposedPayload || emptyPay) {
+      return { outcome: 'none' };
+    }
+
+    const archivedAttachmentUrl =
+      result.actionType === 'payment_proof' && attachmentUrl
+        ? await persistMessengerProofImage(supabase, attachmentUrl, psid)
+        : result.actionType === 'damage_or_complaint' && attachmentUrl
+          ? await persistMessengerAttachment(supabase, attachmentUrl, psid, 'customer-returns', 'messenger-ai')
+          : attachmentUrl;
+
+    const ordersSnapshot =
+      result.actionType === 'damage_or_complaint' || result.actionType === 'waiting_prompt_reply'
+        ? [...ctx.openOrders, ...ctx.recentClosedOrders]
+        : ctx.openOrders;
+
+    const { error: insErr } = await supabase.from('messenger_ai_actions').insert({
+      psid,
+      customer_id: ctx.customer.id ?? params.customerId,
+      customer_name: ctx.customer.fullName ?? params.customerName,
+      order_id: result.orderId,
+      source_log_ids: customerLogIds,
+      chat_excerpt: burst.chatExcerpt,
+      attachment_url: archivedAttachmentUrl,
+      action_type: result.actionType,
+      execution_mode: 'stage_confirm',
+      confidence: result.confidence,
+      ambiguous_order: result.ambiguousOrder,
+      ai_reasoning: result.aiReasoning,
+      summary_taglish: result.summaryTaglish,
+      draft_reply: result.draftReply ?? generated.draftReply,
+      before_snapshot: {},
+      proposed_payload: result.proposedPayload,
+      open_orders_snapshot: ordersSnapshot,
+      status: 'pending_confirm',
+      assignee_ids: ctx.assigneeIds,
+      assignee_name: ctx.assigneeName,
+    });
+    if (insErr) throw insErr;
+    return { outcome: 'staged_via_analyzer' };
+  } catch (err) {
+    await releaseBurstLogs(supabase, customerLogIds, false).catch(() => undefined);
+    throw err;
+  }
+}

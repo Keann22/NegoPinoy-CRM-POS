@@ -257,7 +257,7 @@ export async function retrieveChatbotContext(
       };
       if (input.contextText?.trim()) {
         // Newest chat lines first, sizes only from the customer, so the product words fit the search.
-        const newestFirst = input.contextText.slice(-500).split('\n').reverse().join('\n');
+        const newestFirst = input.contextText.slice(-900).split('\n').reverse().join('\n');
         const viaChat = await searchProductsForInquiry(supabase, `${sizesIn(input.searchText)}\n${stripSizes(newestFirst)}`, imageInput, 10);
         if (viaChat.length) return merge(viaChat);
       }

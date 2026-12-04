@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { shortOrderId } from '@/lib/shipping/ship-hold-rules';
+import { OPEN_ORDER_STATUSES, shortOrderId } from '@/lib/shipping/ship-hold-rules';
+import { getHoldDetails } from '@/lib/services/shipping/ship-hold-service';
 import { listActiveFlags } from '@/lib/services/supplier-stock/supplier-flag-service';
 import { checkOrderAgainstFlags } from '@/lib/supplier-stock/order-flag-check';
 import { HANDLED_REASONS, type CopilotOpenOrderOption, type HandledReason } from '@/types';
@@ -261,4 +262,89 @@ export async function fetchAllPendingActionRows(
     if (rows.length < pageSize) break;
   }
   return all;
+}
+
+const TERMINAL_STATUSES = ['Shipped', 'Delivered', 'Completed', 'Payment Received (COD)', 'Returned', 'Cancelled'];
+
+/**
+ * Loads open orders for a customer. In live mode (`!asOfIso`), reads `OPEN_ORDER_STATUSES`.
+ * In historical replay mode (`asOfIso`), also includes orders that closed/shipped/cancelled
+ * AFTER `asOfIso` so `order_cancel`, `order_hold`, and `bus_shipping` replays see open orders.
+ */
+export async function loadCustomerOpenOrdersForCopilot(
+  supabase: SupabaseClient,
+  customerId: string | null | undefined,
+  asOfIso?: string
+): Promise<{ openOrders: CopilotOpenOrderOption[]; salesNames: string[] }> {
+  if (!customerId) return { openOrders: [], salesNames: [] };
+
+  const statuses = asOfIso ? [...OPEN_ORDER_STATUSES, ...TERMINAL_STATUSES] : OPEN_ORDER_STATUSES;
+  let q = supabase
+    .from('orders')
+    .select(
+      'id, status, order_date, created_at, shipped_at, payment_method, total_amount, balance_due, is_printed, sales_person_name, order_items(product_id, product_name, quantity, selling_price_at_sale, unit_price)'
+    )
+    .eq('customer_id', customerId)
+    .in('status', statuses);
+  if (asOfIso) q = q.lte('created_at', asOfIso);
+  const { data: ordRows, error } = await q.order('created_at', { ascending: false }).limit(16);
+  if (error) throw error;
+
+  let visibleRows = ordRows ?? [];
+  if (asOfIso) {
+    const termIds = visibleRows
+      .filter((o) => TERMINAL_STATUSES.includes(String(o.status)))
+      .map((o) => String(o.id));
+    const earliestCloseMap = new Map<string, string>();
+    if (termIds.length > 0) {
+      const { data: tLogs } = await supabase
+        .from('order_logs')
+        .select('order_id, created_at')
+        .in('order_id', termIds)
+        .in('status', ['Shipped', 'Delivered', 'Completed', 'Cancelled', 'Returned'])
+        .order('created_at', { ascending: true });
+      for (const l of tLogs ?? []) {
+        const oid = String(l.order_id);
+        if (!earliestCloseMap.has(oid)) earliestCloseMap.set(oid, String(l.created_at));
+      }
+    }
+    visibleRows = visibleRows.filter((o) => {
+      if (!TERMINAL_STATUSES.includes(String(o.status))) return true;
+      const shippedAt = o.shipped_at ? String(o.shipped_at) : null;
+      const closedAt = earliestCloseMap.get(String(o.id)) ?? shippedAt;
+      return Boolean((closedAt && closedAt > asOfIso) || (shippedAt && shippedAt > asOfIso));
+    });
+  }
+
+  const orderIds = visibleRows.map((o) => String(o.id));
+  await getHoldDetails(supabase, orderIds).catch(() => new Map());
+
+  const salesNames: string[] = [];
+  const openOrders: CopilotOpenOrderOption[] = visibleRows.map((o) => {
+    if (o.sales_person_name) salesNames.push(String(o.sales_person_name));
+    const items = ((o.order_items ?? []) as Array<Record<string, unknown>>)
+      .filter((it) => Boolean(it.product_id))
+      .map((it) => ({
+        productId: String(it.product_id),
+        productName: String(it.product_name || 'Item'),
+        quantity: Number(it.quantity || 1),
+        unitPrice: Number(it.selling_price_at_sale ?? it.unit_price ?? 0),
+      }));
+    const effectiveStatus =
+      asOfIso && TERMINAL_STATUSES.includes(String(o.status)) ? 'Processing' : String(o.status || 'Processing');
+    return {
+      id: String(o.id),
+      shortId: shortOrderId(String(o.id)),
+      status: effectiveStatus,
+      orderDate: String(o.order_date || o.created_at).slice(0, 10),
+      paymentMethod: String(o.payment_method || 'COD'),
+      totalAmount: Number(o.total_amount || 0),
+      balanceDue: Number(o.balance_due || 0),
+      isPrinted: Boolean(o.is_printed),
+      itemsSummary: items.map((i) => `${i.quantity}x ${i.productName}`).join(', ') || 'No items',
+      items,
+    };
+  });
+
+  return { openOrders, salesNames };
 }
