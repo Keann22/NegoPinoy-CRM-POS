@@ -94,6 +94,7 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **2026-12-04** Payments Log: proofs that hide our number (Claude, `HASH`): receipts naming Keneth/Danna Ornos (full or GCash-masked) count as ours, `0917*****54` with the 0 now matches, and owners can tap **✓ Sent to us** (Keep Pending / Verify now) on No Receiver / Wrong Account rows. 2 flagged Pending at the time (one RIA PIN slip, ₱5,003.39) left for the owners.
 - **2026-12-04** Order Detail priority status review (Claude, `a50176f`): tested `98c79af` on 60 live Picked (with issue) orders (matches the Priority List, 0 differences); now reuses the Priority List step tables, counts payments for the recheck due date, fixed the hook lint error.
 - **2026-12-04** Rejecting a payment lowers the order's amount paid (Claude, `76d0ab7`): `payment-reject-money.ts` via
   Payments Log `bulk_status`; un-reject restores; overpayment credit taken back / given back (`store_credit_entries`);

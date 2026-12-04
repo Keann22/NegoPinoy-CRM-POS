@@ -508,6 +508,17 @@ Owner decisions:
   - **BPI:** `3905842246`
   - **BDO:** `012900000463`
   Masked last-4 digits (`•••• 9554`, `•••• 2128`, `•••• 2246`, `•••• 0463`) count as valid when consistent with the channel, and cross-channel transfers (e.g. GCash → BPI/BDO) match the bank account. Screenshots showing another number/account, no receiver digits, or a digital receipt logged under `Cash` are flagged in the Payments Log, Owner To-Do, and Owner bell.
+- **Hidden or partial numbers, and owners accepting a proof (owner, 2026-12-04).** Proofs often hide
+  our number or show only part of it (an HKD remittance with "Receiving account 917*****54",
+  which Tesseract read as "7**kkk 54"), or none at all (an RIA cash-pickup slip with just a PIN).
+  Now the receipt also counts as ours when it names **Keneth Ornos** or **Danna Ornos** as the
+  recipient (Kenneth/Keneth, Ornos/Ornoz, or GCash's masked "KE****H O****S" / "DA**A O***S"), as
+  long as no other account is shown (Maya: Danna only); the Payments Log shows "✓ GCash (name:
+  Keneth)". Masked numbers written with the 0 (`0917*****54`) never matched before; they do now.
+  When a proof still can't be read, owners tap **✓ Sent to us** on the No Receiver / Wrong Account
+  row (or ⋯ → Sent to us): look at the proof, then **Keep Pending** (still checked against the
+  GCash statement) or **Verify now**. The flag clears, the note says who checked it, and
+  re-running OCR doesn't flag it again.
 - **GCash / bank screenshots logged as Cash (found 2026-12-04).** The Payments Log's Cash / COD
   filter held 10 GCash, InstaPay and remittance screenshots sent to our 0917 (9 logged as Cash, mostly
   Nov 27 - Dec 3, and #A364A77 as COD Payed); real walk-in cash has the "WALK IN" photo. A Cash or COD

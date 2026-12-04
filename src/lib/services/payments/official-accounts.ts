@@ -38,8 +38,16 @@ export interface ReceiverInspection {
   looksLikeDigitalReceipt: boolean;
 }
 
+/**
+ * Characters apps use to hide digits, plus what OCR often turns "*" into
+ * (e.g. "917*****54" read as 917"""""54 or 917°°°°°54).
+ */
+const MASK = String.raw`*•●·xX#"'°∗＊※⁎`;
+const MASK_CLASS = `[${MASK}]`;
+const MASK_RUN = String.raw`[\s${MASK}-]*`;
+
 function hasMaskedLast4(flat: string, last4: string): boolean {
-  const maskedRe = new RegExp(`(?:[*•●·xX]{2,}[\\s*•●·xX-]*|ending\\s+in\\s+)${last4}\\b(?![.,]\\d)`, 'i');
+  const maskedRe = new RegExp(String.raw`(?:${MASK_CLASS}{2,}${MASK_RUN}|ending\s+in\s+)${last4}\b(?![.,]\d)`, 'i');
   return maskedRe.test(flat);
 }
 
@@ -48,12 +56,44 @@ function hasMaskedLast4(flat: string, last4: string): boolean {
  * Matches when the visible start and end are the start and end of `normalized` (9XXXXXXXXX).
  */
 function hasMaskedMiddlePhone(flat: string, normalized: string): boolean {
-  const re = /(?:\+?\s*63|\b0)?[\s-]*\b(9\d{2})[\s-]*[*•●·xX]{3,}[\s*•●·xX-]*(\d{2,4})\b/g;
+  const re = new RegExp(String.raw`(?:(?:\+?\s*63|\b0)[\s-]*|(?<!\d))(9\d{2})[\s-]*${MASK_CLASS}{3,}${MASK_RUN}(\d{2,4})\b`, 'g');
   let m: RegExpExecArray | null;
   while ((m = re.exec(flat)) !== null) {
     if (normalized.startsWith(m[1]) && normalized.endsWith(m[2])) return true;
   }
   return false;
+}
+
+/**
+ * The account holder's name on the receipt, for screenshots that hide the number or
+ * show only part of it (owner, 2026-12-04: "sometimes they don't show the number, sometimes
+ * just a part of the GCash number"; e.g. an HKD remittance with "Recipient Kenneth Ornoz",
+ * whose "917*****54" Tesseract read as "7**kkk 54").
+ * Full names with common misspellings (Kenneth/Keneth, Ornos/Ornoz), or GCash's masked form
+ * ("KE****H O****S", "DA**A O***S"). Keneth = GCash 0917 186 9554, Danna = 0923 290 2128.
+ */
+const SURNAME = '[O0]RN[O0][SZ5]';
+const MIDDLE = String.raw`(?:\s+[A-Z]\.?){0,2}`;
+const MASKED_MIDDLE = String.raw`(?:\s+[A-Z]${MASK_CLASS}*\.?)?`;
+const OWNER_NAMES: { who: 'Keneth' | 'Danna'; full: RegExp; masked: RegExp }[] = [
+  {
+    who: 'Keneth',
+    full: new RegExp(String.raw`\bKEN{1,2}ETH\b${MIDDLE}\s+${SURNAME}\b|\b${SURNAME},?\s+KEN{1,2}ETH\b`, 'i'),
+    masked: new RegExp(String.raw`\bKE${MASK_CLASS}{2,8}H${MASKED_MIDDLE}\s+O${MASK_CLASS}{2,8}[SZ]\b`, 'i'),
+  },
+  {
+    who: 'Danna',
+    full: new RegExp(String.raw`\bDAN{1,2}A\b${MIDDLE}\s+${SURNAME}\b|\b${SURNAME},?\s+DAN{1,2}A\b`, 'i'),
+    masked: new RegExp(String.raw`\bDA${MASK_CLASS}{1,8}A${MASKED_MIDDLE}\s+O${MASK_CLASS}{2,8}[SZ]\b`, 'i'),
+  },
+];
+
+export function findOwnerName(text: string): 'Keneth' | 'Danna' | null {
+  const flat = (text || '').replace(/\s+/g, ' ');
+  for (const n of OWNER_NAMES) {
+    if (n.full.test(flat) || n.masked.test(flat)) return n.who;
+  }
+  return null;
 }
 
 /**
@@ -154,6 +194,22 @@ export function inspectPaymentReceiver(
   }
 
   const dedupedOthers = Array.from(new Set(otherAccounts));
+
+  // 4. No other account shown, but the receipt names one of us as the recipient.
+  if (dedupedOthers.length === 0) {
+    const owner = findOwnerName(flat);
+    if (owner && !(isExclusiveMaya && owner !== 'Danna')) {
+      const channel = isExclusiveMaya ? 'Maya' : hasBank && !hasGcash ? 'Bank' : 'GCash';
+      return {
+        status: 'matched',
+        matchedAccount: `${channel} (name: ${owner})`,
+        detectedChannel: detectedChannel || channel,
+        others: [],
+        looksLikeDigitalReceipt: true,
+      };
+    }
+  }
+
   if (dedupedOthers.length > 0) {
     return {
       status: 'wrong_account',

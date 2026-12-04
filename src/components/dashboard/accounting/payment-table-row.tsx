@@ -26,6 +26,7 @@ import {
   isOwnPhoneNumberRef,
 } from '@/lib/services/payments/payment-ref-utils';
 import { FIXABLE_METHODS } from '@/lib/services/payments/payment-method-fix';
+import { AcceptReceiverDialog } from './accept-receiver-dialog';
 import type { PaymentLogItem, PaymentStatus } from '@/types/payment-log.types';
 
 function getStatusVariant(status: PaymentStatus) {
@@ -47,6 +48,7 @@ export function PaymentTableRow({
   onSaveReference,
   onRerunOcr,
   onChangeMethod,
+  onAcceptReceiver,
   isRerunningOcr,
 }: {
   payment: PaymentLogItem;
@@ -56,9 +58,11 @@ export function PaymentTableRow({
   onSaveReference: (paymentId: string, refNo: string | null) => Promise<boolean>;
   onRerunOcr: (payment: PaymentLogItem) => void;
   onChangeMethod: (payment: PaymentLogItem, method: string) => void;
+  onAcceptReceiver: (payment: PaymentLogItem, verify: boolean) => Promise<boolean>;
   isRerunningOcr: boolean;
 }) {
   const [editingRef, setEditingRef] = useState(false);
+  const [acceptOpen, setAcceptOpen] = useState(false);
   const [refDraft, setRefDraft] = useState(payment.reference_number || '');
 
   const d = new Date(payment.payment_date);
@@ -82,6 +86,8 @@ export function PaymentTableRow({
   const hasCashMismatch = isDigitalProofLoggedInPerson(payment);
   const canFixMethod = (IN_PERSON_METHODS as readonly string[]).includes(payment.payment_method);
   const isReceiverMatched = recvStatus === 'matched' && Boolean(payment.receiver_matched_account);
+  // Owner can say the money was sent to us when the proof hides our number (masked, name only, PIN slip).
+  const canAcceptReceiver = payment.status === 'Pending' && (hasWrongReceiver || hasNoReceiver) && !hasCashMismatch;
   const canRerunOcr = Boolean(
     payment.proof_url &&
       (!payment.reference_number || hasPhoneRefBug || hasWrongReceiver || hasNoReceiver || !recvStatus),
@@ -267,6 +273,16 @@ export function PaymentTableRow({
                   No Receiver
                 </Badge>
               )}
+              {canAcceptReceiver && (
+                <button
+                  type="button"
+                  className="rounded border border-emerald-400 px-1.5 py-0 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950"
+                  title="The proof hides our number but the money was sent to us"
+                  onClick={() => setAcceptOpen(true)}
+                >
+                  ✓ Sent to us
+                </button>
+              )}
               {hasCashMismatch && (
                 <Badge
                   variant="outline"
@@ -325,6 +341,12 @@ export function PaymentTableRow({
               <DropdownMenuRadioItem value="Verified">Verified</DropdownMenuRadioItem>
               <DropdownMenuRadioItem value="Rejected">Rejected</DropdownMenuRadioItem>
             </DropdownMenuRadioGroup>
+            {canAcceptReceiver && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => setAcceptOpen(true)}>Sent to us (accept)…</DropdownMenuItem>
+              </>
+            )}
             {canFixMethod && (
               <>
                 <DropdownMenuSeparator />
@@ -340,6 +362,15 @@ export function PaymentTableRow({
             )}
           </DropdownMenuContent>
         </DropdownMenu>
+        {canAcceptReceiver && (
+          <AcceptReceiverDialog
+            payment={payment}
+            open={acceptOpen}
+            onOpenChange={setAcceptOpen}
+            wrongAccount={hasWrongReceiver}
+            onAccept={onAcceptReceiver}
+          />
+        )}
       </TableCell>
     </TableRow>
   );

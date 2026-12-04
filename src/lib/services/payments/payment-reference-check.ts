@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { staffRolesOf } from '@/lib/auth/staff-roles';
 import { inspectPaymentReceiver, type ReceiverCheckStatus } from './official-accounts';
+import { RECEIVER_ACCEPTED_MARK } from './payment-receiver-accept';
 
 /**
  * Runs after OCR reads a screenshot's GCash reference (owner, 2026-11-04):
@@ -198,6 +199,11 @@ export async function checkReceiver(
       );
     }
     return { status: 'cash_mismatch', matchedAccount: res.matchedAccount };
+  }
+
+  // An owner already looked at the proof and said it was sent to us: don't flag it again.
+  if ((payment.notes || '').includes(RECEIVER_ACCEPTED_MARK)) {
+    return { status: 'matched', matchedAccount: null };
   }
 
   if (res.status === 'matched') {

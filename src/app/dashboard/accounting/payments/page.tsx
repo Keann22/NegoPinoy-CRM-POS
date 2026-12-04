@@ -183,6 +183,7 @@ export default function PaymentsPage() {
             onSaveReference={log.updateReference}
             onRerunOcr={log.rerunOcr}
             onChangeMethod={log.changeMethod}
+            onAcceptReceiver={log.acceptReceiver}
             rerunningOcrId={log.rerunningOcrId}
           />
 

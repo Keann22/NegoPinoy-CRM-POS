@@ -303,6 +303,41 @@ export function usePaymentsLog(enabled: boolean) {
     [rerunOcr, toast],
   );
 
+  /** Owner looked at the proof: it was sent to us (masked number, name only, PIN slip). Clears the flag. */
+  const acceptReceiver = useCallback(
+    async (payment: PaymentLogItem, verify: boolean) => {
+      setIsMutating(true);
+      try {
+        const res = await fetch('/api/payments/manage', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'accept_receiver', paymentId: payment.id, verify }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to accept the payment.');
+        const order = `#${(payment.order_id || '').slice(0, 7).toUpperCase()}`;
+        toast({
+          title: verify ? 'Accepted and Verified' : 'Accepted',
+          description: verify
+            ? `${order}: marked as sent to us and verified.`
+            : `${order}: marked as sent to us. Still Pending until you check it against the statement.`,
+        });
+        await fetchPayments();
+        return true;
+      } catch (err: unknown) {
+        toast({
+          variant: 'destructive',
+          title: 'Could Not Accept',
+          description: err instanceof Error ? err.message : String(err),
+        });
+        return false;
+      } finally {
+        setIsMutating(false);
+      }
+    },
+    [fetchPayments, toast],
+  );
+
   const confirmStatementMatches = useCallback(
     async (candidates: StatementDateAmountCandidate[]) => {
       if (candidates.length === 0) return false;
@@ -375,6 +410,7 @@ export function usePaymentsLog(enabled: boolean) {
     updateReference,
     rerunOcr,
     changeMethod,
+    acceptReceiver,
     confirmStatementMatches,
     refresh: fetchPayments,
   };
