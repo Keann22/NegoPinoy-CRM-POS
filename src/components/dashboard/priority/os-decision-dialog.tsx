@@ -17,14 +17,17 @@ const EXPLAIN: Record<OsDecision, string> = {
 };
 
 interface Props {
-  row: PriorityRow | null;
+  row: Pick<PriorityRow, 'id' | 'customerName'> | null;
+  action?: never;
   item: MissingItem | null;
   onClose: () => void;
   onSaved: () => void;
+  /** Optional shortcut on the Order Detail page to open Edit Order directly. */
+  onOpenEdit?: () => void;
 }
 
 /** Sales' answer for one OS item: wait, send the rest (item to follow), or remove it. */
-export function OsDecisionDialog({ row, item, onClose, onSaved }: Props) {
+export function OsDecisionDialog({ row, item, onClose, onSaved, onOpenEdit }: Props) {
   const { toast } = useToast();
   const [decision, setDecision] = useState<OsDecision | ''>('');
   const [note, setNote] = useState('');
@@ -75,7 +78,11 @@ export function OsDecisionDialog({ row, item, onClose, onSaved }: Props) {
 
         {needsEdit ? (
           <div className="space-y-2 text-sm">
-            <p>Saved. Open the order, tap <b>Edit</b>, and remove {item.qty}× {item.name} (or lower its quantity). The warehouse can then pack the rest.</p>
+            <p>
+              {onOpenEdit
+                ? `Saved. Tap Edit order below and remove ${item.qty}× ${item.name} (or lower its quantity). The warehouse can then pack the rest.`
+                : `Saved. Open the order, tap Edit, and remove ${item.qty}× ${item.name} (or lower its quantity). The warehouse can then pack the rest.`}
+            </p>
             {decision === 'carry_over' && <p className="text-muted-foreground">It is saved as &quot;to follow&quot; on the customer — no need to tick it again in Edit Order.</p>}
           </div>
         ) : (
@@ -100,7 +107,11 @@ export function OsDecisionDialog({ row, item, onClose, onSaved }: Props) {
           {needsEdit ? (
             <>
               <Button variant="outline" onClick={onClose}>Later</Button>
-              <Button asChild><Link href={`/dashboard/orders/${row.id}`}>Open order #{shortId}</Link></Button>
+              {onOpenEdit ? (
+                <Button onClick={() => { onClose(); onOpenEdit(); }}>Edit order</Button>
+              ) : (
+                <Button asChild><Link href={`/dashboard/orders/${row.id}`}>Open order #{shortId}</Link></Button>
+              )}
             </>
           ) : (
             <>

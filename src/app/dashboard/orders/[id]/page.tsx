@@ -246,7 +246,14 @@ export default function OrderDetailPage() {
 
       <OrderBoxesSummary boxesConfig={order.boxes_config} trackingNumber={order.tracking_number} />
 
-      <OrderItemsCard orderId={order.id} orderStatus={order.orderStatus} items={rawItems} />
+      <OrderItemsCard
+        orderId={order.id}
+        orderStatus={order.orderStatus}
+        items={rawItems}
+        customerName={customer?.fullName ?? null}
+        onEditOrder={canEdit ? () => setIsEditOpen(true) : undefined}
+        onOrderChanged={refetch}
+      />
 
       <div className="grid gap-6 md:grid-cols-5">
         <Card className="md:col-span-3">

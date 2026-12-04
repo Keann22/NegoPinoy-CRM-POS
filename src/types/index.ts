@@ -33,3 +33,4 @@ export * from './sales-performance.types';
 export * from './pdd-receiving.types';
 export * from './payment-audit.types';
 export * from './snap-receipt.types';
+export * from './order-priority-status.types';

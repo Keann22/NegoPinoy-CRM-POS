@@ -1,61 +1,208 @@
 'use client';
 
-import { useState } from 'react';
-import { format } from 'date-fns';
+import { useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { AlertCircle, PackageX, CheckCircle2, Info } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Clock, PackageCheck } from 'lucide-react';
+import { cn } from '@/lib/utils';
 import { useOrderItemsStatus, type EnrichedOrderItem } from '@/hooks/useOrderItemsStatus';
-import type { OrderItem, OrderStatus } from '@/types';
+import { useOrderPriorityStatus } from '@/hooks/useOrderPriorityStatus';
+import { OrderItemPriorityBadges } from '@/components/dashboard/orders/order-item-priority-badges';
+import { OrderItemIssueDialog } from '@/components/dashboard/orders/order-item-issue-dialog';
+import { OsDecisionDialog } from '@/components/dashboard/priority/os-decision-dialog';
+import { OS_DECISIONS, OWNER_LABELS, STEP_LABELS } from '@/lib/priority/priority-rules';
+import {
+  MISSING_STATE_BADGE_STYLE,
+  PRIORITY_OWNER_STYLE,
+  formatMissingStateDetail,
+  formatPriorityDueBadge,
+  matchMissingForOrderItem,
+} from '@/lib/priority/priority-item-display';
 import { PRICE_TYPE_LABELS } from '@/lib/pricing';
+import type { OrderItem, OrderMissingItemStatus, OrderStatus } from '@/types';
 
 interface OrderItemsCardProps {
   orderId: string;
   orderStatus: OrderStatus | undefined;
   items: OrderItem[];
+  customerName?: string | null;
+  onEditOrder?: () => void;
+  onOrderChanged?: () => void;
 }
 
-export function OrderItemsCard({ orderId, orderStatus, items }: OrderItemsCardProps) {
-  const { enrichedItems, problemCount, reportedCount } = useOrderItemsStatus(orderId, orderStatus, items);
+export function OrderItemsCard({
+  orderId,
+  orderStatus,
+  items,
+  customerName,
+  onEditOrder,
+  onOrderChanged,
+}: OrderItemsCardProps) {
+  const {
+    enrichedItems,
+    problemCount,
+    reportedCount,
+    refetch: refetchItems,
+  } = useOrderItemsStatus(orderId, orderStatus, items);
+  const { priorityStatus, refetchPriority } = useOrderPriorityStatus(
+    orderId,
+    orderStatus === 'Picked (with issue)' || reportedCount > 0
+  );
+
   const [activeItem, setActiveItem] = useState<EnrichedOrderItem | null>(null);
+  const [decideItem, setDecideItem] = useState<OrderMissingItemStatus | null>(null);
+
+  const missingByItemId = useMemo(() => {
+    const missing = priorityStatus?.missing || [];
+    const map = new Map<string, OrderMissingItemStatus[]>();
+    const matchedIds = new Set<string>();
+    for (const item of enrichedItems) {
+      const matched = matchMissingForOrderItem(item, missing);
+      if (matched.length > 0) {
+        map.set(item.id, matched);
+        matched.forEach((m) => matchedIds.add(m.productId));
+      }
+    }
+    const unmatched = missing.filter((m) => !matchedIds.has(m.productId));
+    return { map, unmatched };
+  }, [enrichedItems, priorityStatus?.missing]);
+
+  const activeMissing = activeItem ? missingByItemId.map.get(activeItem.id) || [] : [];
+  const hasAnyIssueBanner =
+    problemCount > 0 ||
+    orderStatus === 'Picked (with issue)' ||
+    (priorityStatus?.missing.length ?? 0) > 0;
+  const dueBadge = priorityStatus
+    ? formatPriorityDueBadge(priorityStatus.dueAt, priorityStatus.daysLate)
+    : null;
+  const canDecide = Boolean(priorityStatus?.canDecide);
+  const eventsReady = Boolean(priorityStatus?.eventsReady);
 
   return (
     <Card>
       <CardHeader>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle>Order Items</CardTitle>
-          {items.length > 0 && (
-            problemCount > 0 || orderStatus === 'Picked (with issue)' ? (
+          {items.length > 0 &&
+            (hasAnyIssueBanner ? (
               <Badge variant="destructive" className="flex items-center gap-1.5">
                 <AlertCircle className="h-3.5 w-3.5" />
-                {problemCount > 0 ? `${problemCount} item${problemCount > 1 ? 's' : ''} need${problemCount > 1 ? '' : 's'} attention` : 'Order has reported issue'}
+                {problemCount > 0
+                  ? `${problemCount} item${problemCount > 1 ? 's' : ''} need${problemCount > 1 ? '' : 's'} attention`
+                  : 'Order has reported issue'}
               </Badge>
             ) : (
-              <Badge variant="outline" className="flex items-center gap-1.5 border-emerald-300 text-emerald-700">
+              <Badge
+                variant="outline"
+                className="flex items-center gap-1.5 border-emerald-300 text-emerald-700"
+              >
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 All items in stock
               </Badge>
-            )
-          )}
+            ))}
         </div>
       </CardHeader>
       <CardContent>
-        {(problemCount > 0 || orderStatus === 'Picked (with issue)') && (
-          <div className="mb-4 flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-            <p>
-              {problemCount > 0
-                ? `This order is being held on ${problemCount} item${problemCount > 1 ? 's' : ''}.`
-                : 'This order was flagged with an issue during picking.'}
-              {reportedCount > 0
-                ? ` ${reportedCount} ${reportedCount > 1 ? 'have' : 'has'} a reported inventory issue — click "View issue" to see why it isn't shipping yet.`
-                : ' The flagged item(s) are currently out of stock.'}
-            </p>
+        {hasAnyIssueBanner && (
+          <div className="mb-4 space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-100">
+            {priorityStatus?.step && priorityStatus?.owner && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={cn(
+                    'rounded px-2 py-0.5 text-xs font-semibold',
+                    PRIORITY_OWNER_STYLE[priorityStatus.owner]
+                  )}
+                >
+                  {OWNER_LABELS[priorityStatus.owner]}
+                </span>
+                <span className="font-semibold">{STEP_LABELS[priorityStatus.step]}</span>
+                {dueBadge && (
+                  <Badge
+                    variant={dueBadge.tone === 'late' ? 'destructive' : 'outline'}
+                    className={cn(
+                      'gap-1 text-xs',
+                      dueBadge.tone === 'today' &&
+                        'border-amber-500 text-amber-700 dark:text-amber-300'
+                    )}
+                  >
+                    <Clock className="h-3 w-3" />
+                    {dueBadge.text}
+                  </Badge>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-start gap-2 text-xs text-amber-800 dark:text-amber-200">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <p>
+                {problemCount > 0
+                  ? `This order is being held on ${problemCount} item${problemCount > 1 ? 's' : ''}.`
+                  : priorityStatus?.step === 'recheck'
+                  ? 'Order status says Picked (with issue), but all item issue reports are closed. Warehouse should re-pick to confirm.'
+                  : 'This order was flagged with an issue during picking.'}
+                {reportedCount > 0 &&
+                  ` ${reportedCount} ${reportedCount > 1 ? 'have' : 'has'} a reported inventory issue — see status and comments below.`}
+              </p>
+            </div>
+
+            {missingByItemId.unmatched.length > 0 && (
+              <div className="space-y-1.5 border-t border-amber-200/80 pt-2 dark:border-amber-800/80">
+                <p className="text-xs font-semibold">Other flagged OS items on this order:</p>
+                <ul className="space-y-1.5">
+                  {missingByItemId.unmatched.map((m) => (
+                    <li
+                      key={m.productId}
+                      className="flex flex-wrap items-center gap-1.5 rounded bg-background/80 px-2 py-1.5 text-xs text-foreground"
+                    >
+                      <span className="font-medium">
+                        {m.qty}× {m.name}
+                      </span>
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          'text-[11px] font-semibold border',
+                          MISSING_STATE_BADGE_STYLE[m.state]
+                        )}
+                      >
+                        {formatMissingStateDetail(m)}
+                      </Badge>
+                      <Badge variant="outline" className="gap-1 text-[11px]">
+                        <PackageCheck className="h-3 w-3" />
+                        {m.hasEnoughShelfStock
+                          ? `Has stock (${m.shelfStock} on shelf)`
+                          : m.hasPartialShelfStock
+                          ? `${m.shelfStock} of ${m.qty} on shelf`
+                          : '0 on shelf'}
+                      </Badge>
+                      {m.decision && (
+                        <span className="text-muted-foreground">
+                          · {OS_DECISIONS[m.decision.kind]}
+                          {m.decision.byName ? ` (${m.decision.byName}` : ''}
+                          {m.decision.note ? `: “${m.decision.note}”` : ''}
+                          {m.decision.byName ? ')' : ''}
+                        </span>
+                      )}
+                      {canDecide && eventsReady && (m.state === 'decide' || m.decision) && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={m.state === 'decide' ? 'default' : 'outline'}
+                          className="h-6 px-2 text-xs"
+                          onClick={() => setDecideItem(m)}
+                        >
+                          {m.state === 'decide' ? 'Decide' : 'Change'}
+                        </Button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         )}
+
         <Table>
           <TableHeader>
             <TableRow>
@@ -68,157 +215,114 @@ export function OrderItemsCard({ orderId, orderStatus, items }: OrderItemsCardPr
             </TableRow>
           </TableHeader>
           <TableBody>
-            {enrichedItems.length > 0 ? enrichedItems.map(item => (
-              <TableRow
-                key={item.id}
-                className={
-                  item.severity === 2 ? 'bg-red-50/60 hover:bg-red-50'
-                  : item.severity === 1 ? 'bg-amber-50/60 hover:bg-amber-50'
-                  : undefined
-                }
-              >
-                <TableCell className="font-medium">{item.productName}</TableCell>
-                <TableCell>
-                  <ItemStatusCell item={item} onViewIssue={() => setActiveItem(item)} />
+            {enrichedItems.length > 0 ? (
+              enrichedItems.map((item) => {
+                const itemMissing = missingByItemId.map.get(item.id) || [];
+                const isIssueRow = item.severity === 2 || itemMissing.length > 0;
+                return (
+                  <TableRow
+                    key={item.id}
+                    className={
+                      isIssueRow
+                        ? 'bg-red-50/60 hover:bg-red-50 dark:bg-red-950/20 dark:hover:bg-red-950/30'
+                        : item.severity === 1
+                        ? 'bg-amber-50/60 hover:bg-amber-50 dark:bg-amber-950/20 dark:hover:bg-amber-950/30'
+                        : undefined
+                    }
+                  >
+                    <TableCell className="font-medium align-top">{item.productName}</TableCell>
+                    <TableCell className="align-top">
+                      {isIssueRow ? (
+                        <OrderItemPriorityBadges
+                          item={item}
+                          missingEntries={itemMissing}
+                          canDecide={canDecide}
+                          eventsReady={eventsReady}
+                          onDecide={(m) => setDecideItem(m)}
+                          onEditOrder={onEditOrder}
+                          onViewIssue={() => setActiveItem(item)}
+                        />
+                      ) : item.severity === 1 ? (
+                        <Badge
+                          variant="outline"
+                          className="flex w-fit items-center gap-1 border-amber-300 bg-amber-100 text-amber-800"
+                        >
+                          <AlertCircle className="h-3 w-3" /> Out of stock
+                        </Badge>
+                      ) : (
+                        <Badge
+                          variant="outline"
+                          className="flex w-fit items-center gap-1 border-emerald-200 text-emerald-700"
+                        >
+                          <CheckCircle2 className="h-3 w-3" /> In stock
+                        </Badge>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-center align-top">{item.quantity}</TableCell>
+                    <TableCell className="text-right align-top">
+                      ₱{(item.sellingPriceAtSale || 0).toFixed(2)}
+                      {item.priceType && (
+                        <p
+                          className={`text-[11px] ${
+                            item.priceType === 'custom' ? 'text-amber-600' : 'text-muted-foreground'
+                          }`}
+                          title={
+                            item.priceType === 'custom'
+                              ? `${item.priceOverrideReason || 'No reason given'}${
+                                  item.priceOverrideBy ? ` — set by ${item.priceOverrideBy}` : ''
+                                }`
+                              : undefined
+                          }
+                        >
+                          {PRICE_TYPE_LABELS[item.priceType]} price
+                        </p>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-right text-destructive align-top">
+                      - ₱{(item.discount || 0).toFixed(2)}
+                    </TableCell>
+                    <TableCell className="text-right font-medium align-top">
+                      ₱
+                      {(
+                        ((item.sellingPriceAtSale || 0) - (item.discount || 0)) *
+                        (item.quantity || 1)
+                      ).toFixed(2)}
+                    </TableCell>
+                  </TableRow>
+                );
+              })
+            ) : (
+              <TableRow>
+                <TableCell colSpan={6} className="h-24 text-center">
+                  No items found for this order.
                 </TableCell>
-                <TableCell className="text-center">{item.quantity}</TableCell>
-                <TableCell className="text-right">
-                  ₱{(item.sellingPriceAtSale || 0).toFixed(2)}
-                  {item.priceType && (
-                    <p
-                      className={`text-[11px] ${item.priceType === 'custom' ? 'text-amber-600' : 'text-muted-foreground'}`}
-                      title={item.priceType === 'custom' ? `${item.priceOverrideReason || 'No reason given'}${item.priceOverrideBy ? ` — set by ${item.priceOverrideBy}` : ''}` : undefined}
-                    >
-                      {PRICE_TYPE_LABELS[item.priceType]} price
-                    </p>
-                  )}
-                </TableCell>
-                <TableCell className="text-right text-destructive">- ₱{(item.discount || 0).toFixed(2)}</TableCell>
-                <TableCell className="text-right font-medium">₱{(((item.sellingPriceAtSale || 0) - (item.discount || 0)) * (item.quantity || 1)).toFixed(2)}</TableCell>
               </TableRow>
-            )) : (
-              <TableRow><TableCell colSpan={6} className="h-24 text-center">No items found for this order.</TableCell></TableRow>
             )}
           </TableBody>
         </Table>
       </CardContent>
 
-      <ItemIssueDialog item={activeItem} onClose={() => setActiveItem(null)} />
+      <OrderItemIssueDialog
+        item={activeItem}
+        missingEntries={activeMissing}
+        canDecide={canDecide}
+        eventsReady={eventsReady}
+        onDecide={(m) => setDecideItem(m)}
+        onEditOrder={onEditOrder}
+        onClose={() => setActiveItem(null)}
+      />
+
+      <OsDecisionDialog
+        row={decideItem ? { id: orderId, customerName: customerName ?? null } : null}
+        item={decideItem}
+        onClose={() => setDecideItem(null)}
+        onSaved={() => {
+          refetchPriority();
+          refetchItems();
+          onOrderChanged?.();
+        }}
+        onOpenEdit={onEditOrder}
+      />
     </Card>
-  );
-}
-
-function ItemStatusCell({ item, onViewIssue }: { item: EnrichedOrderItem; onViewIssue: () => void }) {
-  if (item.severity === 2) {
-    return (
-      <div className="flex items-center gap-2">
-        <Badge variant="destructive" className="flex items-center gap-1">
-          <PackageX className="h-3 w-3" />
-          {item.hasComponentIssue ? 'Missing component' : 'Issue reported'}
-        </Badge>
-        <Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={onViewIssue}>
-          View issue
-        </Button>
-      </div>
-    );
-  }
-  if (item.severity === 1) {
-    return (
-      <Badge variant="outline" className="flex w-fit items-center gap-1 border-amber-300 bg-amber-100 text-amber-800">
-        <AlertCircle className="h-3 w-3" /> Out of stock
-      </Badge>
-    );
-  }
-  return (
-    <Badge variant="outline" className="flex w-fit items-center gap-1 border-emerald-200 text-emerald-700">
-      <CheckCircle2 className="h-3 w-3" /> In stock
-    </Badge>
-  );
-}
-
-function ItemIssueDialog({ item, onClose }: { item: EnrichedOrderItem | null; onClose: () => void }) {
-  const issues = item?.issues && item.issues.length > 0
-    ? item.issues
-    : item?.issue
-    ? [item.issue]
-    : [];
-
-  return (
-    <Dialog open={!!item} onOpenChange={(o) => { if (!o) onClose(); }}>
-      <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <PackageX className="h-5 w-5 text-red-600" />
-            Inventory Issue
-          </DialogTitle>
-        </DialogHeader>
-        {item && (
-          <div className="space-y-4">
-            <div>
-              <p className="text-sm font-semibold">{item.productName}</p>
-              <p className="text-xs text-muted-foreground">Ordered quantity: {item.quantity}</p>
-            </div>
-
-            {issues.length > 0 ? (
-              issues.map((issue, idx) => (
-                <div key={issue.id || idx} className="space-y-3 rounded-lg border p-3">
-                  {issue.isComponentIssue && (
-                    <div className="flex items-center gap-2 text-xs font-semibold text-destructive">
-                      <PackageX className="h-3.5 w-3.5" />
-                      <span>Missing Component: {issue.componentName || issue.product_name}</span>
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-2 gap-3 rounded-md border bg-muted/30 p-2.5 text-xs">
-                    {issue.out_of_stock_qty != null && (
-                      <div>
-                        <p className="text-muted-foreground">Reported short</p>
-                        <p className="font-semibold text-red-600">{issue.out_of_stock_qty} unit{issue.out_of_stock_qty > 1 ? 's' : ''}</p>
-                      </div>
-                    )}
-                    <div>
-                      <p className="text-muted-foreground">Reported by</p>
-                      <p className="font-medium">{issue.reported_by_name || 'System'}</p>
-                    </div>
-                    <div className="col-span-2">
-                      <p className="text-muted-foreground">Reported on</p>
-                      <p className="font-medium">{format(new Date(issue.created_at), 'MMM d, h:mm a')}</p>
-                    </div>
-                  </div>
-
-                  {issue.messages && issue.messages.length > 0 ? (
-                    <div>
-                      <p className="mb-2 text-xs font-semibold text-muted-foreground">Issue discussion</p>
-                      <div className="max-h-48 space-y-2 overflow-y-auto rounded-md border p-2.5">
-                        {issue.messages.map(msg => {
-                          const isSales = msg.sender_role === 'sales';
-                          return (
-                            <div key={msg.id} className={`flex flex-col ${isSales ? 'items-end' : 'items-start'}`}>
-                              <span className="mb-0.5 text-[10px] text-muted-foreground">
-                                {msg.sender_name || (isSales ? 'Sales' : 'Picker')}
-                              </span>
-                              <div className={`max-w-[90%] whitespace-pre-wrap rounded-lg p-2 text-xs shadow-sm ${isSales ? 'rounded-tr-none bg-indigo-600 text-white' : 'rounded-tl-none border bg-white text-slate-800'}`}>
-                                {msg.message}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ) : (
-                    <p className="text-xs text-muted-foreground">No discussion has been added to this issue yet.</p>
-                  )}
-                </div>
-              ))
-            ) : (
-              <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-                <Info className="mt-0.5 h-4 w-4 shrink-0" />
-                <p>This item is currently out of stock, but no one has filed an inventory issue for it yet.</p>
-              </div>
-            )}
-          </div>
-        )}
-      </DialogContent>
-    </Dialog>
   );
 }
