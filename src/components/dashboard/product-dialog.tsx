@@ -16,6 +16,7 @@ import { ProductVariationsSection } from './products/ProductVariationsSection';
 import { DuplicateProductAlert } from './products/DuplicateProductAlert';
 import { useProductDialog, type ProductDialogProps, type CreateProps, type EditProps } from '@/hooks/useProductDialog';
 import { ProductPricingFields, ProductPriceHistory } from './products/ProductPricingFields';
+import { ProductSpecsFields } from './products/ProductSpecsFields';
 
 export function ProductDialog(props: ProductDialogProps) {
   const {
@@ -148,6 +149,23 @@ export function ProductDialog(props: ProductDialogProps) {
                   <FormMessage />
                 </FormItem>
               )} />
+
+              <div className="space-y-3 rounded-lg border p-4">
+                <div>
+                  <p className="text-sm font-semibold">Product Specifications (Optional)</p>
+                  <p className="text-xs text-muted-foreground">
+                    Helps the Sales Chatbot answer buyer questions about size, material, and stove compatibility.
+                  </p>
+                </div>
+                <ProductSpecsFields
+                  value={form.watch('specs') || {}}
+                  onChange={(next) => form.setValue('specs', next, { shouldDirty: true })}
+                  category={form.watch('categoryId')}
+                  productName={form.watch('name')}
+                  sharedOnly={isEdit ? Boolean((displayProduct as FormattedProduct)?.children?.length) : hasVariations}
+                  compact
+                />
+              </div>
 
               {isEdit && (
                 <div className="grid grid-cols-2 gap-4 rounded-lg border p-4">

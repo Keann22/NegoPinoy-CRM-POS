@@ -7,6 +7,7 @@ import { useState, useEffect } from "react";
 import { useRoleCheck } from "@/hooks/useRoleCheck";
 import { getUnitShelfForProduct } from "@/lib/services/inventory/unit-shelf-service";
 import { warehouseLabel } from "@/lib/warehouse-labels";
+import { hasProductSpecs, normalizeProductSpecs } from "@/lib/product-specs";
 
 interface ViewProductDetailsDialogProps {
   product: FormattedProduct | null;
@@ -146,6 +147,32 @@ export function ViewProductDetailsDialog({ product, open, onOpenChange }: ViewPr
               </div>
             </div>
           )}
+
+          {hasProductSpecs(product.specs) && (() => {
+            const s = normalizeProductSpecs(product.specs)!;
+            const rows = [
+              ['Size / Dimensions', s.size],
+              ['Capacity', s.capacity],
+              ['Material & Thickness', s.material],
+              ['Stove Compatibility', s.stove],
+              ["What's Included", s.includes],
+              ['Best For', s.bestFor],
+              ['Notes', s.notes],
+            ].filter(([, val]) => Boolean(val));
+            return (
+              <div>
+                <h4 className="text-sm font-medium text-muted-foreground mb-2">Specifications</h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-md border bg-muted/30 p-3 text-xs">
+                  {rows.map(([label, val]) => (
+                    <div key={label} className={label === 'Notes' ? 'sm:col-span-2' : ''}>
+                      <span className="text-muted-foreground block">{label}</span>
+                      <span className="font-medium text-foreground">{val}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
 
           <div>
               <h4 className="text-sm font-medium text-muted-foreground mb-2">Description</h4>

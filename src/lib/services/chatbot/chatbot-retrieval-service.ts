@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { MatchedFaqItem, MatchedProductContext, PastAnswerExample, ProductAvailabilityStatus } from '@/types';
+import type { MatchedFaqItem, MatchedProductContext, PastAnswerExample, ProductAvailabilityStatus, ProductSpecs } from '@/types';
+import { formatProductSpecsLine } from '@/lib/product-specs';
 import { shelfNumberOf } from '@/lib/services/inventory/shelf-stock-service';
 import { embedImageBase64, embedImageUrl, toPgVector } from '@/lib/services/product-image-embedding-service';
 import { listActiveFlags } from '@/lib/services/supplier-stock/supplier-flag-service';
@@ -11,10 +12,18 @@ import { extractSearchKeywords, namesAProduct, scoreProductText, sizesIn, stripS
 
 // Hard confidentiality wall: NEVER select initial_unit_cost, supplier_id, or supplier_pricing here.
 const SAFE_PRODUCT_COLUMNS =
-  'id, parent_id, name, variant_name, category, description, selling_price, sale_price, is_on_sale, installment_price, shelf_stock, stock_level, images';
+  'id, parent_id, name, variant_name, category, description, specs, selling_price, sale_price, is_on_sale, installment_price, shelf_stock, stock_level, images';
 
 
 export type { CustomerOrderContextItem, RetrievedCustomerProfile } from './chatbot-customer-context';
+
+/** Staff-entered specs first (sizes, material, stove), then the description, shortened when specs exist. */
+function specsAndDescription(specs: ProductSpecs | null, description: string | null): string | null {
+  const specsLine = formatProductSpecsLine(specs);
+  const desc = description ? description.replace(/\s+/g, ' ').trim() : '';
+  if (!specsLine) return desc ? desc.slice(0, 220) : null;
+  return desc ? `${specsLine} | ${desc.slice(0, 160)}` : specsLine;
+}
 
 export interface RetrievedChatbotContext {
   customer: RetrievedCustomerProfile | null;
@@ -33,6 +42,7 @@ interface RawSafeProduct {
   variant_name: string | null;
   category: string | null;
   description: string | null;
+  specs: ProductSpecs | null;
   selling_price: number | null;
   sale_price: number | null;
   is_on_sale: boolean | null;
@@ -216,7 +226,7 @@ async function searchProductsForInquiry(
       altProductNames: flag?.altProductNames ?? [],
       newPrice: flag?.newPrice ?? null,
       checkAgainOn: flag?.checkAgainOn ?? null,
-      descriptionSnippet: r.description ? r.description.replace(/\s+/g, ' ').trim().slice(0, 220) : null,
+      descriptionSnippet: specsAndDescription(r.specs, r.description),
       matchSource: src.source,
       similarity: src.similarity,
     };

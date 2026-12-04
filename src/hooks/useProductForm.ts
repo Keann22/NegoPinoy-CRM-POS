@@ -21,6 +21,15 @@ export const productSchema = z.object({
   sku: z.string().trim().optional(),
   shelfLocation: z.string().optional(),
   description: z.string().optional(),
+  specs: z.object({
+    size: z.string().nullish(),
+    capacity: z.string().nullish(),
+    material: z.string().nullish(),
+    stove: z.string().nullish(),
+    includes: z.string().nullish(),
+    bestFor: z.string().nullish(),
+    notes: z.string().nullish(),
+  }).nullish(),
   categoryId: z.string().optional(),
   images: z.custom<File[]>().optional(),
   sellingPrice: z.coerce.number().min(0, "Selling price must be positive").optional().default(0),
@@ -45,6 +54,8 @@ export const productSchema = z.object({
     sellingPrice: z.coerce.number().min(0, "Price must be positive"),
     unitCost: z.coerce.number().min(0, "Cost must be positive").optional(),
     quantityOnHand: z.coerce.number().int().min(0),
+    specSize: z.string().optional(),
+    specCapacity: z.string().optional(),
     images: z.custom<File[]>().optional(),
   })).optional().default([]),
   // Which new variation takes over the open orders/purchases/stock when a
@@ -84,7 +95,7 @@ export function useProductFormSetup() {
   const form = useForm<ProductFormValues>({
     resolver: zodResolver(productSchema),
     defaultValues: { 
-      name: '', sku: '', shelfLocation: '', description: '', categoryId: '', 
+      name: '', sku: '', shelfLocation: '', description: '', specs: {}, categoryId: '', 
       images: [], sellingPrice: 0, isOnSale: false, salePrice: undefined, quantityOnHand: 0, supplierPricing: [],
       hasVariations: false, variations: [], assemblyRecipe: []
     },

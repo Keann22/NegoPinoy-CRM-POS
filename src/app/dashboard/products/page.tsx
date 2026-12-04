@@ -10,6 +10,8 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Input } from '@/components/ui/input';
+import Link from 'next/link';
+import { Ruler } from 'lucide-react';
 import { AddProductDialog, EditProductDialog } from '@/components/dashboard/product-dialog';
 import { BulkUploadProductsDialog } from '@/components/dashboard/bulk-upload-products-dialog';
 import { ReservedStockDialog } from '@/components/dashboard/reserved-stock-dialog';
@@ -86,7 +88,13 @@ export default function ProductsPage() {
             </CardDescription>
           </div>
           {canManageProducts && (
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
+              <Button asChild variant="outline">
+                <Link href="/dashboard/products/specs">
+                  <Ruler className="mr-2 h-4 w-4" />
+                  Product Specs
+                </Link>
+              </Button>
               <BulkUploadProductsDialog />
               <AddProductDialog onProductAdded={refetch} />
             </div>

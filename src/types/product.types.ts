@@ -44,7 +44,79 @@ export type Product = {
   initial_unit_cost?: number;
   shelf_location?: string;
   stock_level?: number;
+  specs?: ProductSpecs | null;
+  specs_updated_at?: string | null;
+  specs_updated_by?: string | null;
+  is_induction_ready?: boolean | null;
 };
+
+export interface ProductSpecs {
+  size?: string | null;
+  capacity?: string | null;
+  material?: string | null;
+  stove?: string | null;
+  includes?: string | null;
+  bestFor?: string | null;
+  notes?: string | null;
+}
+
+export interface ProductSpecsVariantRow {
+  id: string;
+  name: string;
+  variantName: string | null;
+  sku: string | null;
+  sellingPrice: number;
+  shelfStock: number;
+  image: string | null;
+  specs: ProductSpecs | null;
+  specsUpdatedAt: string | null;
+  specsUpdatedBy: string | null;
+  isInductionReady: boolean | null;
+}
+
+export interface ProductSpecsFamilyRow {
+  id: string;
+  name: string;
+  category: string | null;
+  image: string | null;
+  orderLines90d: number;
+  totalQty90d: number;
+  rank90d: number | null;
+  specs: ProductSpecs | null;
+  specsUpdatedAt: string | null;
+  specsUpdatedBy: string | null;
+  isComplete: boolean;
+  variantsFilledCount: number;
+  variants: ProductSpecsVariantRow[];
+}
+
+export interface ProductSpecsQueueSummary {
+  top50Done: number;
+  top50Total: number;
+  catalogDone: number;
+  catalogTotal: number;
+  variantsFilled: number;
+  variantsTotal: number;
+}
+
+export interface ProductSpecsQueueResponse {
+  families: ProductSpecsFamilyRow[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+  summary: ProductSpecsQueueSummary;
+  categories: string[];
+}
+
+export interface SaveFamilySpecsPayload {
+  familyId: string;
+  sharedSpecs: ProductSpecs;
+  applySharedToVariants?: boolean;
+  variants?: Array<{
+    id: string;
+    specs: ProductSpecs;
+  }>;
+}
 
 /** A single component entry in a bundle/assembly recipe. */
 export type AssemblyRecipeItem = {

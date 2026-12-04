@@ -30,6 +30,7 @@ import {
   Printer,
   Receipt,
   Repeat,
+  Ruler,
   ShieldAlert,
   ShieldCheck,
   ShoppingCart,
@@ -121,6 +122,7 @@ export function buildDashboardNavLinks(opts: {
   links.push({ href: '/dashboard/pack', label: 'Packer App', icon: Package });
 
   if (isManagement || isInventory) {
+    links.push({ href: '/dashboard/products/specs', label: 'Product Specs', icon: Ruler });
     links.push({ href: '/dashboard/inventory/recount', label: 'Recount', icon: ListChecks });
     links.push({ href: '/dashboard/inventory/my-activity', label: 'My Activity', icon: History });
     links.push({ href: '/dashboard/categories', label: 'Categories', icon: ListChecks });

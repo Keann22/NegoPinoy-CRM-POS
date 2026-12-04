@@ -101,6 +101,12 @@ export function ProductVariationsSection({
             <FormField control={form.control} name={`variations.${index}.quantityOnHand`} render={({ field: f }) => (
               <FormItem><FormLabel>Initial Stock</FormLabel><FormControl><Input type="number" {...f} /></FormControl><FormMessage /></FormItem>
             )} />
+            <FormField control={form.control} name={`variations.${index}.specSize`} render={({ field: f }) => (
+              <FormItem><FormLabel>Size / Dimensions (Optional)</FormLabel><FormControl><Input placeholder="e.g., 34cm x 36cm H" {...f} /></FormControl><FormMessage /></FormItem>
+            )} />
+            <FormField control={form.control} name={`variations.${index}.specCapacity`} render={({ field: f }) => (
+              <FormItem><FormLabel>Capacity (Optional)</FormLabel><FormControl><Input placeholder="e.g., 25kg / 6L" {...f} /></FormControl><FormMessage /></FormItem>
+            )} />
             <FormField control={form.control} name={`variations.${index}.images`} render={({ field: f }) => (
               <FormItem className="col-span-2">
                 <FormLabel>Variation Image (Optional)</FormLabel>
@@ -115,7 +121,7 @@ export function ProductVariationsSection({
       {(!isEdit ? hasVariations : true) && (
         <Button
           type="button" variant="outline" size="sm" className="w-full mt-2"
-          onClick={() => appendVariation({ nameSuffix: '', sku: '', sellingPrice: 0, unitCost: undefined, quantityOnHand: 0, images: [] })}
+          onClick={() => appendVariation({ nameSuffix: '', sku: '', sellingPrice: 0, unitCost: undefined, quantityOnHand: 0, specSize: '', specCapacity: '', images: [] })}
         >
           <Plus className="mr-2 h-4 w-4" />{isEdit ? 'Add New Variation' : 'Add Variation'}
         </Button>

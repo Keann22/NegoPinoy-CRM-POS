@@ -176,6 +176,7 @@ export function useProductDialog(props: ProductDialogProps) {
           sku: displayProduct.sku ?? '',
           shelfLocation: displayProduct.shelfLocation || '',
           description: displayProduct.description ?? '',
+          specs: displayProduct.specs || {},
           categoryId: displayProduct.categoryId ?? undefined,
           sellingPrice: displayProduct.sellingPrice ?? 0,
           isOnSale: (displayProduct as any).is_on_sale ?? false,
@@ -195,7 +196,7 @@ export function useProductDialog(props: ProductDialogProps) {
         setVariantNewImages({});
       } else if (!isEdit) {
         const iv = (props as CreateProps).initialValues;
-        form.reset(iv || { name: '', sku: '', description: '', categoryId: '', images: [], sellingPrice: 0, quantityOnHand: 0, supplierPricing: [], hasVariations: false, variations: [] });
+        form.reset(iv || { name: '', sku: '', description: '', specs: {}, categoryId: '', images: [], sellingPrice: 0, quantityOnHand: 0, supplierPricing: [], hasVariations: false, variations: [] });
         setExistingImages([]);
         setVariantExistingImages({});
         setVariantNewImages({});

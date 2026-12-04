@@ -3,6 +3,7 @@ import { useSupabase } from '@/lib/supabase/hooks';
 import { useUserProfile } from '@/hooks/useUserProfile';
 import { canManagePricesFor } from '@/hooks/useRoleCheck';
 import { recordGuardianMemory } from '@/lib/services/inventory/inventory-guardian-memory-service';
+import { buildSpecsDbFields, mergeFamilyAndVariantSpecs, normalizeProductSpecs, variantSpecsAfterFamilyChange } from '@/lib/product-specs';
 import type { FormattedProduct } from '@/types';
 import type { ProductFormValues, CreateProps, EditProps } from './useProductForm';
 
@@ -124,7 +125,9 @@ export function useProductSubmit({
     setOpen(false);
     toast({ title: isEdit ? 'Updating Product...' : 'Adding Product...', description: `"${values.name}" is being ${isEdit ? 'updated' : 'added'}.` });
 
-    const { images: imageFiles, quantityOnHand, supplierPricing, hasVariations: _hv, variations, handoverIndex, installmentPrice, isOnSale, salePrice, adsPrice, livePrice, assemblyRecipe, ...core } = values;
+    const { images: imageFiles, quantityOnHand, supplierPricing, hasVariations: _hv, variations, handoverIndex, installmentPrice, isOnSale, salePrice, adsPrice, livePrice, assemblyRecipe, specs: rawSpecs, ...core } = values;
+    const parentSpecs = normalizeProductSpecs(rawSpecs);
+    const parentSpecsFields = buildSpecsDbFields(parentSpecs, actorName);
     const effectiveSupplierId = supplierPricing?.find((sp: any) => sp.supplierId)?.supplierId || null;
 
     try {
@@ -162,9 +165,11 @@ export function useProductSubmit({
           ? Object.keys(newPrices).filter(k => asComparable(newPrices[k]) !== asComparable(oldPrices[k]))
           : [];
 
+        const specsChanged = JSON.stringify(parentSpecs) !== JSON.stringify(normalizeProductSpecs(displayProduct.specs));
         const { error } = await supabase.from('products').update({
           name: core.name, sku: finalSku, shelf_location: core.shelfLocation || null,
           description: core.description, category: core.categoryId,
+          ...(specsChanged ? parentSpecsFields : {}),
           ...(canEditPrices ? newPrices : {}),
           images: uploadedImageUrls, supplier_pricing: supplierPricing || [],
           assembly_recipe: assemblyRecipe || [],
@@ -173,6 +178,16 @@ export function useProductSubmit({
           ...(displayProduct.parent_id && core.name !== displayProduct.name ? { variant_name: core.name } : {}),
         }).eq('id', displayProduct.id);
         if (error) throw error;
+
+        // The chatbot reads each variant's specs: pass shared spec changes on to existing variants.
+        if (specsChanged && displayProduct.children?.length) {
+          for (const child of displayProduct.children) {
+            const { error: childSpecsErr } = await supabase.from('products')
+              .update(variantSpecsAfterFamilyChange(child.specs, parentSpecs, displayProduct.specs, actorName))
+              .eq('id', child.id);
+            if (childSpecsErr) throw childSpecsErr;
+          }
+        }
 
         if (changedPriceKeys.length > 0) {
           const { error: auditError } = await supabase.from('audit_logs').insert({
@@ -246,9 +261,14 @@ export function useProductSubmit({
             let varImages = [...uploadedImageUrls];
             if (v.images && v.images.length > 0) varImages = [...varImages, ...await uploadImages(supabase, v.images)];
             const vSku = v.sku?.trim() || `PRD-${Date.now().toString().slice(-6)}-${i}-${Math.floor(100 + Math.random() * 900)}`;
+            const varSpecsFields = buildSpecsDbFields(
+              mergeFamilyAndVariantSpecs(parentSpecs, { size: v.specSize, capacity: v.specCapacity }),
+              actorName
+            );
             const { data: newVar, error: varErr } = await supabase.from('products').insert({
               name: `${core.name} - ${v.nameSuffix}`, variant_name: v.nameSuffix, parent_id: displayProduct.id,
               sku: vSku, shelf_location: core.shelfLocation || null, description: core.description,
+              ...varSpecsFields,
               category: core.categoryId, selling_price: v.sellingPrice,
               initial_unit_cost: v.unitCost ?? supplierPricing?.[0]?.unitCost ?? 0,
               supplier_id: variantSupplierId,
@@ -299,7 +319,7 @@ export function useProductSubmit({
         if (values.hasVariations && variations && variations.length > 0) {
           const { data: parent, error: pErr } = await supabase.from('products').insert({
             name: core.name, sku: finalSku, shelf_location: core.shelfLocation || null,
-            description: core.description, category: core.categoryId, images: uploadedImageUrls,
+            description: core.description, ...parentSpecsFields, category: core.categoryId, images: uploadedImageUrls,
             selling_price: 0, installment_price: null, stock_level: 0,
             supplier_id: effectiveSupplierId,
             supplier_pricing: supplierPricing || [],
@@ -311,17 +331,20 @@ export function useProductSubmit({
         }
 
         const productsToCreate = values.hasVariations && variations && variations.length > 0
-          ? variations.map((v, i) => ({ name: `${core.name} - ${v.nameSuffix}`, variant_name: v.nameSuffix, sku: v.sku?.trim() || `PRD-${Date.now().toString().slice(-6)}-${i}-${Math.floor(100 + Math.random() * 900)}`, sellingPrice: v.sellingPrice, unitCost: v.unitCost, quantityOnHand: v.quantityOnHand, imagesToUpload: v.images }))
-          : [{ name: core.name, variant_name: null, sku: finalSku, sellingPrice: core.sellingPrice || 0, unitCost: undefined, quantityOnHand: quantityOnHand || 0, imagesToUpload: [] as File[] }];
+          ? variations.map((v, i) => ({ name: `${core.name} - ${v.nameSuffix}`, variant_name: v.nameSuffix, sku: v.sku?.trim() || `PRD-${Date.now().toString().slice(-6)}-${i}-${Math.floor(100 + Math.random() * 900)}`, sellingPrice: v.sellingPrice, unitCost: v.unitCost, quantityOnHand: v.quantityOnHand, specSize: v.specSize, specCapacity: v.specCapacity, imagesToUpload: v.images }))
+          : [{ name: core.name, variant_name: null, sku: finalSku, sellingPrice: core.sellingPrice || 0, unitCost: undefined, quantityOnHand: quantityOnHand || 0, specSize: undefined, specCapacity: undefined, imagesToUpload: [] as File[] }];
 
         for (let i = 0; i < productsToCreate.length; i++) {
           const p = productsToCreate[i];
           let varImages = uploadedImageUrls;
           if (p.imagesToUpload && p.imagesToUpload.length > 0) varImages = await uploadImages(supabase, p.imagesToUpload as File[]);
+          const itemSpecsFields = parentProductId
+            ? buildSpecsDbFields(mergeFamilyAndVariantSpecs(parentSpecs, { size: p.specSize, capacity: p.specCapacity }), actorName)
+            : parentSpecsFields;
 
           const { data: newProduct, error: insErr } = await supabase.from('products').insert({
             name: p.name, variant_name: p.variant_name, parent_id: parentProductId, sku: p.sku,
-            shelf_location: core.shelfLocation || null, description: core.description, category: core.categoryId,
+            shelf_location: core.shelfLocation || null, description: core.description, ...itemSpecsFields, category: core.categoryId,
             selling_price: p.sellingPrice, installment_price: installmentPrice ?? null,
             is_on_sale: parentProductId ? false : (isOnSale ?? false),
             sale_price: parentProductId ? null : (salePrice ?? null),
