@@ -117,6 +117,8 @@ export interface ShelfCoverage {
   shortages: Map<string, ShelfShortage[]>;
   /** Picked (with issue): OS products the shelf covers now (re-pick them). */
   coveredOs: Map<string, Set<string>>;
+  /** Orders that took part (a ship-later order doesn't take shelf pieces yet). */
+  poolIds: Set<string>;
 }
 
 /** Short items per order (orders the shelf covers aren't in the map). */
@@ -143,7 +145,7 @@ export async function getShelfCoverage(
   opts: { withIncoming?: boolean } = {}
 ): Promise<ShelfCoverage> {
   const pool = orders.filter((o) => !o.pickDeferred && (POOL_STATUSES.includes(o.status) || o.status === PICKED_WITH_ISSUE));
-  if (pool.length === 0) return { shortages: new Map(), coveredOs: new Map() };
+  if (pool.length === 0) return { shortages: new Map(), coveredOs: new Map(), poolIds: new Set() };
   const poolIds = new Set(pool.map((o) => o.id));
   const statusOf = new Map(pool.map((o) => [o.id, o.status]));
 
@@ -219,7 +221,7 @@ export async function getShelfCoverage(
     onShelf: i.onShelf,
     incoming: i.incoming ? incoming.get(i.productId) || null : null,
   }))));
-  return { shortages: out, coveredOs };
+  return { shortages: out, coveredOs, poolIds };
 }
 
 /**

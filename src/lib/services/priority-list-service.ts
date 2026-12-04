@@ -176,7 +176,7 @@ export async function getPriorityList(
   // Orders not picked yet: what the shelf can't cover (paid first, then oldest);
   // Picked (with issue): which OS items the shelf covers now (re-pick them).
   // Skipped for the send-today pop-up (a few orders can't share out the shelf).
-  const coverage: ShelfCoverage = opts.onlyOrderIds ? { shortages: new Map(), coveredOs: new Map() } : await getShelfCoverage(supabase,
+  const coverage: ShelfCoverage = opts.onlyOrderIds ? { shortages: new Map(), coveredOs: new Map(), poolIds: new Set() } : await getShelfCoverage(supabase,
     eligible.map((o) => ({
       id: o.id,
       status: o.status,

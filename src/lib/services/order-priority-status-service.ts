@@ -235,8 +235,10 @@ export async function getOrderPriorityIssueContext(
 
   // Picked (with issue): share the shelf out like the Priority List (paid first,
   // then oldest); OS items it covers become "Back on shelf: re-pick".
-  const shelfShared = order.status === 'Picked (with issue)' && openProductIds.length > 0;
-  const covered = shelfShared ? (await loadShelfPoolCoverage(supabase, now)).coveredOs.get(order.id) : undefined;
+  // Ship-later orders (and orders not on the list) don't take shelf pieces: no "for paid/older orders" claim.
+  const pool = order.status === 'Picked (with issue)' && openProductIds.length > 0 ? await loadShelfPoolCoverage(supabase, now) : null;
+  const shelfShared = Boolean(pool?.poolIds.has(order.id));
+  const covered = pool?.coveredOs.get(order.id);
   const coveredIssues = issues.filter((i) => i.product_id && covered?.has(i.product_id));
   const raisedAt = coveredIssues.length
     ? await loadShelfRaisedAt(
