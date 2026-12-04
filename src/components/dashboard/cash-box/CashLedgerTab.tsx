@@ -132,7 +132,9 @@ export function CashLedgerTab({
                       Posted to Expenses ✓
                     </Badge>
                   ) : e.entryType === 'cash_expense' && e.ownerExpenseStatus === 'cash_box_only' ? (
-                    <Badge variant="secondary" className="text-[10px]">Cash-Box Only</Badge>
+                    <Badge variant="secondary" className="text-[10px]">
+                      {/cash\s*advance|vale/i.test(e.category || '') ? 'Cash Advance (Salary Deduction)' : 'Cash-Box Only'}
+                    </Badge>
                   ) : (
                     <Badge variant="outline" className="text-[10px]">Recorded</Badge>
                   )}

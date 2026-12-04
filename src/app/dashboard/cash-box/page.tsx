@@ -57,7 +57,7 @@ export default function OfficeCashBoxPage() {
           <div>
             <CardTitle className="font-headline">Office Cash Box</CardTitle>
             <CardDescription>
-              Walk-in cash intake, office cash-outs, turnovers to Owners/Bank, and drawer counts (Czary · backup Jas).
+              Walk-in cash intake, staff cash advances, and cash turnovers to Owners (Czary · backup Jas).
             </CardDescription>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -81,7 +81,7 @@ export default function OfficeCashBoxPage() {
             </Button>
             <Button size="sm" onClick={() => setTurnoverOpen(true)} disabled={isMutating}>
               <ArrowDownCircle className="h-4 w-4 mr-1.5" />
-              Turn Over / Deposit
+              Turn Over Cash
             </Button>
           </div>
         </CardHeader>

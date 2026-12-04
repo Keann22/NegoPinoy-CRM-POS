@@ -12,8 +12,7 @@ import { Loader2 } from 'lucide-react';
 import type { CashBoxWalkInPayment } from '@/types/cash-box.types';
 
 const EXPENSE_CATEGORIES = [
-  'Bus / Cargo Shipping Fee',
-  'Lalamove / Rider Fee',
+  'Staff Cash Advance (Vale)',
   'Office / Packing Supplies',
   'Customer Cash Refund / Change',
   'Staff Meal / Allowance',
@@ -21,11 +20,9 @@ const EXPENSE_CATEGORIES = [
 ];
 
 const TURNOVER_DESTINATIONS = [
-  'Handed to Owner (Keneth / Danna)',
-  'Deposited to BPI (3905842246)',
-  'Deposited to BDO (012900000463)',
-  'Deposited to GCash (0917 186 9554)',
-  'Deposited to GCash / Maya (0923 290 2128)',
+  'Handed to Keneth',
+  'Handed to Danna',
+  'Handed to Owner (Other)',
 ];
 
 const peso = (n: number) => `₱${n.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -77,8 +74,21 @@ export function CashExpenseDialog({
             </Select>
           </div>
           <div>
-            <Label>Description</Label>
-            <Textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="e.g. Lalamove rider for #A12B34C" />
+            <Label>{category === 'Staff Cash Advance (Vale)' ? 'Staff Name & Details' : 'Description'}</Label>
+            <Textarea
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder={
+                category === 'Staff Cash Advance (Vale)'
+                  ? 'e.g. Al — cash advance'
+                  : 'e.g. Packing tape or change for #A12B34C'
+              }
+            />
+            {category === 'Staff Cash Advance (Vale)' && (
+              <p className="text-[11px] text-muted-foreground mt-1">
+                Tracked in Cash Box for salary deduction (not posted to Expenses).
+              </p>
+            )}
           </div>
           <div>
             <Label>Receipt Photo (Optional)</Label>
@@ -145,7 +155,7 @@ export function CashTurnoverDialog({
     <Dialog open={open} onOpenChange={(o) => !isMutating && onOpenChange(o)}>
       <DialogContent className="sm:max-w-[480px] max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Turn Over / Deposit Cash</DialogTitle>
+          <DialogTitle>Turn Over Cash to Owner</DialogTitle>
           <DialogDescription>
             Current Cash on Hand: <b>{peso(cashOnHand)}</b>. Once Owner confirms receipt, covered walk-in payments become Verified.
           </DialogDescription>
@@ -156,7 +166,7 @@ export function CashTurnoverDialog({
             <Input type="number" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.00" />
           </div>
           <div>
-            <Label>Where did it go?</Label>
+            <Label>Handed to</Label>
             <Select value={destination} onValueChange={setDestination}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -186,12 +196,12 @@ export function CashTurnoverDialog({
             </div>
           )}
           <div>
-            <Label>Deposit Slip / Proof (Optional)</Label>
+            <Label>Signed Note / Photo (Optional)</Label>
             <FileUpload value={files} onChange={setFiles} multiple={false} />
           </div>
           <div>
             <Label>Notes (Optional)</Label>
-            <Input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. BDO deposit ref / handed to Danna" />
+            <Input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. Handed to Danna" />
           </div>
         </div>
         <DialogFooter>

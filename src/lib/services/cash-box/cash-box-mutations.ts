@@ -142,6 +142,7 @@ export async function recordCashExpense(
   const description = (input.description || '').trim();
   if (!description) throw new Error('Please enter a short description.');
 
+  const isVale = /cash\s*advance|vale/i.test(category);
   const now = new Date().toISOString();
   const { error } = await supabase.from('office_cash_ledger').insert({
     entry_date: now,
@@ -151,7 +152,7 @@ export async function recordCashExpense(
     category,
     description,
     proof_url: input.proofUrl || null,
-    owner_expense_status: 'pending',
+    owner_expense_status: isVale ? 'cash_box_only' : 'pending',
     recorded_by: actor.id,
     recorded_by_name: actor.name,
   });
@@ -160,8 +161,10 @@ export async function recordCashExpense(
   await notifyRoles(
     supabase,
     ['owner', 'admin'],
-    'Office Cash Out logged',
-    `${actor.name} paid ${peso(amount)} (${category}: ${description}) from the Cash Box. Review & post to Expenses.`,
+    isVale ? 'Staff Cash Advance (Vale) logged' : 'Office Cash Out logged',
+    isVale
+      ? `${actor.name} released ${peso(amount)} (${description}) from the Cash Box for salary deduction.`
+      : `${actor.name} paid ${peso(amount)} (${category}: ${description}) from the Cash Box. Review & post to Expenses.`,
   );
 }
 
