@@ -163,6 +163,25 @@ export function useSnapReceiptCheck(active: boolean) {
     [runPatch],
   );
 
+  const unmatchLine = useCallback(
+    async (receiptId: string, lineId: string) => {
+      const ok = await runPatch(
+        `resolve:${lineId}`,
+        { action: 'unmatch_line', lineId },
+        'Line reopened for matching',
+      );
+      if (ok) {
+        setSuggestionsByReceipt((prev) => {
+          const next = { ...prev };
+          delete next[receiptId];
+          return next;
+        });
+      }
+      return ok;
+    },
+    [runPatch],
+  );
+
   return {
     days,
     setDays,
@@ -182,5 +201,6 @@ export function useSnapReceiptCheck(active: boolean) {
     editLine,
     resolveLine,
     splitLine,
+    unmatchLine,
   };
 }

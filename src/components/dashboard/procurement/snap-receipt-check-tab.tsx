@@ -82,6 +82,7 @@ export function SnapReceiptCheckTab({
     editLine,
     resolveLine,
     splitLine,
+    unmatchLine,
   } = useSnapReceiptCheck(active);
 
   const [filter, setFilter] = useState<FilterMode>(focusedReceiptId ? 'all' : 'needs_attention');
@@ -286,6 +287,7 @@ export function SnapReceiptCheckTab({
               onEditLine={editLine}
               onResolveLine={resolveLine}
               onSplitLine={splitLine}
+              onUnmatchLine={(lineId) => unmatchLine(r.id, lineId)}
             />
           ))}
         </div>

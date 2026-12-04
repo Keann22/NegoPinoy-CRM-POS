@@ -14,6 +14,7 @@ import {
   resolveReceiptLineForOwner,
   setReceiptCheckedState,
 } from '@/lib/services/purchase-receipt-check-mutations';
+import { unmatchReceiptLine } from '@/lib/services/receipt-line-reopen-service';
 
 export const dynamic = 'force-dynamic';
 
@@ -119,6 +120,13 @@ export async function PATCH(req: Request) {
         editor,
         allowNotInList: true,
       });
+      return NextResponse.json({ success: true });
+    }
+
+    if (action === 'unmatch_line') {
+      const lineId = typeof body.lineId === 'string' ? body.lineId : '';
+      if (!lineId.trim()) return NextResponse.json({ error: 'Missing lineId' }, { status: 400 });
+      await unmatchReceiptLine(supabase, { lineId: lineId.trim() });
       return NextResponse.json({ success: true });
     }
 

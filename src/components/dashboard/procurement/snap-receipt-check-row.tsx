@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { Check, Loader2, Pencil, X } from 'lucide-react';
+import { Check, Loader2, Pencil, RotateCcw, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { PendingProductSearch } from '@/components/dashboard/inventory/pending-product-search';
@@ -50,6 +50,7 @@ export function SnapReceiptCheckRow({
   onEditLine,
   onResolveLine,
   onSplitLine,
+  onUnmatchLine,
 }: {
   line: SnapReceiptCounterCheckLine;
   busyKey: string | null;
@@ -58,6 +59,7 @@ export function SnapReceiptCheckRow({
   onEditLine: (lineId: string, qty: number, unitCost: number) => Promise<boolean>;
   onResolveLine: (lineId: string, action: LineAction, productId?: string, qty?: number, unitCost?: number) => Promise<boolean>;
   onSplitLine: (lineId: string, splits: ReceiptLineSplitInput[]) => Promise<boolean>;
+  onUnmatchLine?: (lineId: string) => Promise<boolean>;
 }) {
   const [editing, setEditing] = useState(false);
   const [splitting, setSplitting] = useState(false);
@@ -153,6 +155,17 @@ export function SnapReceiptCheckRow({
                     ? `Auto (${line.matchedBy})`
                     : 'Matched'}
               </p>
+              {onUnmatchLine && (line.checkStatus === 'pending' || line.checkStatus === 'removed') && (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => onUnmatchLine(line.id)}
+                  className="mt-1 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
+                >
+                  {isBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCcw className="h-3 w-3" />}
+                  {line.checkStatus === 'removed' ? 'Re-match' : 'Change product'}
+                </button>
+              )}
             </>
           ) : canResolve ? (
             <div className="space-y-1.5">
@@ -245,9 +258,20 @@ export function SnapReceiptCheckRow({
               )}
             </div>
           ) : (
-            <p className="text-xs text-slate-400">
-              {line.resolvedByName ? `Marked by ${line.resolvedByName}` : '—'}
-            </p>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+              <span>{line.resolvedByName ? `Marked by ${line.resolvedByName}` : '—'}</span>
+              {onUnmatchLine && line.lineStatus === 'not_product' && (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => onUnmatchLine(line.id)}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
+                >
+                  {isBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCcw className="h-3 w-3" />}
+                  Undo
+                </button>
+              )}
+            </div>
           )}
         </div>
 

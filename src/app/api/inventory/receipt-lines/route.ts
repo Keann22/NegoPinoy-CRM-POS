@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { staffRolesOf } from '@/lib/auth/staff-roles';
 import { getRequestEditor } from '@/lib/services/request-editor';
+import { unmatchReceiptLine } from '@/lib/services/receipt-line-reopen-service';
 import {
   listLinesToMatch,
   resolveLine,
@@ -8,6 +10,7 @@ import {
   type LineAction,
   type ReceiptLineSplitInput,
 } from '@/lib/services/purchase-receipt-service';
+import { createClient as createSessionClient } from '@/lib/supabase/server';
 
 export const dynamic = 'force-dynamic';
 
@@ -36,6 +39,20 @@ export async function POST(req: Request) {
     const editor = await getRequestEditor();
     if (!editor) return NextResponse.json({ error: 'Not signed in' }, { status: 401 });
     const { lineId, action, productId, splits } = await req.json();
+    if (action === 'unmatch') {
+      const sessionClient = await createSessionClient();
+      const {
+        data: { user },
+      } = await sessionClient.auth.getUser();
+      const roles = staffRolesOf(user);
+      const allowed = roles.includes('owner') || roles.includes('admin') || roles.includes('inventory');
+      if (!allowed) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      if (typeof lineId !== 'string' || !lineId.trim()) {
+        return NextResponse.json({ error: 'Bad request' }, { status: 400 });
+      }
+      await unmatchReceiptLine(supabase, { lineId: lineId.trim() });
+      return NextResponse.json({ success: true });
+    }
     if (action === 'split') {
       if (!lineId || !Array.isArray(splits)) return NextResponse.json({ error: 'Bad request' }, { status: 400 });
       await splitReceiptLine(supabase, {

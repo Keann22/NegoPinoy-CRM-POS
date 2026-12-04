@@ -2,7 +2,7 @@
 
 import { useRef, useState } from 'react';
 import * as htmlToImage from 'html-to-image';
-import { Copy, Download, Printer } from 'lucide-react';
+import { Copy, Download, Loader2, Printer, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { DeliverySlipMatchBar } from '@/components/dashboard/inventory/delivery-slip-match-bar';
@@ -55,6 +55,7 @@ export function DeliverySlipPaper({
   loadingSuggestions = false,
   onResolveLine,
   onSplitLine,
+  onUnmatchLine,
   resolvingLineId = null,
 }: {
   slip: DeliverySlipItem;
@@ -62,6 +63,7 @@ export function DeliverySlipPaper({
   loadingSuggestions?: boolean;
   onResolveLine?: (lineId: string, action: LineAction, productId?: string) => Promise<boolean>;
   onSplitLine?: (lineId: string, splits: ReceiptLineSplitInput[]) => Promise<boolean>;
+  onUnmatchLine?: (lineId: string) => Promise<boolean>;
   resolvingLineId?: string | null;
 }) {
   const { toast } = useToast();
@@ -69,6 +71,25 @@ export function DeliverySlipPaper({
   const [busy, setBusy] = useState<'copy' | 'download' | null>(null);
   const [picked, setPicked] = useState<Record<string, { id: string; name: string }>>({});
   const [splittingIds, setSplittingIds] = useState<Record<string, boolean>>({});
+  const [showIgnored, setShowIgnored] = useState(false);
+
+  const canUnmatch = (status: DeliverySlipLineStatus) =>
+    status === 'pending' || status === 'removed' || status === 'not_in_list';
+
+  const handleUnmatch = async (lineId: string) => {
+    if (!onUnmatchLine) return;
+    setPicked((prev) => {
+      const next = { ...prev };
+      delete next[lineId];
+      return next;
+    });
+    setSplittingIds((prev) => {
+      const next = { ...prev };
+      delete next[lineId];
+      return next;
+    });
+    await onUnmatchLine(lineId);
+  };
 
   const downloadPng = async () => {
     if (!slipRef.current) return;
@@ -192,8 +213,29 @@ export function DeliverySlipPaper({
                       </p>
                     )}
                   </div>
-                  <div className="shrink-0">
+                  <div className="shrink-0 flex flex-col items-end gap-1">
                     <LineStatusBadge status={line.status} qty={line.qty} receivedQty={line.receivedQty} />
+                    {onUnmatchLine && canUnmatch(line.status) && (
+                      <button
+                        type="button"
+                        data-no-export="true"
+                        disabled={resolvingLineId !== null}
+                        onClick={() => handleUnmatch(line.id)}
+                        title={
+                          line.status === 'pending'
+                            ? 'Change matched product (removes from Pending Incoming Items until re-matched)'
+                            : 'Re-open this line to match it to a product'
+                        }
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-sans text-[10px] font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
+                      >
+                        {resolvingLineId === line.id ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <RotateCcw className="h-3 w-3" />
+                        )}
+                        {line.status === 'removed' ? 'Re-match' : line.status === 'not_in_list' ? 'Match' : 'Change'}
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -229,6 +271,46 @@ export function DeliverySlipPaper({
             <span>{slip.totalItems} items · {slip.totalQty} pcs</span>
           </div>
         </div>
+
+        {onUnmatchLine && (slip.ignoredLines?.length ?? 0) > 0 && (
+          <div data-no-export="true" className="mx-auto mt-2.5 max-w-[440px] rounded border border-slate-200 bg-white px-3 py-2 text-xs">
+            <button
+              type="button"
+              onClick={() => setShowIgnored((v) => !v)}
+              className="flex w-full items-center justify-between text-left font-medium text-slate-600 hover:text-slate-900"
+            >
+              <span>
+                {slip.ignoredLines!.length} {slip.ignoredLines!.length === 1 ? 'item' : 'items'} marked &apos;Not a product&apos;
+              </span>
+              <span className="text-[11px] text-indigo-700">{showIgnored ? 'Hide' : 'Show'}</span>
+            </button>
+            {showIgnored && (
+              <div className="mt-2 divide-y divide-slate-100 border-t border-slate-100 pt-1">
+                {slip.ignoredLines!.map((ig) => (
+                  <div key={ig.id} className="flex items-center justify-between gap-2 py-1.5">
+                    <span className="min-w-0 truncate text-slate-700">
+                      <span className="font-mono font-semibold">{ig.qty}× </span>
+                      {ig.description}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={resolvingLineId !== null}
+                      onClick={() => handleUnmatch(ig.id)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
+                    >
+                      {resolvingLineId === ig.id ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <RotateCcw className="h-3 w-3" />
+                      )}
+                      Undo
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Actions */}

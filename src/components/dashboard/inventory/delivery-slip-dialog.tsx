@@ -20,6 +20,7 @@ export function DeliverySlipDialog({
   loadingSuggestions = false,
   onResolveLine,
   onSplitLine,
+  onUnmatchLine,
   resolvingLineId = null,
   onClose,
 }: {
@@ -30,6 +31,7 @@ export function DeliverySlipDialog({
   loadingSuggestions?: boolean;
   onResolveLine?: (lineId: string, action: LineAction, productId?: string) => Promise<boolean>;
   onSplitLine?: (lineId: string, splits: ReceiptLineSplitInput[]) => Promise<boolean>;
+  onUnmatchLine?: (lineId: string) => Promise<boolean>;
   resolvingLineId?: string | null;
   onClose: () => void;
 }) {
@@ -40,7 +42,7 @@ export function DeliverySlipDialog({
           <DialogTitle>{slip ? `Delivery ${slip.slipLabel}` : 'Delivery Slip'}</DialogTitle>
           <DialogDescription>
             {onResolveLine
-              ? 'Item-and-quantity slip from the uploaded receipt. Match or split unclear items right here so they move to Pending Incoming Items.'
+              ? 'Item-and-quantity slip from the uploaded receipt. Match, split, or change unreceived items right here.'
               : 'Clean item-and-quantity slip generated from the receipt. No supplier or price info is shown.'}
           </DialogDescription>
         </DialogHeader>
@@ -55,6 +57,7 @@ export function DeliverySlipDialog({
             loadingSuggestions={loadingSuggestions}
             onResolveLine={onResolveLine}
             onSplitLine={onSplitLine}
+            onUnmatchLine={onUnmatchLine}
             resolvingLineId={resolvingLineId}
           />
         ) : (

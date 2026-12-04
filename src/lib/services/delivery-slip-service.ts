@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
   DeliverySlipDaysOption,
+  DeliverySlipIgnoredLine,
   DeliverySlipItem,
   DeliverySlipLine,
   DeliverySlipLineStatus,
@@ -158,7 +159,15 @@ export async function listDeliverySlips(
         })),
       }));
 
-    if (lines.length === 0) continue;
+    const ignoredLines: DeliverySlipIgnoredLine[] = checkedLines
+      .filter((l) => l.checkStatus === 'not_product')
+      .map((l) => ({
+        id: l.id,
+        description: sanitizeDescription(l.description),
+        qty: l.boughtQty,
+      }));
+
+    if (lines.length === 0 && ignoredLines.length === 0) continue;
 
     const dayKey = phtDayKey(r.created_at);
     const slipNumber = (perDayCount.get(dayKey) || 0) + 1;
@@ -179,6 +188,7 @@ export async function listDeliverySlips(
       unmatchedCount: lines.filter((l) => l.status === 'unmatched').length,
       notInListCount: lines.filter((l) => l.status === 'not_in_list').length,
       lines,
+      ignoredLines,
     });
   }
 

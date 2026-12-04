@@ -54,6 +54,7 @@ export function SnapReceiptCheckCard({
   onEditLine,
   onResolveLine,
   onSplitLine,
+  onUnmatchLine,
 }: {
   receipt: SnapReceiptCounterCheckItem;
   defaultExpanded: boolean;
@@ -69,6 +70,7 @@ export function SnapReceiptCheckCard({
   onEditLine: (lineId: string, qty: number, unitCost: number) => Promise<boolean>;
   onResolveLine: (lineId: string, action: LineAction, productId?: string, qty?: number, unitCost?: number) => Promise<boolean>;
   onSplitLine: (lineId: string, splits: ReceiptLineSplitInput[]) => Promise<boolean>;
+  onUnmatchLine?: (lineId: string) => Promise<boolean>;
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [noteMode, setNoteMode] = useState(false);
@@ -260,6 +262,7 @@ export function SnapReceiptCheckCard({
                     onEditLine={onEditLine}
                     onResolveLine={onResolveLine}
                     onSplitLine={onSplitLine}
+                    onUnmatchLine={onUnmatchLine}
                   />
                 ))}
               </div>

@@ -143,6 +143,39 @@ export function DeliverySlipsSection({
     }
   };
 
+  const unmatchLine = async (lineId: string): Promise<boolean> => {
+    setResolvingLineId(lineId);
+    try {
+      const res = await fetch('/api/inventory/receipt-lines', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lineId, action: 'unmatch' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not reopen line');
+      if (activeSlipId) {
+        setSuggestionsBySlip((prev) => {
+          const next = { ...prev };
+          delete next[activeSlipId];
+          return next;
+        });
+      }
+      toast({ title: 'Line reopened — pick the right product' });
+      await reload();
+      onMatched?.();
+      return true;
+    } catch (e: unknown) {
+      toast({
+        variant: 'destructive',
+        title: 'Could not reopen',
+        description: e instanceof Error ? e.message : 'Failed to reopen line',
+      });
+      return false;
+    } finally {
+      setResolvingLineId(null);
+    }
+  };
+
   return (
     <Card className={totalToMatch > 0 ? 'border-amber-300' : 'border-indigo-200'}>
       <CardHeader className="pb-3">
@@ -240,6 +273,7 @@ export function DeliverySlipsSection({
         loadingSuggestions={!!activeSlip && loadingSuggestionsId === activeSlip.id}
         onResolveLine={resolveLine}
         onSplitLine={splitLine}
+        onUnmatchLine={unmatchLine}
         resolvingLineId={resolvingLineId}
         onClose={() => setActiveSlipId(null)}
       />

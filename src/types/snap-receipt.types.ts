@@ -133,6 +133,12 @@ export type DeliverySlipLine = {
   variantSplits: DeliverySlipVariantSplit[];
 };
 
+export type DeliverySlipIgnoredLine = {
+  id: string;
+  description: string;
+  qty: number;
+};
+
 export type DeliverySlipItem = {
   id: string;
   slipNumber: number;
@@ -148,6 +154,7 @@ export type DeliverySlipItem = {
   unmatchedCount: number;
   notInListCount: number;
   lines: DeliverySlipLine[];
+  ignoredLines?: DeliverySlipIgnoredLine[];
 };
 
 export type DeliverySlipSuggestion = {
