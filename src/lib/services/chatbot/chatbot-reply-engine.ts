@@ -26,6 +26,8 @@ export interface GeneratedChatbotReply {
   recommendedPicks: RecommendedPick[];
   orderDraft: OrderIntakeDraft | null;
   copilotHandoff: CopilotHandoffInstruction;
+  /** True when the AI gave no usable answer (fallback text). Its "no handoff" must not hide the chat from Copilot. */
+  aiFailed: boolean;
 }
 
 const VALID_HANDOFF_INTENTS = new Set<CopilotHandoffIntent>([
@@ -250,6 +252,7 @@ export async function generateChatbotReply(input: {
       recommendedPicks: [],
       orderDraft: input.prevOrderDraft,
       copilotHandoff: DEFAULT_HANDOFF,
+      aiFailed: true,
     };
   }
 
@@ -351,5 +354,6 @@ export async function generateChatbotReply(input: {
     recommendedPicks,
     orderDraft,
     copilotHandoff,
+    aiFailed: false,
   };
 }

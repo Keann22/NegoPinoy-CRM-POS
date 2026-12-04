@@ -6,6 +6,7 @@ import { analyzeMessengerBurst } from './messenger-ai-analyzer';
 import { buildBurstContext, type ReadyMessageBurst } from './messenger-context-builder';
 import { persistMessengerAttachment, persistMessengerProofImage } from './messenger-proof-and-autoscan';
 import { claimBurstLogs, releaseBurstLogs } from './messenger-scan-claims';
+import { COPILOT_ACTION_HINT_RE } from './messenger-thread-context';
 
 export type ChatbotHandoffOutcome =
   | 'skipped_inquiry'
@@ -16,6 +17,7 @@ export type ChatbotHandoffOutcome =
 /**
  * Direct Sales Chatbot -> AI Copilot instruction bridge.
  * 1) Pure inquiries (`copilotHandoff.needed === false`, no photo): mark logs analyzed so Copilot doesn't double-scan or emit false positives.
+ *    Not when the chatbot's AI failed, or the text has action words (payment, cancel, hold...): those go to case 3.
  * 2) Confirmed `new_order` with resolved variant IDs: stage `pending_confirm` Copilot card directly (zero extra Gemini call).
  * 3) Other intents (payment_proof, edit, hold, cancel, bus, damage): hand the Chatbot's instruction + context to Copilot's analyzer.
  */
@@ -25,20 +27,29 @@ export async function handleChatbotCopilotHandoff(
     psid: string;
     customerId: string | null;
     customerName: string | null;
-    customerLogIds: string[];
+    /** The customer's messages being answered, oldest first, with their real times. */
+    customerMessages: ReadyMessageBurst['messages'];
     chatExcerpt: string;
     attachmentUrl: string | null;
     generated: GeneratedChatbotReply;
     transferReason: MetaTransferReason | null;
   }
 ): Promise<{ outcome: ChatbotHandoffOutcome }> {
-  const { psid, customerLogIds, chatExcerpt, attachmentUrl, generated, transferReason } = params;
+  const { psid, customerMessages, chatExcerpt, attachmentUrl, generated, transferReason } = params;
+  const customerLogIds = customerMessages.map((m) => m.id);
   if (customerLogIds.length === 0) return { outcome: 'none' };
 
   const handoff = generated.copilotHandoff;
 
-  // Case A: Pure inquiry (no action needed and no attached photo/payment transfer) -> mark analyzed to prevent false-positive cards.
-  if (!handoff.needed && !attachmentUrl && transferReason !== 'payment_completed') {
+  // Case A: Pure inquiry -> mark analyzed to prevent false-positive cards. Only when the chatbot really answered
+  // (not its failure fallback) and there's no photo, payment transfer or action word; those go on to Copilot's analyzer.
+  const pureInquiry =
+    !handoff.needed &&
+    !generated.aiFailed &&
+    !attachmentUrl &&
+    transferReason !== 'payment_completed' &&
+    !COPILOT_ACTION_HINT_RE.test(chatExcerpt);
+  if (pureInquiry) {
     const now = new Date().toISOString();
     for (let i = 0; i < customerLogIds.length; i += 200) {
       await supabase
@@ -77,7 +88,8 @@ export async function handleChatbotCopilotHandoff(
     const burst: ReadyMessageBurst = {
       psid,
       logIds: customerLogIds,
-      messages: [{ id: customerLogIds[0], text: chatExcerpt, createdAt: new Date().toISOString(), imageUrl: attachmentUrl }],
+      // Real times: the thread context splits "earlier chat" from this burst at the first message.
+      messages: customerMessages,
       chatExcerpt: chatExcerpt.slice(0, 1200),
       attachmentUrl,
     };

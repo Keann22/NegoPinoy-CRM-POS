@@ -371,7 +371,12 @@ export async function scanTransferredInquiries(
         psid,
         customerId: ctx.customer?.id ?? null,
         customerName: custName,
-        customerLogIds: customerLines.map((l) => l.id),
+        customerMessages: customerLines.map((l) => ({
+          id: l.id,
+          text: String(l.message_text || ''),
+          createdAt: l.created_at,
+          imageUrl: l.metadata?.image_url ? String(l.metadata.image_url) : null,
+        })),
         chatExcerpt: latestCustomerText,
         attachmentUrl,
         generated,

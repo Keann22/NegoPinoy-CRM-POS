@@ -1151,7 +1151,8 @@ How it works (built 2026-11-20):
       understand-first (`conversation_analysis` before `action_type`, `COPILOT_THINKING_BUDGET`
       default `512`). When the Sales Chatbot is active on a Meta-transferred chat, it emits a
       `copilot_handoff` instruction (`handleChatbotCopilotHandoff`): pure inquiries skip
-      Copilot (preventing false positives), confirmed new orders with resolved variants stage
+      Copilot (preventing false positives; not when the chatbot's AI failed or the text mentions
+      payment, cancel, hold, bus or damage, 2026-12-04), confirmed new orders with resolved variants stage
       directly, and complex intents pass the Chatbot's instruction and matched products to
       Copilot; human-handled and live-selling threads continue using the same Shared Brain in
       silent observer mode.

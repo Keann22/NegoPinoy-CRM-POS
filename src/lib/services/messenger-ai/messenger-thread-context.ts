@@ -45,6 +45,13 @@ export const CONFIRMATION_ONLY_RE =
 export const ACTION_PROMPT_RE =
   /\?|\b(confirm|proceed|tuloy|cancel|kulay|color|size|bus|victory|partas|hold|sabay|address|details|order|total|cod|lay-?away|installment|gcash|ipay|ship|ipadala|paki-?check|tama po|ilang|alin)\b/i;
 
+/**
+ * Words that point to a CRM action (payment, cancel, hold, edit, bus, damage). When a chat has them,
+ * the Sales Chatbot's "just a question" verdict must not stop Copilot from reading it.
+ */
+export const COPILOT_ACTION_HINT_RE =
+  /\b(g-?cash|bayad|binayad|nagbayad|paid|payment|nag-?send|na-?send|sinend|transfer(?:red)?|ref(?:erence)?\s*(?:no|#|number)?|resibo|receipt|cancel|i-?cancel|hold|dagdag|add|palit|papalitan|bawas|swap|resend|basag|sira|damaged?|defective|bus|victory|partas|five\s*star)\b/i;
+
 function formatPhtStamp(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
