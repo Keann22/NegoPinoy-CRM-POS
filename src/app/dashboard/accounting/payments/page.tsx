@@ -87,7 +87,11 @@ export default function PaymentsPage() {
   const handleBulkStatus = async (status: PaymentStatus) => {
     const count = log.selectedIds.size;
     if (count === 0) return;
-    if (count > 1 && !window.confirm(`Mark ${count} selected payment(s) as ${status}?`)) {
+    const moneyNote =
+      status === 'Rejected'
+        ? ' Each is taken off what its order shows as paid (cancelled orders are left as they are).'
+        : '';
+    if ((count > 1 || status === 'Rejected') && !window.confirm(`Mark ${count} selected payment(s) as ${status}?${moneyNote}`)) {
       return;
     }
     await log.bulkUpdateStatus(Array.from(log.selectedIds), status);

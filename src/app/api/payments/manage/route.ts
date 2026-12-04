@@ -4,6 +4,7 @@ import { getTaskCaller } from '@/lib/services/staff-tasks/task-caller';
 import { fetchAllProofPayments } from '@/lib/services/payments/payment-log-queries';
 import { isOwnPhoneNumberRef } from '@/lib/services/payments/payment-ref-utils';
 import { changePaymentMethod, FIXABLE_METHODS } from '@/lib/services/payments/payment-method-fix';
+import { applyPaymentRejectionMoney, type PaymentBefore } from '@/lib/services/payments/payment-reject-money';
 import { PAYMENT_REVIEW_START_UTC } from '@/lib/services/payments/payment-review-cutoff';
 import type { PaymentLogCounts, PaymentStatus } from '@/types/payment-log.types';
 
@@ -99,6 +100,17 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'Invalid payment status.' }, { status: 400 });
       }
 
+      // Statuses before the change: rejecting / un-rejecting moves money on the order.
+      const before: PaymentBefore[] = [];
+      for (let i = 0; i < ids.length; i += 200) {
+        const { data, error: beforeErr } = await supabase
+          .from('payments')
+          .select('id, order_id, amount, status, notes')
+          .in('id', ids.slice(i, i + 200));
+        if (beforeErr) throw beforeErr;
+        before.push(...((data || []) as PaymentBefore[]));
+      }
+
       if (body.note && body.note.trim()) {
         const tag = body.note.trim();
         for (let i = 0; i < ids.length; i += 200) {
@@ -130,7 +142,8 @@ export async function POST(request: Request) {
         }
       }
 
-      return NextResponse.json({ success: true, updatedCount: ids.length });
+      const money = await applyPaymentRejectionMoney(supabase, before, body.status, caller.name);
+      return NextResponse.json({ success: true, updatedCount: ids.length, ...money });
     }
 
     if (body.action === 'update_reference') {

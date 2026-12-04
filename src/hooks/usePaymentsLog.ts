@@ -166,9 +166,15 @@ export function usePaymentsLog(enabled: boolean) {
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed to update payment status.');
+        const adjusted = Number(data.ordersAdjusted || 0);
+        const moneyNote = adjusted
+          ? newStatus === 'Rejected'
+            ? ` Taken off what ${adjusted} order${adjusted === 1 ? '' : 's'} show as paid.`
+            : ` Added back to ${adjusted} order${adjusted === 1 ? '' : 's'}.`
+          : '';
         toast({
           title: 'Status Updated',
-          description: `${data.updatedCount} payment${data.updatedCount === 1 ? '' : 's'} marked ${newStatus}.`,
+          description: `${data.updatedCount} payment${data.updatedCount === 1 ? '' : 's'} marked ${newStatus}.${moneyNote}`,
         });
         await fetchPayments();
       } catch (err: unknown) {
@@ -186,9 +192,16 @@ export function usePaymentsLog(enabled: boolean) {
 
   const updateStatus = useCallback(
     async (paymentId: string, newStatus: PaymentStatus) => {
+      const p = payments.find((x) => x.id === paymentId);
+      if (p && newStatus === 'Rejected' && p.status !== 'Rejected' && p.order_status !== 'Cancelled') {
+        const ok = window.confirm(
+          `Reject this ₱${p.amount.toFixed(2)} payment? It will be taken off what order #${(p.order_id || '').slice(0, 7).toUpperCase()} shows as paid, and the sales agent is told.`,
+        );
+        if (!ok) return;
+      }
       await bulkUpdateStatus([paymentId], newStatus);
     },
-    [bulkUpdateStatus],
+    [bulkUpdateStatus, payments],
   );
 
   const updateReference = useCallback(

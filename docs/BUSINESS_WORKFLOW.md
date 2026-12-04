@@ -517,6 +517,14 @@ Owner decisions:
   cash list and the proof is checked again. Blocked once the cashier confirmed it as cash. Log Payment's
   Cash box tells sales to pick GCash or Bank Transfer for screenshots. COD Payed with a chat screenshot
   is no longer flagged "receiver not shown". Masked numbers like `917*****54` count as ours.
+- **Rejecting a payment takes it off the order (owner, 2026-12-04).** Before, a rejected payment
+  (fake screenshot, not sent to us, duplicate) left the order looking paid. Now Reject on the Payments
+  Log lowers the order's amount paid and raises its balance; setting it back to Pending / Verified puts it
+  back. If the payment had gone over the order total, the extra store credit is taken back (owners get a
+  bell if it was already used); a "keep the change" tip made none. The order's status isn't changed, its
+  Activity shows "Payment rejected", and the sales agent gets a bell with what the customer now owes.
+  **Cancelled orders are left alone** (the cancel flow settled their money; all 23 rejects before this
+  were on cancelled orders).
 - **Walk-in Cash & Office Cash Box (owner, 2026-12-04):** **Czary** (primary cashier) and **Jas** (backup cashier) hold the `Cashier` role and manage physical cash on `/dashboard/cash-box` (isolated from confidential accounting/supplier/cost pages). Sales logs walk-in `Cash` without needing a photo (`pending_cashier`); Cashier taps **Confirm Cash Received** (`held_by_cashier`). Bus/cargo SF is **not** paid from this cash box; cash-outs are mainly **Staff Cash Advances (Vale)** (kept in Cash Box for salary deduction without double-posting to `expenses`) or occasional supplies/refunds (Owners can post non-vale items to `expenses` in 1 tap). Daily cash counts are optional (used only when turning over or spot-checking). Turnovers are physical cash handed to **Keneth** or **Danna** (not bank/GCash deposits) — when an Owner confirms the turnover, covered walk-in `Cash` payments automatically become `Verified` (`remitted`).
 - **The app pre-fills each order's share; the agent edits it.** Pre-fill what
   each order needs now: a lay-away's monthly installment (never more than its

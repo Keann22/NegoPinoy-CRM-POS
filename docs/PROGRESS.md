@@ -94,6 +94,10 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **2026-12-04** Rejecting a payment lowers the order's amount paid (Claude): `payment-reject-money.ts` via
+  Payments Log `bulk_status`; un-reject restores; overpayment credit taken back / given back (`store_credit_entries`);
+  cancelled orders skipped; agent bell + order Activity. Test: `scripts/tests/payment-reject-money.test.ts` (6).
+
 - **2026-12-04** Payments Log fixes (Claude, `c04e0f3`): Cash / COD filter had 10 GCash/InstaPay/remittance screenshots
   logged as Cash or COD Payed; they are Flagged now (+ ⋯ Change method, statement Pass 2 includes them,
   Log Payment hint) and the 11 live rows were marked `cash_mismatch` (backup local). Owner To-Do "Check flagged
