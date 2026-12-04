@@ -27,16 +27,9 @@ import type {
 } from '@/types';
 
 export {
-  addUnlinkedProductToPackage,
-  findOpenPoMatchesForProduct,
-  logExtraUnlinkedParcel,
-  receiveProductOntoOpenPo,
-  receiveSplitBoxOntoBagItem,
-  scanInnerParcelInPackage,
-  searchBindablePos,
-  searchReceivableProducts,
-  signUnboxPaths,
-  uploadUnboxPhoto,
+  addUnlinkedProductToPackage, findOpenPoMatchesForProduct, logExtraUnlinkedParcel,
+  receiveProductOntoOpenPo, receiveSplitBoxOntoBagItem, scanInnerParcelInPackage,
+  searchBindablePos, searchReceivableProducts, signUnboxPaths, uploadUnboxPhoto,
 };
 
 export async function getUnboxOverview(
@@ -47,26 +40,48 @@ export async function getUnboxOverview(
   warehouses: UnboxWarehouseOption[];
   bindablePos: UnboxBindablePo[];
 }> {
-  const [{ data: pkgs, error: pkgErr }, { data: whRows, error: whErr }, { data: parcels, error: parErr }] =
-    await Promise.all([
-      supabase
-        .from('inbound_packages')
-        .select('id, ph_tracking_no, courier, status, warehouse_id, handoff_status, transferred_to_3c_at, transferred_to_3c_by_name, delivered_at, unboxed_at, unboxed_by_name, completed_at')
-        .order('created_at', { ascending: false })
-        .limit(40),
-      supabase
-        .from('warehouses')
-        .select('id, code, name, is_fulfillment_hub')
-        .eq('is_active', true)
-        .order('is_fulfillment_hub', { ascending: false }),
-      supabase
+  const pkgCols =
+    'id, ph_tracking_no, courier, status, warehouse_id, handoff_status, transferred_to_3c_at, transferred_to_3c_by_name, delivered_at, unboxed_at, unboxed_by_name, completed_at';
+  const [
+    { data: readyPkgs, error: readyErr },
+    { data: recentPkgs, error: recentErr },
+    { data: whRows, error: whErr },
+  ] = await Promise.all([
+    supabase
+      .from('inbound_packages')
+      .select(pkgCols)
+      .eq('handoff_status', 'ready_for_3c')
+      .order('completed_at', { ascending: false }),
+    supabase
+      .from('inbound_packages')
+      .select(pkgCols)
+      .order('updated_at', { ascending: false })
+      .limit(60),
+    supabase
+      .from('warehouses')
+      .select('id, code, name, is_fulfillment_hub')
+      .eq('is_active', true)
+      .order('is_fulfillment_hub', { ascending: false }),
+  ]);
+
+  if (readyErr) throw readyErr;
+  if (recentErr) throw recentErr;
+  if (whErr) throw whErr;
+
+  const pkgMap = new Map<string, any>();
+  for (const row of [...(readyPkgs || []), ...(recentPkgs || [])]) {
+    if (!pkgMap.has(row.id)) pkgMap.set(row.id, row);
+  }
+  const pkgs = Array.from(pkgMap.values());
+  const pkgIds = pkgs.map((p) => p.id);
+
+  const { data: parcels, error: parErr } = pkgIds.length
+    ? await supabase
         .from('inbound_parcels')
         .select('id, package_id, status, inbound_parcel_items(condition, received_qty, products(name, variant_name))')
-        .not('package_id', 'is', null),
-    ]);
+        .in('package_id', pkgIds)
+    : { data: [] as any[], error: null };
 
-  if (pkgErr) throw pkgErr;
-  if (whErr) throw whErr;
   if (parErr) throw parErr;
 
   const whCodeById = new Map<string, string>((whRows || []).map((w: any) => [w.id, w.code]));
