@@ -31,10 +31,8 @@ const ABBREV: Record<string, string> = {
   blu: 'blue',
   knf: 'knife',
   ss: 'stainless',
-  kit: 'kitchen',
   mk: 'maker',
-  r: 'red',
-  g: 'green',
+  // Not "g" (grams: "500 g"), "r" or "kit" (tool kit, perfume kit): they misread more than they fix.
 };
 
 const normalizeUnit = (u: string) => {

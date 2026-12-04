@@ -20,6 +20,10 @@ const formatPhtDate = (iso: string) =>
     minute: '2-digit',
   });
 
+// Receipt text is OCR output: escape it before writing it into the print window.
+const escapeHtml = (v: unknown) =>
+  String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] || c);
+
 const exportFilter = (node: HTMLElement) => node.dataset?.noExport !== 'true';
 
 function LineStatusBadge({
@@ -147,7 +151,7 @@ export function DeliverySlipPaper({
       return;
     }
     win.document.write(
-      `<!doctype html><html><head><title>${slip.slipLabel}</title><style>
+      `<!doctype html><html><head><title>${escapeHtml(slip.slipLabel)}</title><style>
         body { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; margin: 24px; color: #0f172a; }
         .slip { max-width: 340px; margin: 0 auto; border: 2px dashed #cbd5e1; padding: 18px; }
         .hdr { text-align: center; border-bottom: 2px dashed #cbd5e1; padding-bottom: 12px; margin-bottom: 12px; }
@@ -157,15 +161,15 @@ export function DeliverySlipPaper({
       </style></head><body><div class="slip">
         <div class="hdr">
           <div style="font-weight:700;font-size:14px;">NEGOSYANTENGPINOY.PH</div>
-          <div style="font-size:12px;">DELIVERY SLIP · ${slip.slipLabel.toUpperCase()}</div>
+          <div style="font-size:12px;">DELIVERY SLIP · ${escapeHtml(slip.slipLabel.toUpperCase())}</div>
           <div style="font-size:11px;color:#64748b;margin-top:4px;">${formatPhtDate(slip.createdAt)}</div>
         </div>
         ${slip.lines
           .map(
             (l) =>
-              `<div class="row"><div class="qty">${l.qty}×</div><div style="flex:1;"><div>${l.description}</div>${
+              `<div class="row"><div class="qty">${l.qty}×</div><div style="flex:1;"><div>${escapeHtml(l.description)}</div>${
                 l.matchedProductName && l.matchedProductName !== l.description
-                  ? `<div style="font-size:11px;color:#475569;">→ ${l.matchedProductName}</div>`
+                  ? `<div style="font-size:11px;color:#475569;">→ ${escapeHtml(l.matchedProductName)}</div>`
                   : ''
               }</div></div>`,
           )

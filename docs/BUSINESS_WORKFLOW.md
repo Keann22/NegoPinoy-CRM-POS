@@ -250,6 +250,24 @@ Receipts:
   2026-12-04: two such lines from Dec 3); only owners can re-open it, from Counter-Check.
   Not undone: the supplier/cost the wrong match saved on the product, and costs filled
   in on its waiting orders.
+- **Delivery slip checks (2026-12-04, review fixes):**
+  - A line can't be recorded twice: matching claims the line first, so two taps (Jas's
+    accounts, or an owner on Counter-Check at the same time) can't record two purchases.
+  - **Slip numbers stay the same** everywhere: every snapped receipt of that day counts,
+    oldest first, so the owners' Staff Slip and Receiving say the same "Slip #3".
+  - Lines still to match always show on Receiving, even from before the Dec 2 start
+    (4 from Nov 14-28 had dropped off every staff screen).
+  - **Plain text isn't remembered as one color or size.** "fruit try" had been remembered
+    as Flower Fruit Tray GREEN, so a 5 and a 2 were both recorded green. A match onto one
+    of several variants is remembered only when the text has a color, size or number
+    ("green puto molder", "oil pot big", "CYG-2-24"); old ones without (24, e.g.
+    "kaisa blender" → Red) are ignored, so those lines go to staff. Match such text to the
+    **main product** instead: that is remembered, and Receiving splits it. Removed:
+    "CYF-1-36" → Pressure cooker 8L and "CY-D7" → Zepter knife set (wrong matches).
+  - Owner **Edit** on a line Receiving split into variants changes only the main-product
+    remainder (it used to reset it to the whole quantity); if there is none, edit the
+    variant lines.
+  - Only owners, admins and inventory can match lines (sales could).
 
 ## Unallocated stock is kept and counted, not calculated (owner, 2026-10-30; on screens 2026-11-13)
 

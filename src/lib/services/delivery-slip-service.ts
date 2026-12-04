@@ -48,6 +48,43 @@ const phtDayKey = (iso: string) =>
 // receipts in Owner Counter-Check while keeping Receiving focused from Dec 2).
 const DELIVERY_SLIP_START_ISO = '2026-12-02T00:00:00+08:00';
 
+/** Midnight (PHT) of the day `daysBack` days before today, as ISO. */
+const phtDayStartIso = (daysBack: number) => {
+  const today = phtDayKey(new Date().toISOString());
+  const ms = new Date(`${today}T00:00:00+08:00`).getTime() - daysBack * 86400000;
+  return new Date(ms).toISOString();
+};
+
+/**
+ * Slip numbers count every snapped receipt (with lines) of that PHT day, oldest
+ * first, so a receipt keeps the same number on Receiving, in the owners' Staff
+ * Slip preview and whatever date range is picked.
+ */
+async function slipNumbersFor(supabase: SupabaseClient, receipts: { created_at: string }[]) {
+  const numbers = new Map<string, number>();
+  const days = Array.from(new Set(receipts.map((r) => phtDayKey(r.created_at)))).sort();
+  if (days.length === 0) return numbers;
+  const from = new Date(`${days[0]}T00:00:00+08:00`).toISOString();
+  const to = new Date(new Date(`${days[days.length - 1]}T00:00:00+08:00`).getTime() + 86400000).toISOString();
+  const { data, error } = await supabase
+    .from('purchase_receipts')
+    .select('id, created_at, purchase_receipt_lines(id)')
+    .gte('created_at', from)
+    .lt('created_at', to)
+    .order('created_at', { ascending: true })
+    .order('id', { ascending: true });
+  if (error) throw error;
+  const perDay = new Map<string, number>();
+  for (const r of (data || []) as { id: string; created_at: string; purchase_receipt_lines: { id: string }[] | null }[]) {
+    if (!r.purchase_receipt_lines || r.purchase_receipt_lines.length === 0) continue;
+    const day = phtDayKey(r.created_at);
+    const n = (perDay.get(day) || 0) + 1;
+    perDay.set(day, n);
+    numbers.set(r.id, n);
+  }
+  return numbers;
+}
+
 // Strip any accidental trailing peso/price text from an OCR item description.
 const sanitizeDescription = (s: string | null | undefined): string =>
   String(s || '')
@@ -74,8 +111,9 @@ export async function listDeliverySlips(
     rawReceipts = (data || []) as unknown as SafeReceiptRow[];
   } else {
     const numDays = Math.max(1, Number(opts.days || '7') || 7);
+    // Whole PHT days ("Last 3 days" = today and the 2 days before), from the fresh start.
     const startMs = new Date(DELIVERY_SLIP_START_ISO).getTime();
-    const since = new Date(Math.max(Date.now() - numDays * 86400000, startMs)).toISOString();
+    const since = new Date(Math.max(new Date(phtDayStartIso(numDays - 1)).getTime(), startMs)).toISOString();
 
     const [{ data, error }, { data: unmatchedLines, error: uErr }] = await Promise.all([
       supabase
@@ -101,8 +139,9 @@ export async function listDeliverySlips(
       const { data: extra, error: exErr } = await supabase
         .from('purchase_receipts')
         .select(SAFE_RECEIPT_SELECT)
+        // Lines still to match always show, even from before the fresh start:
+        // no other staff screen lists them since the old "match these" card went.
         .in('id', missingUnmatchedIds)
-        .gte('created_at', DELIVERY_SLIP_START_ISO)
         .order('created_at', { ascending: true });
       if (exErr) throw exErr;
       rawReceipts.push(...((extra || []) as unknown as SafeReceiptRow[]));
@@ -138,8 +177,10 @@ export async function listDeliverySlips(
     ),
   }));
 
-  const deps = await loadReceiptLineReceivingContext(supabase, adapted);
-  const perDayCount = new Map<string, number>();
+  const [deps, slipNumbers] = await Promise.all([
+    loadReceiptLineReceivingContext(supabase, adapted),
+    slipNumbersFor(supabase, adapted),
+  ]);
   const slips: DeliverySlipItem[] = [];
 
   for (const r of adapted) {
@@ -171,8 +212,7 @@ export async function listDeliverySlips(
     if (lines.length === 0 && ignoredLines.length === 0) continue;
 
     const dayKey = phtDayKey(r.created_at);
-    const slipNumber = (perDayCount.get(dayKey) || 0) + 1;
-    perDayCount.set(dayKey, slipNumber);
+    const slipNumber = slipNumbers.get(r.id) || 1;
 
     slips.push({
       id: r.id,

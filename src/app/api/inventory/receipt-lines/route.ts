@@ -21,12 +21,23 @@ const supabase = createClient(
 
 const ACTIONS: LineAction[] = ['product', 'not_product', 'not_in_list'];
 
+/** Matching a line records a purchase: owners, admins and inventory staff only. */
+async function canMatchReceiptLines() {
+  const sessionClient = await createSessionClient();
+  const {
+    data: { user },
+  } = await sessionClient.auth.getUser();
+  const roles = staffRolesOf(user);
+  return roles.includes('owner') || roles.includes('admin') || roles.includes('inventory');
+}
+
 // Receipt lines the reader wasn't sure about. Item text only, for staff to
 // match while unpacking.
 export async function GET() {
   try {
     const editor = await getRequestEditor();
     if (!editor) return NextResponse.json({ error: 'Not signed in' }, { status: 401 });
+    if (!(await canMatchReceiptLines())) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     return NextResponse.json({ lines: await listLinesToMatch(supabase) });
   } catch (error: any) {
     console.error('List receipt lines failed:', error);
@@ -38,15 +49,9 @@ export async function POST(req: Request) {
   try {
     const editor = await getRequestEditor();
     if (!editor) return NextResponse.json({ error: 'Not signed in' }, { status: 401 });
+    if (!(await canMatchReceiptLines())) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     const { lineId, action, productId, splits } = await req.json();
     if (action === 'unmatch') {
-      const sessionClient = await createSessionClient();
-      const {
-        data: { user },
-      } = await sessionClient.auth.getUser();
-      const roles = staffRolesOf(user);
-      const allowed = roles.includes('owner') || roles.includes('admin') || roles.includes('inventory');
-      if (!allowed) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
       if (typeof lineId !== 'string' || !lineId.trim()) {
         return NextResponse.json({ error: 'Bad request' }, { status: 400 });
       }

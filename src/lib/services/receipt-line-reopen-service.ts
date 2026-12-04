@@ -107,7 +107,8 @@ export async function unmatchReceiptLine(
       resolved_by_name: null,
       resolved_at: null,
     })
-    .eq('id', lineId);
+    .eq('id', lineId)
+    .eq('status', line.status);
 
   if (updErr) throw updErr;
 

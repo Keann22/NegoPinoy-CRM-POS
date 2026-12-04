@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { readReceiptImage, buildCandidates, matchLine, type LineMatch } from '@/lib/receipt-matching';
 import { isBareVariantText } from '@/lib/receipt-ocr';
 import { processProcurementPurchases, setSupplierProductCode } from '@/lib/services/procurement-purchase-service';
+import { aliasTrustworthy, loadMultiVariantInfo, rememberReceiptMatch } from '@/lib/services/receipt-alias-rules';
 
 /**
  * Snap receipt. The owners photograph a receipt at the store and are done.
@@ -78,6 +79,35 @@ async function recordPurchases(
   );
 }
 
+/**
+ * Claims a receipt line before its purchase is recorded: the update only goes
+ * through while the line still has the status we read. Two people (or two of
+ * Jas's accounts) tapping the same line can't record the purchase twice.
+ */
+export async function claimReceiptLine(
+  supabase: SupabaseClient,
+  lineId: string,
+  fromStatus: string,
+  patch: Record<string, unknown>
+) {
+  const { data, error } = await supabase
+    .from('purchase_receipt_lines')
+    .update(patch)
+    .eq('id', lineId)
+    .eq('status', fromStatus)
+    .select('id');
+  if (error) throw error;
+  if (!data || data.length === 0) throw new Error('Someone already handled this line. Refresh the page.');
+}
+
+/** Puts a claimed line back the way it was when recording its purchase failed. */
+export async function releaseReceiptLine(supabase: SupabaseClient, lineId: string, original: Record<string, unknown>) {
+  await supabase
+    .from('purchase_receipt_lines')
+    .update({ product_id: null, po_id: null, matched_by: null, resolved_by_name: null, resolved_at: null, ...original })
+    .eq('id', lineId);
+}
+
 export async function createReceipt(supabase: SupabaseClient, supplierId: string | null, editor: ReceiptEditor) {
   const { data, error } = await supabase
     .from('purchase_receipts')
@@ -122,11 +152,15 @@ export async function processReceiptPhoto(
       .from('receipt_line_aliases').select('text_key, product_id')
       .eq('supplier_key', supplierKeyOf(supplierId)).in('text_key', keys.length ? keys : ['']);
     const aliasByKey = new Map((aliases || []).map((a: any) => [a.text_key as string, a.product_id as string]));
+    // Old matches of plain text onto one of several variants ("fruit try" → GREEN) are not trusted.
+    const multiVariant = await loadMultiVariantInfo(supabase, Array.from(aliasByKey.values()));
     const { candidates } = await buildCandidates(supabase, supplierId);
 
     const matched = lines.map((line) => {
-      const lineKey = aliasKey(line.description || line.rawText);
-      const aliasProduct = lineKey ? aliasByKey.get(lineKey) : undefined;
+      const lineText = line.description || line.rawText;
+      const lineKey = aliasKey(lineText);
+      const remembered = lineKey ? aliasByKey.get(lineKey) : undefined;
+      const aliasProduct = remembered && aliasTrustworthy(lineText, remembered, multiVariant) ? remembered : undefined;
       const m: Pick<LineMatch, 'productId' | 'matchedBy'> | null = aliasProduct
         ? { productId: aliasProduct, matchedBy: 'alias' }
         : matchLine(line, candidates, AUTO_NAME_THRESHOLD);
@@ -200,8 +234,7 @@ export async function resolveLine(
 
   const done = { resolved_by_name: editor.name, resolved_at: new Date().toISOString() };
   if (action !== 'product') {
-    const { error: uErr } = await supabase.from('purchase_receipt_lines').update({ status: action, ...done }).eq('id', lineId);
-    if (uErr) throw uErr;
+    await claimReceiptLine(supabase, lineId, 'unmatched', { status: action, ...done });
     return;
   }
 
@@ -210,24 +243,28 @@ export async function resolveLine(
     throw new Error('That is a bundle. Pick the actual item that arrived.');
   }
   const supplierId: string | null = (line as any).purchase_receipts?.supplier_id || null;
-  const poId = await recordPurchases(
-    supabase,
-    [{ productId, qty: wholeQty(line.qty), cost: Number(line.unit_cost) || 0 }],
-    supplierId,
-    editor.name
-  );
-  const { error: uErr } = await supabase.from('purchase_receipt_lines')
-    .update({ status: 'recorded', product_id: productId, po_id: poId, matched_by: 'staff', ...done }).eq('id', lineId);
+  await claimReceiptLine(supabase, lineId, 'unmatched', {
+    status: 'recorded', product_id: productId, matched_by: 'staff', ...done,
+  });
+  let poId: string;
+  try {
+    poId = await recordPurchases(
+      supabase,
+      [{ productId, qty: wholeQty(line.qty), cost: Number(line.unit_cost) || 0 }],
+      supplierId,
+      editor.name
+    );
+  } catch (e) {
+    await releaseReceiptLine(supabase, lineId, { status: 'unmatched' });
+    throw e;
+  }
+  const { error: uErr } = await supabase.from('purchase_receipt_lines').update({ po_id: poId }).eq('id', lineId);
   if (uErr) throw uErr;
 
-  // Remember it for next time.
-  const key = aliasKey(line.description);
-  if (key) {
-    await supabase.from('receipt_line_aliases').upsert(
-      { supplier_key: supplierKeyOf(supplierId), text_key: key, product_id: productId, created_by_name: editor.name },
-      { onConflict: 'supplier_key,text_key' }
-    );
-  }
+  // Remember it for next time (not when the text doesn't say which variant).
+  await rememberReceiptMatch(supabase, {
+    key: aliasKey(line.description), text: line.description, productId, supplierId, editorName: editor.name,
+  });
   const code = safeSupplierCode(line.code);
   if (supplierId && code) {
     try {
@@ -259,7 +296,7 @@ export async function splitReceiptLine(
 ) {
   const { data: line, error } = await supabase
     .from('purchase_receipt_lines')
-    .select('id, receipt_id, photo_id, raw_text, description, code, qty, unit_cost, status, purchase_receipts!inner(supplier_id)')
+    .select('id, receipt_id, photo_id, raw_text, description, code, qty, unit_cost, status, resolved_by_name, resolved_at, purchase_receipts!inner(supplier_id)')
     .eq('id', lineId)
     .single();
   if (error || !line) throw new Error('Receipt line not found');
@@ -292,27 +329,35 @@ export async function splitReceiptLine(
   const supplierId: string | null =
     ((line as unknown as { purchase_receipts?: { supplier_id?: string | null } }).purchase_receipts?.supplier_id) || null;
   const unitCost = Number(line.unit_cost) || 0;
-  const poId = await recordPurchases(
-    supabase,
-    aggregated.map((x) => ({ productId: x.productId, qty: x.qty, cost: unitCost })),
-    supplierId,
-    editor.name,
-  );
 
   const now = new Date().toISOString();
   const [first, ...rest] = aggregated;
-  const { error: uErr } = await supabase
-    .from('purchase_receipt_lines')
-    .update({
-      qty: first.qty,
-      status: 'recorded',
-      product_id: first.productId,
-      po_id: poId,
-      matched_by: 'staff',
-      resolved_by_name: editor.name,
-      resolved_at: now,
-    })
-    .eq('id', lineId);
+  await claimReceiptLine(supabase, lineId, line.status, {
+    qty: first.qty,
+    status: 'recorded',
+    product_id: first.productId,
+    matched_by: 'staff',
+    resolved_by_name: editor.name,
+    resolved_at: now,
+  });
+  let poId: string;
+  try {
+    poId = await recordPurchases(
+      supabase,
+      aggregated.map((x) => ({ productId: x.productId, qty: x.qty, cost: unitCost })),
+      supplierId,
+      editor.name,
+    );
+  } catch (e) {
+    await releaseReceiptLine(supabase, lineId, {
+      status: line.status,
+      qty: line.qty,
+      resolved_by_name: line.resolved_by_name,
+      resolved_at: line.resolved_at,
+    });
+    throw e;
+  }
+  const { error: uErr } = await supabase.from('purchase_receipt_lines').update({ po_id: poId }).eq('id', lineId);
   if (uErr) throw uErr;
 
   if (rest.length > 0) {

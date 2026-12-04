@@ -2,14 +2,21 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { isBareVariantText } from '@/lib/receipt-ocr';
 import { processProcurementPurchases, setSupplierProductCode } from './procurement-purchase-service';
 import { editPurchaseLine } from './purchase-line-edit-service';
-import { safeSupplierCode, textKey, type LineAction, type ReceiptEditor } from './purchase-receipt-service';
+import {
+  claimReceiptLine,
+  releaseReceiptLine,
+  safeSupplierCode,
+  textKey,
+  type LineAction,
+  type ReceiptEditor,
+} from './purchase-receipt-service';
+import { rememberReceiptMatch } from './receipt-alias-rules';
 
 const aliasKey = (s: string | null | undefined) => {
   const key = textKey(s);
   return key && !isBareVariantText(key) ? key : '';
 };
 
-const supplierKeyOf = (supplierId: string | null | undefined) => supplierId || '';
 
 /** Mark or unmark a snapped receipt as counter-checked by an owner. */
 export async function setReceiptCheckedState(
@@ -75,11 +82,13 @@ export async function editReceiptLineForOwner(
   // Find matching PO items on this PO (direct product or 1/2-level child variants).
   const { data: pois } = await supabase
     .from('purchase_order_items')
-    .select('id, product_id, products(parent_id)')
+    .select('id, product_id, expected_qty, received_qty, products(parent_id)')
     .eq('po_id', line.po_id);
   const poList = (pois || []) as unknown as {
     id: string;
     product_id: string;
+    expected_qty: number | string | null;
+    received_qty: number | string | null;
     products: { parent_id: string | null } | null;
   }[];
   if (poList.length === 0) return;
@@ -96,7 +105,15 @@ export async function editReceiptLineForOwner(
   }
 
   const direct = poList.find((p) => p.product_id === line.product_id);
-  if (direct) {
+  const variants = poList.filter((p) => {
+    const pid = p.products?.parent_id;
+    return pid === line.product_id || (pid ? grandparentMap.get(pid) === line.product_id : false);
+  });
+
+  // Its purchase line is gone ("Removed"): only the receipt line changes.
+  if (!direct && variants.length === 0) return;
+
+  if (direct && variants.length === 0) {
     // Multiple lines on the same receipt can point to the same (po_id, product_id).
     const { data: siblings } = await supabase
       .from('purchase_receipt_lines')
@@ -110,13 +127,22 @@ export async function editReceiptLineForOwner(
     return;
   }
 
-  // Split onto child variants: only sync unitCost if it changed (never alter variant expected_qty).
+  // Receiving split it onto variants (maybe keeping a remainder on the main product).
+  // The variants' quantities are what staff counted, so only the remainder takes the change.
+  const qtyDelta = cleanQty - (Math.round(Number(line.qty)) || 0);
+  if (qtyDelta !== 0) {
+    const remainderQty = (direct ? Number(direct.expected_qty) || 0 : 0) + qtyDelta;
+    const remainderReceived = direct ? Number(direct.received_qty) || 0 : 0;
+    if (!direct || remainderQty < Math.max(1, remainderReceived)) {
+      await supabase.from('purchase_receipt_lines').update({ qty: line.qty, unit_cost: line.unit_cost }).eq('id', lineId);
+      throw new Error(
+        'Receiving already split this line into variants. Change the quantity on the variant lines (Purchases) instead.',
+      );
+    }
+    await editPurchaseLine(supabase, direct.id, { qty: remainderQty }, true);
+  }
   if (cleanCost !== oldCost) {
-    const variants = poList.filter((p) => {
-      const pid = p.products?.parent_id;
-      return pid === line.product_id || (pid ? grandparentMap.get(pid) === line.product_id : false);
-    });
-    for (const v of variants) {
+    for (const v of [...(direct ? [direct] : []), ...variants]) {
       await editPurchaseLine(supabase, v.id, { unitCost: cleanCost }, true);
     }
   }
@@ -146,7 +172,7 @@ export async function resolveReceiptLineForOwner(
 ) {
   const { data: line, error } = await supabase
     .from('purchase_receipt_lines')
-    .select('id, status, description, code, qty, unit_cost, purchase_receipts!inner(supplier_id)')
+    .select('id, status, description, code, qty, unit_cost, resolved_by_name, resolved_at, purchase_receipts!inner(supplier_id)')
     .eq('id', lineId)
     .single();
   if (error || !line) throw new Error('Receipt line not found.');
@@ -159,11 +185,7 @@ export async function resolveReceiptLineForOwner(
   const done = { resolved_by_name: editor.name, resolved_at: new Date().toISOString() };
 
   if (action !== 'product') {
-    const { error: uErr } = await supabase
-      .from('purchase_receipt_lines')
-      .update({ status: action, qty: finalQty, unit_cost: finalCost, ...done })
-      .eq('id', lineId);
-    if (uErr) throw uErr;
+    await claimReceiptLine(supabase, lineId, line.status, { status: action, qty: finalQty, unit_cost: finalCost, ...done });
     return;
   }
 
@@ -186,34 +208,44 @@ export async function resolveReceiptLineForOwner(
     .limit(1);
 
   const draftItemId = drafts?.[0]?.id || null;
-  const poId = await processProcurementPurchases(
-    supabase,
-    [{ productId, qty: finalQty, cost: finalCost, supplierId, draftItemId }],
-    null,
-    editor.name,
-  );
+  // Claim the line first, so the owner and Jas matching it at once can't record it twice.
+  await claimReceiptLine(supabase, lineId, line.status, {
+    status: 'recorded',
+    product_id: productId,
+    qty: finalQty,
+    unit_cost: finalCost,
+    matched_by: 'staff',
+    ...done,
+  });
+  let poId: string;
+  try {
+    poId = await processProcurementPurchases(
+      supabase,
+      [{ productId, qty: finalQty, cost: finalCost, supplierId, draftItemId }],
+      null,
+      editor.name,
+    );
+  } catch (e) {
+    await releaseReceiptLine(supabase, lineId, {
+      status: line.status,
+      qty: line.qty,
+      unit_cost: line.unit_cost,
+      resolved_by_name: line.resolved_by_name,
+      resolved_at: line.resolved_at,
+    });
+    throw e;
+  }
 
-  const { error: uErr } = await supabase
-    .from('purchase_receipt_lines')
-    .update({
-      status: 'recorded',
-      product_id: productId,
-      po_id: poId,
-      qty: finalQty,
-      unit_cost: finalCost,
-      matched_by: 'staff',
-      ...done,
-    })
-    .eq('id', lineId);
+  const { error: uErr } = await supabase.from('purchase_receipt_lines').update({ po_id: poId }).eq('id', lineId);
   if (uErr) throw uErr;
 
-  const key = aliasKey(line.description);
-  if (key) {
-    await supabase.from('receipt_line_aliases').upsert(
-      { supplier_key: supplierKeyOf(supplierId), text_key: key, product_id: productId, created_by_name: editor.name },
-      { onConflict: 'supplier_key,text_key' },
-    );
-  }
+  await rememberReceiptMatch(supabase, {
+    key: aliasKey(line.description),
+    text: line.description,
+    productId,
+    supplierId,
+    editorName: editor.name,
+  });
   const code = safeSupplierCode(line.code);
   if (supplierId && code) {
     try {
