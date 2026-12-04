@@ -94,7 +94,7 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
-- **2026-12-04** Messenger AI checks: **"Is this your customer?"** (Claude, `HASH`): Sales Team cards ask Yes, my customer (link chat → profile, assign if unowned, else card moves to the owner) / No, not mine (hidden for that agent, `not_mine_ids`); team cards follow the customer's agent automatically. `copilot-claim-service.ts`, `/api/messenger-ai/claim`.
+- **2026-12-04** Messenger AI checks: **"Is this your customer?"** (Claude, `c1e4597`): Sales Team cards ask Yes, my customer (link chat → profile, assign if unowned, else card moves to the owner) / No, not mine (hidden for that agent, `not_mine_ids`); team cards follow the customer's agent automatically. `copilot-claim-service.ts`, `/api/messenger-ai/claim`.
 
 - **2026-12-04** Messenger AI Copilot: **Sales check-first mode + Urgent Pop-up** (Claude, `b68cc2b`): Sales cards are check-only (Done — AI is right / wrong) except payment proofs (Apply Payment / Edit); Draft Reply hidden for Sales except the save-the-sale reply on cancels; per rule **Show to Sales** + **Urgent Pop-up** (+ "Start fresh"); urgency rules in `src/lib/messenger-ai/urgency.ts`; Messenger Checks on Tasks; Per-Sales Agent Summary for owners. Migration applied live (only Payment Proof shown to Sales).
 
