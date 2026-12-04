@@ -56,7 +56,11 @@ export async function POST(req: Request) {
     if (body?.action === 'log_parcel') {
       if (typeof body.orderId !== 'string') return NextResponse.json({ error: 'Pick the order' }, { status: 400 });
       if (body.from === 'customer') {
-        const items = Array.isArray(body.items) ? body.items.map((i: any) => ({ orderItemId: String(i.orderItemId), qty: Number(i.qty) || 0 })) : [];
+        const items = Array.isArray(body.items) ? body.items.map((i: any) => ({
+          orderItemId: String(i.orderItemId), qty: Number(i.qty) || 0,
+          ...(typeof i.productId === 'string' ? { productId: i.productId, productName: String(i.productName || '') } : {}),
+          ...(typeof i.partDescription === 'string' && i.partDescription.trim() ? { partDescription: i.partDescription } : {}),
+        })) : [];
         return NextResponse.json(await logCustomerParcel(supabase, body.orderId, String(body.reason || ''), caller.name, items));
       }
       const boxIds = Array.isArray(body.boxIds) ? body.boxIds.map(String) : [];
@@ -77,7 +81,7 @@ export async function PATCH(req: Request) {
   try {
     const caller = await getReturnsCaller();
     if (!caller?.canUse) return NextResponse.json({ error: 'Not allowed' }, { status: 403 });
-    await applyCustomerReturnAction(supabase, (await req.json()) as CustomerReturnAction, caller.name, caller.isManagement, caller.isSales);
+    await applyCustomerReturnAction(supabase, (await req.json()) as CustomerReturnAction, caller.name, caller.isManagement, caller.isSales, caller.isWarehouse);
     return NextResponse.json({ ok: true });
   } catch (e) {
     return errorResponse(e);

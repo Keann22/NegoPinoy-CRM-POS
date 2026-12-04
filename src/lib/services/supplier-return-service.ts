@@ -1,5 +1,6 @@
 import { SupabaseClient } from '@supabase/supabase-js';
 import type {
+  BundleComponentOption,
   NewSupplierReturn,
   SupplierReturn,
   SupplierReturnAction,
@@ -18,6 +19,10 @@ import { UNPICKED_STATUSES, PICKED_WITH_ISSUE } from './inventory/shelf-stock-se
  *   handed back / closed  -> no change (the pieces were already taken out)
  *   replacement arrives   -> stock_level + qty, movement 'supplier_return'
  *   cancelled (not bad)   -> stock_level + open qty, back on the shelf
+ * Part only (2026-12-04): a single part of a product goes back. By default the
+ * whole unit still leaves shelf stock (it's incomplete); with affects_stock =
+ * false (the part didn't come from shelf stock) stock never moves and the
+ * return isn't counted as an owed sellable unit.
  * Replacements use 'supplier_return', not RESTOCK, so they don't show up as
  * uncosted purchases on Encode Costs.
  *
@@ -137,6 +142,8 @@ export async function listSupplierReturns(supabase: SupabaseClient, isManagement
       reason: r.reason,
       foundAt: r.found_at,
       notes: r.notes,
+      partDescription: r.part_description ?? null,
+      affectsStock: r.affects_stock !== false,
       status,
       outcome: r.outcome,
       reportedByName: r.reported_by_name,
@@ -174,8 +181,11 @@ export async function createSupplierReturn(supabase: SupabaseClient, input: NewS
     .from('products').select('id, name, assembly_recipe').eq('id', input.productId).single();
   if (pErr || !product) throw new SupplierReturnError('Product not found.');
   if (Array.isArray(product.assembly_recipe) && product.assembly_recipe.length > 0) {
-    throw new SupplierReturnError('This is a bundle. Report the damaged part instead.');
+    throw new SupplierReturnError('This is a bundle. Pick which part is damaged.');
   }
+  const part = input.partDescription?.trim().slice(0, 80) || null;
+  // Only a part can skip shelf stock (a whole item set aside always leaves the shelf).
+  const affectsStock = part ? input.affectsStock !== false : true;
 
   const { data: row, error } = await supabase
     .from('supplier_returns')
@@ -185,15 +195,21 @@ export async function createSupplierReturn(supabase: SupabaseClient, input: NewS
       reason: input.reason,
       found_at: input.foundAt || 'shelf',
       notes: input.notes?.trim() || null,
+      part_description: part,
+      affects_stock: affectsStock,
       reported_by_name: actorName,
     })
     .select('id, return_no')
     .single();
   if (error) throw error;
 
-  await moveStock(supabase, input.productId, -qty,
-    `Set aside to return to supplier: return #${row.return_no} (${input.reason})`, actorName);
-  await logEvent(supabase, row.id, 'reported', actorName, { qty, note: input.notes?.trim() || undefined });
+  if (affectsStock) {
+    await moveStock(supabase, input.productId, -qty,
+      `Set aside to return to supplier: return #${row.return_no} (${input.reason})${part ? ` (Part only: ${part})` : ''}`, actorName);
+  }
+  const note = [part ? `Part only: ${part}` : '', part && !affectsStock ? 'part only, shelf stock unchanged' : '', input.notes?.trim()]
+    .filter(Boolean).join(' · ');
+  await logEvent(supabase, row.id, 'reported', actorName, { qty, note: note || undefined });
   return { id: row.id as string, returnNo: Number(row.return_no) };
 }
 
@@ -253,7 +269,9 @@ export async function applySupplierReturnAction(
         ...(r.status === 'to_return' ? { status: 'with_supplier', handed_back_at: now, handed_back_by_name: actorName } : {}),
         ...(done ? { status: 'closed', outcome: 'replaced', closed_at: now, closed_by_name: actorName } : {}),
       });
-      await moveStock(supabase, r.product_id, qty, `Replacement from supplier for return #${r.return_no}`, actorName);
+      if (r.affects_stock !== false) {
+        await moveStock(supabase, r.product_id, qty, `Replacement from supplier for return #${r.return_no}`, actorName);
+      }
       await logEvent(supabase, r.id, 'replacement', actorName, { qty });
       return;
     }
@@ -273,7 +291,9 @@ export async function applySupplierReturnAction(
     case 'cancel': {
       if (r.status !== 'to_return') throw new SupplierReturnError('Only returns not yet handed back can be cancelled.');
       await guardedUpdate({ status: 'closed', outcome: 'cancelled', closed_at: now, closed_by_name: actorName });
-      await moveStock(supabase, r.product_id, openQty, `Not returned to supplier, back on the shelf: return #${r.return_no}`, actorName);
+      if (r.affects_stock !== false) {
+        await moveStock(supabase, r.product_id, openQty, `Not returned to supplier, back on the shelf: return #${r.return_no}`, actorName);
+      }
       await logEvent(supabase, r.id, 'cancelled', actorName, { qty: openQty, note: a.note });
       return;
     }
@@ -301,7 +321,9 @@ export async function getOwedReplacements(supabase: SupabaseClient, productIds?:
   let query = supabase
     .from('supplier_returns')
     .select('product_id, qty, replaced_qty, return_no, created_at, handed_back_at, suppliers(replacement_days)')
-    .neq('status', 'closed');
+    .neq('status', 'closed')
+    // A part that never left shelf stock isn't a whole sellable unit coming in.
+    .neq('affects_stock', false);
   if (productIds) query = query.in('product_id', productIds);
   const { data, error } = await query;
   if (error) {
@@ -321,4 +343,17 @@ export async function getOwedReplacements(supabase: SupabaseClient, productIds?:
     owed.set(r.product_id, cur);
   }
   return owed;
+}
+
+/** A bundle's parts (empty for a single product). Staff-safe: names and quantities only. */
+export async function getBundleComponents(supabase: SupabaseClient, productId: string): Promise<BundleComponentOption[]> {
+  const { data: product } = await supabase.from('products').select('assembly_recipe').eq('id', productId).maybeSingle();
+  const recipe: any[] = Array.isArray(product?.assembly_recipe) ? product!.assembly_recipe : [];
+  const parts = recipe
+    .map((c) => ({ id: String(c.productId || c.component_id || ''), qty: Number(c.quantity) || 1 }))
+    .filter((c) => c.id);
+  if (parts.length === 0) return [];
+  const { data: rows } = await supabase.from('products').select('id, name').in('id', parts.map((c) => c.id));
+  const names = new Map((rows || []).map((p: any) => [p.id, p.name as string]));
+  return parts.map((c) => ({ productId: c.id, productName: names.get(c.id) || 'Unknown part', qtyPerBundle: c.qty }));
 }

@@ -1,11 +1,10 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
@@ -15,9 +14,11 @@ import {
   CR_RETURN_REASONS,
   CR_SOURCE_LABELS,
   type CustomerReturnSource,
+  type NewReturnPiece,
   type ReturnableOrderLine,
 } from '@/types/customer-returns.types';
 import { ReturnPhotoPicker } from './return-photo-picker';
+import { ReturnPiecesPicker } from './return-pieces-picker';
 
 interface Props {
   order: { id: string; customerName?: string } | null;
@@ -33,7 +34,8 @@ const SOURCES: CustomerReturnSource[] = ['damage_report', 'rts', 'shipped_back']
 export function OpenReturnDialog({ order, defaultSource = 'damage_report', open, onOpenChange, onOpened }: Props) {
   const { toast } = useToast();
   const [lines, setLines] = useState<ReturnableOrderLine[]>([]);
-  const [qty, setQty] = useState<Record<string, number>>({});
+  const [pieces, setPieces] = useState<NewReturnPiece[]>([]);
+  const onPieces = useCallback((p: NewReturnPiece[]) => setPieces(p), []);
   const [source, setSource] = useState<CustomerReturnSource>(defaultSource);
   const [reason, setReason] = useState('');
   const [notes, setNotes] = useState('');
@@ -53,16 +55,12 @@ export function OpenReturnDialog({ order, defaultSource = 'damage_report', open,
     setError(null);
     setLoading(true);
     fetchReturnableLines(order.id)
-      .then((l) => {
-        setLines(l);
-        // An RTS parcel usually holds the whole order; a damage report is usually one piece.
-        setQty(Object.fromEntries(l.map((x) => [x.orderItemId, defaultSource === 'rts' ? Math.max(0, x.orderedQty - x.inOpenCaseQty) : 0])));
-      })
+      .then(setLines)
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
       .finally(() => setLoading(false));
   }, [open, order, defaultSource]);
 
-  const total = Object.values(qty).reduce((s, n) => s + (n || 0), 0);
+  const total = pieces.reduce((s, p) => s + p.qty, 0);
 
   const submit = async () => {
     if (!order) return;
@@ -78,7 +76,7 @@ export function OpenReturnDialog({ order, defaultSource = 'damage_report', open,
         notes,
         photoUrls: photos,
         parcelHere: source === 'rts' ? parcelHere : undefined,
-        items: Object.entries(qty).filter(([, n]) => n > 0).map(([orderItemId, n]) => ({ orderItemId, qty: n })),
+        items: pieces,
       });
       toast({ title: `Return #${out.caseNo} opened`, description: 'The owners were told. Track it on Inventory Management → Returns.' });
       onOpened?.();
@@ -127,26 +125,8 @@ export function OpenReturnDialog({ order, defaultSource = 'damage_report', open,
             {loading ? (
               <div className="flex justify-center py-4"><Loader2 className="h-5 w-5 animate-spin" /></div>
             ) : (
-              <div className="space-y-1.5">
-                {lines.map((l) => {
-                  const free = Math.max(0, l.orderedQty - l.inOpenCaseQty);
-                  return (
-                    <div key={l.orderItemId} className="flex items-center justify-between gap-2 rounded border p-2">
-                      <div className="min-w-0">
-                        <p className="text-sm leading-tight break-words">{l.productName}</p>
-                        <p className="text-[11px] text-muted-foreground">
-                          Ordered {l.orderedQty}{l.inOpenCaseQty ? ` · ${l.inOpenCaseQty} already in an open case` : ''}
-                        </p>
-                      </div>
-                      <Input
-                        type="number" inputMode="numeric" min={0} max={free} className="w-16 shrink-0" disabled={free === 0}
-                        value={qty[l.orderItemId] ?? 0}
-                        onChange={(e) => setQty((q) => ({ ...q, [l.orderItemId]: Math.max(0, Math.min(free, Math.round(Number(e.target.value) || 0))) }))}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
+              // An RTS parcel usually holds the whole order; a damage report is usually one piece.
+              <ReturnPiecesPicker lines={lines} startFull={defaultSource === 'rts'} onChange={onPieces} />
             )}
           </div>
 

@@ -44,7 +44,7 @@ export function useShelfGuard(orderId: string | null, rows: PickRow[], marks: Ma
   // Products an owner already released for this order (no second prompt).
   const [released, setReleased] = useState<Set<string>>(new Set());
 
-  const productIds = useMemo(() => Array.from(new Set(rows.map((r) => r.productId))).sort().join(','), [rows]);
+  const productIds = useMemo(() => Array.from(new Set(rows.map((r) => r.productId).filter(Boolean))).sort().join(','), [rows]);
 
   const load = useCallback(async () => {
     if (!orderId || !productIds) return;

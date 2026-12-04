@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { crItemLabel } from './customer-return-items';
 import {
   CR_OUTCOME_LABELS,
   CR_OUTCOME_TODO,
@@ -91,7 +92,7 @@ export function DecideReturnDialog({ ret, onClose, onSubmit }: Props) {
         <DialogHeader>
           <DialogTitle>Return #{ret.caseNo}: decide</DialogTitle>
           <DialogDescription>
-            {ret.customerName} · {ret.reason}. {ret.items.map((i) => `${i.qty}× ${i.productName}`).join(', ')}
+            {ret.customerName} · {ret.reason}. {ret.items.map((i) => `${i.qty}× ${crItemLabel(i)}`).join(', ')}
           </DialogDescription>
         </DialogHeader>
 

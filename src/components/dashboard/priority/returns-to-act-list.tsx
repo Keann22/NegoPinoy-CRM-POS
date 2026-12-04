@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useEffect, useMemo } from 'react';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useCustomerReturns } from '@/hooks/useCustomerReturns';
+import { crItemLabel } from '@/components/dashboard/customer-returns/customer-return-items';
 import { CR_OUTCOME_TODO, CR_STAGE_LABELS, type CustomerReturn } from '@/types/customer-returns.types';
 
 /** Who has to move next on a case, and what they do. Null = nothing to act on yet. */
@@ -61,7 +62,7 @@ export function ReturnsToActList({ search, onCount }: Props) {
 
   const q = search.trim().toLowerCase();
   const visible = q
-    ? rows.filter(({ r }) => [r.customerName, r.orderId.slice(0, 7), String(r.caseNo), ...r.items.map((i) => i.productName)]
+    ? rows.filter(({ r }) => [r.customerName, r.orderId.slice(0, 7), String(r.caseNo), ...r.items.map((i) => crItemLabel(i))]
         .some((t) => t.toLowerCase().includes(q)))
     : rows;
 
@@ -83,7 +84,7 @@ export function ReturnsToActList({ search, onCount }: Props) {
                 <span className="font-mono text-xs text-muted-foreground">order #{r.orderId.slice(0, 7).toUpperCase()}</span>
               </p>
               <p className="text-xs text-muted-foreground break-words">
-                {r.items.map((i) => `${i.qty}× ${i.productName}`).join(', ')} · {r.reason}
+                {r.items.map((i) => `${i.qty}× ${crItemLabel(i)}`).join(', ')} · {r.reason}
               </p>
             </div>
             <span className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold ${r.isOverdue ? 'bg-red-600 text-white' : 'bg-muted'}`}>

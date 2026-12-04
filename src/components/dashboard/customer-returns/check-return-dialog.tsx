@@ -4,11 +4,12 @@ import { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import type { CustomerReturn, CustomerReturnAction } from '@/types/customer-returns.types';
+import type { CustomerReturn, CustomerReturnAction, CustomerReturnItem } from '@/types/customer-returns.types';
 import { ReturnPhotoPicker } from './return-photo-picker';
+import { CheckReturnRow, type Count } from './check-return-row';
+import { swapProductIdOf, swapSourceReady, type SwapSource } from './swap-source-picker';
 
 interface Props {
   ret: CustomerReturn | null;
@@ -16,14 +17,28 @@ interface Props {
   onSubmit: (action: CustomerReturnAction) => Promise<void>;
 }
 
-type Count = { good: string; damaged: string };
+const EMPTY: Count = { good: '', damaged: '' };
+const partKey = (itemId: string, productId: string) => `${itemId}:${productId}`;
+
+/** The lines to count: a split bundle shows one line per part. */
+function rowsOf(ret: CustomerReturn, split: Set<string>) {
+  return ret.items.flatMap((i) => split.has(i.id) && i.bundleComponents
+    ? i.bundleComponents.map((c) => ({ key: partKey(i.id, c.productId), item: i, name: c.productName, qty: i.qty * c.qtyPerBundle, isPart: true }))
+    : [{ key: i.id, item: i, name: i.productName, qty: i.qty, isPart: !!i.parentProductId }]);
+}
 
 /**
  * Staff: open the parcel and count every piece Good or Damaged. Both start
  * empty on purpose, so nothing goes back on the shelf without being looked at.
+ * A bundle can be split into its parts (only the lid damaged), and on a
+ * re-ship a fresh part can go from the shelf straight into the parcel.
  */
 export function CheckReturnDialog({ ret, onClose, onSubmit }: Props) {
   const [counts, setCounts] = useState<Record<string, Count>>({});
+  const [split, setSplit] = useState<Set<string>>(new Set());
+  const [parts, setParts] = useState<Record<string, string>>({});
+  const [swap, setSwap] = useState<Record<string, boolean>>({});
+  const [sources, setSources] = useState<Record<string, SwapSource>>({});
   const [photos, setPhotos] = useState<string[]>([]);
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
@@ -31,7 +46,11 @@ export function CheckReturnDialog({ ret, onClose, onSubmit }: Props) {
 
   useEffect(() => {
     if (!ret) return;
-    setCounts(Object.fromEntries(ret.items.map((i) => [i.id, { good: '', damaged: '' }])));
+    setCounts({});
+    setSplit(new Set());
+    setParts({});
+    setSwap({});
+    setSources({});
     setPhotos([]);
     setNote('');
     setError(null);
@@ -39,23 +58,47 @@ export function CheckReturnDialog({ ret, onClose, onSubmit }: Props) {
 
   if (!ret) return null;
 
-  const set = (id: string, key: keyof Count, v: string) => setCounts((c) => ({ ...c, [id]: { ...c[id], [key]: v } }));
-  const allDone = ret.items.every((i) => {
-    const c = counts[i.id];
-    return c && c.good !== '' && c.damaged !== '' && Number(c.good) + Number(c.damaged) === i.qty;
+  const isReship = ret.outcome === 'reship';
+  const rows = rowsOf(ret, split);
+  const countOf = (key: string) => counts[key] || EMPTY;
+  const set = (key: string, k: keyof Count, v: string) => setCounts((c) => ({ ...c, [key]: { ...(c[key] || EMPTY), [k]: v } }));
+  const allDone = rows.every((r) => {
+    const c = countOf(r.key);
+    return c.good !== '' && c.damaged !== '' && Number(c.good) + Number(c.damaged) === r.qty;
   });
-  const anyDamaged = ret.items.some((i) => Number(counts[i.id]?.damaged) > 0);
+  const anyDamaged = rows.some((r) => Number(countOf(r.key).damaged) > 0);
+  const sourceOf = (key: string): SwapSource => sources[key] || { kind: 'part', product: null };
+  const swapQty = (key: string) => (swap[key] ? Number(countOf(key).damaged) || 0 : 0);
+
+  const toggleSplit = (item: CustomerReturnItem) => setSplit((s) => {
+    const next = new Set(s);
+    if (next.has(item.id)) next.delete(item.id); else next.add(item.id);
+    return next;
+  });
 
   const submit = async () => {
     if (!allDone) return setError('Every line needs Good + Damaged to add up to the pieces in the case.');
     if (anyDamaged && photos.length === 0 && ret.photoUrls.length === 0) return setError('Add a photo of the damaged piece(s).');
+    if (rows.some((r) => !r.isPart && swapQty(r.key) > 0 && !swapSourceReady(sourceOf(r.key)))) return setError('Pick the loose part to take from the shelf.');
     setSaving(true);
     setError(null);
     try {
       if (photos.length > 0) await onSubmit({ action: 'add_photos', id: ret.id, photoUrls: photos });
       await onSubmit({
         action: 'check', id: ret.id, note,
-        items: ret.items.map((i) => ({ id: i.id, goodQty: Number(counts[i.id].good), damagedQty: Number(counts[i.id].damaged) })),
+        items: rows.filter((r) => r.key === r.item.id).map((r) => ({
+          id: r.item.id, goodQty: Number(countOf(r.key).good), damagedQty: Number(countOf(r.key).damaged),
+          ...(parts[r.key]?.trim() ? { partDescription: parts[r.key].trim() } : {}),
+          ...(swapQty(r.key) > 0 ? { swapFromShelfQty: swapQty(r.key), ...(r.isPart ? {} : { swapProductId: swapProductIdOf(sourceOf(r.key)) }) } : {}),
+        })),
+        splitBundles: ret.items.filter((i) => split.has(i.id) && i.bundleComponents).map((i) => ({
+          itemId: i.id,
+          components: (i.bundleComponents || []).map((c) => {
+            const key = partKey(i.id, c.productId);
+            return { productId: c.productId, productName: c.productName, qty: i.qty * c.qtyPerBundle,
+              goodQty: Number(countOf(key).good), damagedQty: Number(countOf(key).damaged), swapFromShelfQty: swapQty(key) };
+          }),
+        })),
       });
       onClose();
     } catch (e) {
@@ -76,27 +119,32 @@ export function CheckReturnDialog({ ret, onClose, onSubmit }: Props) {
         </DialogHeader>
 
         <div className="space-y-3">
-          {ret.items.map((i) => {
-            const c = counts[i.id] || { good: '', damaged: '' };
-            const sum = Number(c.good || 0) + Number(c.damaged || 0);
-            const off = c.good !== '' && c.damaged !== '' && sum !== i.qty;
-            return (
-              <div key={i.id} className={`rounded border p-2 space-y-2 ${off ? 'border-destructive' : ''}`}>
-                <p className="text-sm font-medium leading-tight break-words">{i.productName} <span className="text-muted-foreground">· {i.qty} pc(s)</span></p>
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="space-y-1">
-                    <Label className="text-xs text-emerald-700">Good</Label>
-                    <Input type="number" inputMode="numeric" min={0} max={i.qty} value={c.good} onChange={(e) => set(i.id, 'good', e.target.value)} />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-xs text-red-700">Damaged</Label>
-                    <Input type="number" inputMode="numeric" min={0} max={i.qty} value={c.damaged} onChange={(e) => set(i.id, 'damaged', e.target.value)} />
-                  </div>
-                </div>
-                {off && <p className="text-[11px] text-destructive">Adds up to {sum}, should be {i.qty}.</p>}
-              </div>
-            );
-          })}
+          {ret.items.map((i) => (
+            <div key={i.id} className="space-y-2">
+              {i.bundleComponents && (
+                <Button type="button" variant="outline" size="sm" className="h-7 text-xs" onClick={() => toggleSplit(i)}>
+                  {split.has(i.id) ? `Combine back: ${i.productName}` : `Split into parts (${i.bundleComponents.length}): ${i.productName}`}
+                </Button>
+              )}
+              {rows.filter((r) => r.item.id === i.id).map((r) => (
+                <CheckReturnRow
+                  key={r.key}
+                  name={r.name}
+                  sub={r.key !== i.id ? `part of ${i.productName}` : i.parentProductName ? `from ${i.parentProductName}` : i.partDescription ? `Part only: ${i.partDescription}` : undefined}
+                  qty={r.qty}
+                  count={countOf(r.key)}
+                  onCount={(k, v) => set(r.key, k, v)}
+                  part={!r.isPart && !i.bundleComponents && !i.partDescription ? { value: parts[r.key] || '', onChange: (v) => setParts((p) => ({ ...p, [r.key]: v })) } : undefined}
+                  // A whole bundle can't be swapped: split it to swap only the damaged part.
+                  swap={isReship && !(i.bundleComponents && r.key === i.id) ? {
+                    on: !!swap[r.key],
+                    onToggle: (on) => setSwap((s) => ({ ...s, [r.key]: on })),
+                    ...(r.isPart ? {} : { source: sourceOf(r.key), onSource: (v: SwapSource) => setSources((s) => ({ ...s, [r.key]: v })) }),
+                  } : undefined}
+                />
+              ))}
+            </div>
+          ))}
 
           {anyDamaged && (
             <div className="space-y-1.5">
@@ -110,7 +158,7 @@ export function CheckReturnDialog({ ret, onClose, onSubmit }: Props) {
             <Textarea id="cr-note" rows={2} value={note} onChange={(e) => setNote(e.target.value)} />
           </div>
 
-          {error && <p className="text-sm text-destructive">{error}</p>}
+          {error && <p className="text-sm text-destructive break-words">{error}</p>}
         </div>
 
         <DialogFooter>

@@ -5,6 +5,7 @@ import { isManagementUser } from '@/lib/services/purchase-summary-service';
 import {
   applySupplierReturnAction,
   createSupplierReturn,
+  getBundleComponents,
   listSupplierReturns,
   setSupplierReplacementDays,
   SupplierReturnError,
@@ -40,10 +41,17 @@ function errorResponse(e: unknown) {
   return NextResponse.json({ error: message }, { status: 500 });
 }
 
-export async function GET() {
+// GET                       -> returns (supplier names and costs only for owners)
+// GET ?bundleProductId=<id> -> that bundle's parts { productId, productName, qtyPerBundle } (staff-safe)
+export async function GET(req: Request) {
   try {
     const caller = await getCaller();
     if (!caller?.canUse) return NextResponse.json({ error: 'Not allowed' }, { status: 403 });
+    const bundleProductId = new URL(req.url).searchParams.get('bundleProductId');
+    if (bundleProductId) {
+      if (!/^[0-9a-f-]{36}$/i.test(bundleProductId)) return NextResponse.json({ error: 'Bad product' }, { status: 400 });
+      return NextResponse.json({ components: await getBundleComponents(supabase, bundleProductId) });
+    }
     return NextResponse.json(await listSupplierReturns(supabase, caller.isManagement));
   } catch (e) {
     return errorResponse(e);

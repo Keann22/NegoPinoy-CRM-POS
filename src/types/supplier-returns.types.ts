@@ -16,6 +16,9 @@ export type SupplierReturnOutcome =
   | 'written_off'
   | 'cancelled';
 
+/** Quick picks for "Part only" returns (one part of a product, e.g. only the lid). */
+export const RETURN_PART_PRESETS = ['Takip / lid', 'Glass cover', 'Handle / knob', 'Bowl / pot'] as const;
+
 export const SUPPLIER_RETURN_REASONS = ['Damaged', 'Defective / not working', 'Missing parts', 'Wrong item', 'Other'] as const;
 
 export const FOUND_AT_LABELS: Record<SupplierReturnFoundAt, string> = {
@@ -57,6 +60,10 @@ export interface SupplierReturn {
   reason: string;
   foundAt: SupplierReturnFoundAt;
   notes: string | null;
+  /** Only one part of the product goes back (e.g. "Takip / lid"); null = the whole item. */
+  partDescription: string | null;
+  /** false = the part didn't come from shelf stock, so stock never moves for this return. */
+  affectsStock: boolean;
   status: SupplierReturnStatus;
   outcome: SupplierReturnOutcome | null;
   reportedByName: string | null;
@@ -105,4 +112,15 @@ export interface NewSupplierReturn {
   reason: string;
   foundAt: SupplierReturnFoundAt;
   notes?: string;
+  /** Part only (single-SKU product): which part goes back. */
+  partDescription?: string;
+  /** Default true: take the (incomplete) unit off shelf stock while waiting. */
+  affectsStock?: boolean;
+}
+
+/** A bundle's parts, for picking which one goes back. Staff-safe (no supplier or cost). */
+export interface BundleComponentOption {
+  productId: string;
+  productName: string;
+  qtyPerBundle: number;
 }

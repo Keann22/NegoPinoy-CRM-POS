@@ -1,5 +1,8 @@
 // Customer Returns: RTS parcels, damage reports and items customers ship back.
 // See architecture.md "Planned: Customer Returns" and docs/BUSINESS_WORKFLOW.md.
+import type { BundleComponentOption } from './supplier-returns.types';
+
+export type { BundleComponentOption };
 
 export type CustomerReturnSource = 'rts' | 'damage_report' | 'shipped_back';
 
@@ -102,6 +105,15 @@ export interface CustomerReturnItem {
   goodQty: number;
   damagedQty: number;
   damagedAction: DamagedAction | null;
+  /** Part only on a single-SKU product (e.g. "Takip / lid"). */
+  partDescription: string | null;
+  /** Set when this row is one part of a bundle that was split into its parts. */
+  parentProductId: string | null;
+  parentProductName: string | null;
+  /** Fresh parts taken from the shelf and put in the parcel for a re-ship. */
+  swappedFromShelfQty: number;
+  /** The product is a bundle not split yet: its parts (for "Split into parts"). */
+  bundleComponents?: BundleComponentOption[];
 }
 
 export interface CustomerReturnEvent {
@@ -191,6 +203,51 @@ export interface ReturnableOrderLine {
   productName: string;
   orderedQty: number;
   inOpenCaseQty: number;
+  /** The line is a bundle: its parts, to return only some of them. */
+  bundleComponents?: BundleComponentOption[];
+}
+
+/** One piece picked when opening a case: the whole line, one bundle part, or a part of a single SKU. */
+export interface NewReturnPiece {
+  orderItemId: string;
+  qty: number;
+  /** A bundle part (validated against the bundle's recipe). */
+  productId?: string;
+  productName?: string;
+  /** Part only on a single-SKU product. */
+  partDescription?: string;
+}
+
+/** How a replacement line is sent. */
+export type ReplacementMode = 'same' | 'catalog_part' | 'note_only';
+
+export interface ReplacementLineInput {
+  id: string;
+  qty: number;
+  mode?: ReplacementMode;
+  /** catalog_part: the loose part's own product. */
+  replacementProductId?: string;
+  replacementProductName?: string;
+  /** note_only: which part ("[PART ONLY] <part> — <product>", no stock taken). */
+  partDescription?: string;
+}
+
+/** Check: one case item's pieces. */
+export interface CheckItemInput {
+  id: string;
+  goodQty: number;
+  damagedQty: number;
+  partDescription?: string;
+  /** Re-ship: put this many fresh parts from the shelf into the parcel now. */
+  swapFromShelfQty?: number;
+  /** Single SKU: the loose part's product to take from the shelf (null = a spare, no stock). */
+  swapProductId?: string | null;
+}
+
+/** Check: a bundle row split into its parts. */
+export interface SplitBundleInput {
+  itemId: string;
+  components: { productId: string; productName: string; qty: number; goodQty: number; damagedQty: number; swapFromShelfQty?: number }[];
 }
 
 export interface NewCustomerReturn {
@@ -203,7 +260,7 @@ export interface NewCustomerReturn {
   parcelHere?: boolean;
   /** Which box(es) came back, for multi-box orders. */
   boxNames?: string;
-  items: { orderItemId: string; qty: number }[];
+  items: NewReturnPiece[];
 }
 
 export type CustomerReturnAction =
@@ -219,11 +276,13 @@ export type CustomerReturnAction =
       note?: string;
     }
   | { action: 'arrived'; id: string }
-  | { action: 'check'; id: string; items: { id: string; goodQty: number; damagedQty: number }[]; note?: string }
+  | { action: 'check'; id: string; items: CheckItemInput[]; splitBundles?: SplitBundleInput[]; note?: string }
+  /** Re-ship: a fresh part from the shelf goes in the parcel instead of the broken one. */
+  | { action: 'swap_from_shelf'; id: string; itemId: string; qty: number; replacementProductId?: string | null; note?: string }
   | { action: 'damaged_action'; id: string; itemId: string; damagedAction: Exclude<DamagedAction, 'never_came_back'> }
   | { action: 'outcome_done'; id: string; note?: string }
   /** Makes the ₱0 replacement order (qty per case item; 0 = leave out). */
-  | { action: 'replacement_order'; id: string; items: { id: string; qty: number }[]; note?: string }
+  | { action: 'replacement_order'; id: string; items: ReplacementLineInput[]; note?: string }
   /** Owners: refund paid; logged as an expense. */
   | { action: 'refund_sent'; id: string; amount: number; method: string; reference?: string; note?: string }
   /** Owners: amount added to the customer's store credit. */

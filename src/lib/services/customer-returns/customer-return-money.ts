@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { ReplacementLineInput } from '@/types/customer-returns.types';
 import {
   CR_CREDIT_METHOD,
   CR_REFUND_METHODS,
@@ -13,7 +14,10 @@ import { CustomerReturnError, logEvent, notifyNames, outcomeCanRunNow, setOrderS
  * Customer Returns phase 2: the steps that touch orders and money.
  *   replacement order -> a ₱0 order made with process_order_transaction (same
  *                        function as New Order), so stock, picker and the
- *                        Priority List treat it like any order
+ *                        Priority List treat it like any order. Per line: the
+ *                        same product, a loose part from the catalog (only that
+ *                        part's stock goes down), or a part-only note line
+ *                        ("[PART ONLY] ...", no product, no stock taken)
  *   refund sent       -> an expenses row ('Customer Refund'; a full refund uses
  *                        its own category that P&L skips, because the sale of a
  *                        Returned order is already out of P&L)
@@ -43,7 +47,7 @@ async function claim(supabase: SupabaseClient, r: any, patch: Record<string, unk
 export async function createReplacementOrder(
   supabase: SupabaseClient,
   r: any,
-  wanted: { id: string; qty: number }[],
+  wanted: ReplacementLineInput[],
   actorName: string,
   note?: string
 ): Promise<string> {
@@ -59,14 +63,7 @@ export async function createReplacementOrder(
     throw new CustomerReturnError('The owners did not decide on a replacement for this case.');
   }
 
-  const byId = new Map(wanted.map((w) => [w.id, Math.round(Number(w.qty) || 0)]));
-  const lines = items
-    .map((i) => ({ item: i, qty: byId.get(i.id) ?? 0 }))
-    .filter((l) => l.qty > 0 && l.item.product_id);
-  if (lines.length === 0) throw new CustomerReturnError('Enter how many pieces to send.');
-  for (const l of lines) {
-    if (l.qty > l.item.qty) throw new CustomerReturnError(`${l.item.product_name}: at most ${l.item.qty}.`);
-  }
+  const lines = await replacementLines(supabase, items, wanted);
 
   const { data: orig, error: oErr } = await supabase
     .from('orders')
@@ -105,8 +102,8 @@ export async function createReplacementOrder(
     amountPaid: 0,
     proofUrl: null,
     orderItems: lines.map((l) => ({
-      productId: l.item.product_id,
-      productName: l.item.product_name,
+      productId: l.productId,
+      productName: l.productName,
       quantity: l.qty,
       costPriceAtSale: 0,
       sellingPriceAtSale: 0,
@@ -142,7 +139,7 @@ export async function createReplacementOrder(
     updated_at: now,
   }).eq('id', r.id);
 
-  const pieces = lines.map((l) => `${l.qty}× ${l.item.product_name}`).join(', ');
+  const pieces = lines.map((l) => `${l.qty}× ${l.productName}`).join(', ');
   await logEvent(supabase, r.id, 'replacement_order', actorName, `#${shortOrder(orderId)}: ${pieces}`);
   const agent = orig.sales_person_name;
   if (agent && agent.trim().toLowerCase() !== actorName.trim().toLowerCase()) {
@@ -150,6 +147,34 @@ export async function createReplacementOrder(
       `Order #${shortOrder(orderId)} (₱0) for ${pieces}. It goes to the picker like any order.`);
   }
   return orderId;
+}
+
+/** What each replacement line sends: the same product, a loose catalog part, or a part-only note (no stock). */
+async function replacementLines(supabase: SupabaseClient, items: any[], wanted: ReplacementLineInput[]) {
+  const out: { productId: string | null; productName: string; qty: number }[] = [];
+  for (const w of wanted || []) {
+    const item = items.find((i) => i.id === w.id);
+    const qty = Math.round(Number(w.qty) || 0);
+    if (!item || !(qty > 0)) continue;
+    if (qty > item.qty) throw new CustomerReturnError(`${item.product_name}: at most ${item.qty}.`);
+    const mode = w.mode || 'same';
+    if (mode === 'note_only') {
+      const part = (w.partDescription || item.part_description || '').trim().slice(0, 80);
+      if (!part) throw new CustomerReturnError(`${item.product_name}: say which part to send.`);
+      out.push({ productId: null, productName: `[PART ONLY] ${part} — ${item.product_name}`, qty });
+    } else if (mode === 'catalog_part') {
+      if (!w.replacementProductId) throw new CustomerReturnError(`${item.product_name}: pick the part to send.`);
+      const { data: p } = await supabase.from('products').select('id, name, assembly_recipe').eq('id', w.replacementProductId).maybeSingle();
+      if (!p || String(p.name || '').startsWith('[DELETED]')) throw new CustomerReturnError('That part was not found.');
+      if (Array.isArray(p.assembly_recipe) && p.assembly_recipe.length > 0) throw new CustomerReturnError(`${p.name} is a bundle: pick the loose part.`);
+      out.push({ productId: p.id, productName: p.name, qty });
+    } else {
+      if (!item.product_id) continue;
+      out.push({ productId: item.product_id, productName: item.product_name, qty });
+    }
+  }
+  if (out.length === 0) throw new CustomerReturnError('Enter how many pieces to send.');
+  return out;
 }
 
 /** Owners: the refund was paid. Logged as an expense so Cash Flow and P&L see it. */

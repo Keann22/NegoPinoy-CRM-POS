@@ -11,6 +11,8 @@ import type {
 } from '@/types/customer-returns.types';
 import { CR_OUTCOME_TODO } from '@/types/customer-returns.types';
 import { resolveOpenOrderIssues } from '@/lib/services/order-issues-service';
+import type { BundleComponentOption } from '@/types/customer-returns.types';
+import { allDamagedResolvedForReship, groupByOrderLine, lineUnits, loadBundleRecipes } from './customer-return-parts';
 
 /*
  * Customer Returns (phase 1). See architecture.md "Planned: Customer Returns".
@@ -24,6 +26,8 @@ import { resolveOpenOrderIssues } from '@/lib/services/order-issues-service';
  *   Damaged piece -> never back on the shelf
  * The order is set to Returned (never Cancelled: that would put every piece
  * back, damaged ones too).
+ * Part-only returns (bundle split into parts, "Part only" on a single SKU, a
+ * fresh part swapped in for a re-ship): customer-return-parts.ts.
  */
 
 export class CustomerReturnError extends Error {}
@@ -71,6 +75,7 @@ export interface StageInput {
   checked_at: string | null;
   outcome_done_at: string | null;
   hold_until?: string | null;
+  replacement_order_id?: string | null;
 }
 
 /** Can the outcome be carried out yet (or does it wait for the parcel)? */
@@ -102,7 +107,7 @@ export function needsShelving(r: StageInput, items: { good_qty?: number }[]): bo
 
 export function computeStage(
   r: StageInput,
-  items: { damaged_qty: number; damaged_action: string | null; good_qty?: number }[],
+  items: { damaged_qty: number; damaged_action: string | null; good_qty?: number; swapped_from_shelf_qty?: number }[],
   now = Date.now()
 ): CustomerReturnStage {
   if (r.status === 'closed') return 'done';
@@ -110,7 +115,11 @@ export function computeStage(
   if (r.ask_back && r.arrived_at && !r.checked_at) return 'to_check';
   // Courier returns: sales says resend or cancel (owners after 3 days). Others: owners.
   if (!r.decided_at) return r.source === 'rts' && !isEscalated(r, now) ? 'needs_sales' : 'needs_owner';
-  if (r.checked_at && items.some((i) => i.damaged_qty > 0 && !i.damaged_action)) return 'needs_owner';
+  // A re-ship whose damaged parts were swapped from the shelf (or replaced) goes out
+  // first; the owners decide on the broken pieces afterwards (owner, 2026-12-04).
+  const reshipFirst = r.outcome === 'reship' && !r.outcome_done_at && !r.replacement_order_id
+    && outcomeCanRunNow(r) && allDamagedResolvedForReship(r, items);
+  if (r.checked_at && !reshipFirst && items.some((i) => i.damaged_qty > 0 && !i.damaged_action)) return 'needs_owner';
   const todo = r.outcome ? CR_OUTCOME_TODO[r.outcome] : null;
   if (todo && !r.outcome_done_at && outcomeCanRunNow(r)) return 'to_do';
   if (needsShelving(r, items)) return 'to_do';
@@ -190,7 +199,7 @@ function stageSince(r: any, stage: CustomerReturnStage): string {
   return base;
 }
 
-function mapCase(r: any, now: number): CustomerReturn {
+function mapCase(r: any, now: number, recipes: Map<string, BundleComponentOption[]> = new Map()): CustomerReturn {
   const rawItems: any[] = r.customer_return_items || [];
   const stage = computeStage(r, rawItems, now);
   const items: CustomerReturnItem[] = rawItems
@@ -204,6 +213,11 @@ function mapCase(r: any, now: number): CustomerReturn {
       goodQty: i.good_qty,
       damagedQty: i.damaged_qty,
       damagedAction: i.damaged_action,
+      partDescription: i.part_description ?? null,
+      parentProductId: i.parent_product_id ?? null,
+      parentProductName: i.parent_product_name ?? null,
+      swappedFromShelfQty: Number(i.swapped_from_shelf_qty) || 0,
+      ...(!i.parent_product_id && recipes.get(i.product_id) ? { bundleComponents: recipes.get(i.product_id) } : {}),
     }));
   const events: CustomerReturnEvent[] = (r.customer_return_events || [])
     .sort((a: any, b: any) => a.created_at.localeCompare(b.created_at))
@@ -276,7 +290,14 @@ export async function listCustomerReturns(
     .order('created_at', { ascending: false });
   if (error) throw error;
   const now = Date.now();
-  return { isManagement, isSales, isWarehouse, returns: (data || []).map((r) => mapCase(r, now)) };
+  const recipes = await bundlesOf(supabase, data || []);
+  return { isManagement, isSales, isWarehouse, returns: (data || []).map((r) => mapCase(r, now, recipes)) };
+}
+
+/** Recipes of the unsplit bundle rows on these cases (for "Split into parts"). */
+async function bundlesOf(supabase: SupabaseClient, cases: any[]) {
+  const ids = cases.flatMap((c) => (c.customer_return_items || []).filter((i: any) => !i.parent_product_id).map((i: any) => i.product_id));
+  return loadBundleRecipes(supabase, ids);
 }
 
 /** Loads one case in the same shape the list uses. */
@@ -287,19 +308,23 @@ export async function getCustomerReturn(supabase: SupabaseClient, id: string): P
     .eq('id', id)
     .single();
   if (error || !data) throw new CustomerReturnError('Return case not found.');
-  return mapCase(data, Date.now());
+  return mapCase(data, Date.now(), await bundlesOf(supabase, [data]));
 }
 
 /** The order's lines and how many of each are already in an open case. */
 export async function getReturnableLines(supabase: SupabaseClient, orderId: string): Promise<ReturnableOrderLine[]> {
   const [{ data: lines, error }, { data: open }] = await Promise.all([
     supabase.from('order_items').select('id, product_id, product_name, quantity').eq('order_id', orderId),
-    supabase.from('customer_returns').select('customer_return_items(order_item_id, qty)').eq('order_id', orderId).eq('status', 'open'),
+    supabase.from('customer_returns')
+      .select('customer_return_items(order_item_id, product_id, parent_product_id, qty)').eq('order_id', orderId).eq('status', 'open'),
   ]);
   if (error) throw error;
+  const recipes = await loadBundleRecipes(supabase, (lines || []).map((l: any) => l.product_id));
+  const productOf = new Map((lines || []).map((l: any) => [l.id, l.product_id]));
+  // Parts of a split bundle share the line: count bundle units, not one per part.
   const inCase = new Map<string, number>();
-  (open || []).forEach((c: any) => (c.customer_return_items || []).forEach((i: any) => {
-    if (i.order_item_id) inCase.set(i.order_item_id, (inCase.get(i.order_item_id) || 0) + i.qty);
+  (open || []).forEach((c: any) => groupByOrderLine<any>(c.customer_return_items || []).forEach((rows, lineId) => {
+    inCase.set(lineId, (inCase.get(lineId) || 0) + lineUnits(rows, recipes.get(productOf.get(lineId)) || [], 'all'));
   }));
   return (lines || []).map((l: any) => ({
     orderItemId: l.id,
@@ -307,6 +332,7 @@ export async function getReturnableLines(supabase: SupabaseClient, orderId: stri
     productName: l.product_name || 'Unknown product',
     orderedQty: Number(l.quantity) || 0,
     inOpenCaseQty: inCase.get(l.id) || 0,
+    ...(recipes.get(l.product_id) ? { bundleComponents: recipes.get(l.product_id) } : {}),
   }));
 }
 
@@ -322,12 +348,26 @@ export async function createCustomerReturn(supabase: SupabaseClient, input: NewC
   const lines = await getReturnableLines(supabase, input.orderId);
   const byId = new Map(lines.map((l) => [l.orderItemId, l]));
   const picked = (input.items || [])
-    .map((i) => ({ line: byId.get(i.orderItemId), qty: Math.round(Number(i.qty)) }))
+    .map((i) => {
+      const line = byId.get(i.orderItemId);
+      // A bundle part must be one of that bundle's parts; anything else is the whole line.
+      const comp = i.productId && i.productId !== line?.productId ? line?.bundleComponents?.find((c) => c.productId === i.productId) : undefined;
+      if (i.productId && i.productId !== line?.productId && !comp) throw new CustomerReturnError(`${line?.productName || 'Item'}: that part isn't in this bundle.`);
+      return {
+        line, qty: Math.round(Number(i.qty)), comp,
+        part: !comp && !line?.bundleComponents ? i.partDescription?.trim().slice(0, 80) || null : null,
+      };
+    })
     .filter((i) => i.line && i.qty > 0);
   if (picked.length === 0) throw new CustomerReturnError('Pick at least one item and quantity.');
-  for (const p of picked) {
-    const free = p.line!.orderedQty - p.line!.inOpenCaseQty;
-    if (p.qty > free) throw new CustomerReturnError(`${p.line!.productName}: only ${free} left that aren't already in an open case.`);
+  const unitsByLine = new Map<string, number>();
+  groupByOrderLine(picked.map((p) => ({
+    order_item_id: p.line!.orderItemId, qty: p.qty, product_id: p.comp?.productId ?? p.line!.productId, parent_product_id: p.comp ? p.line!.productId : null,
+  }))).forEach((rows, lineId) => unitsByLine.set(lineId, lineUnits(rows, byId.get(lineId)?.bundleComponents || [], 'all')));
+  for (const [lineId, units] of unitsByLine) {
+    const line = byId.get(lineId)!;
+    const free = line.orderedQty - line.inOpenCaseQty;
+    if (units > free) throw new CustomerReturnError(`${line.productName}: only ${free} left that aren't already in an open case.`);
   }
 
   // RTS parcels and items the customer ships back always come back; for a
@@ -335,7 +375,7 @@ export async function createCustomerReturn(supabase: SupabaseClient, input: NewC
   const askBack = input.source !== 'damage_report';
   // Courier return of only part of the order (one box of several): the order isn't voided.
   const orderedTotal = lines.reduce((sum, l) => sum + l.orderedQty, 0);
-  const partial = input.source === 'rts' && picked.reduce((sum, p) => sum + p.qty, 0) < orderedTotal;
+  const partial = input.source === 'rts' && Array.from(unitsByLine.values()).reduce((sum, n) => sum + n, 0) < orderedTotal;
   const now = new Date().toISOString();
   const { data: row, error } = await supabase
     .from('customer_returns')
@@ -360,9 +400,12 @@ export async function createCustomerReturn(supabase: SupabaseClient, input: NewC
   const { error: iErr } = await supabase.from('customer_return_items').insert(picked.map((p) => ({
     return_id: row.id,
     order_item_id: p.line!.orderItemId,
-    product_id: p.line!.productId,
-    product_name: p.line!.productName,
+    product_id: p.comp ? p.comp.productId : p.line!.productId,
+    product_name: p.comp ? p.comp.productName : p.line!.productName,
     qty: p.qty,
+    part_description: p.part,
+    parent_product_id: p.comp ? p.line!.productId : null,
+    parent_product_name: p.comp ? p.line!.productName : null,
   })));
   if (iErr) {
     await supabase.from('customer_returns').delete().eq('id', row.id);
@@ -373,7 +416,7 @@ export async function createCustomerReturn(supabase: SupabaseClient, input: NewC
   if (input.source === 'rts' && !partial && order.status !== 'Returned') await setOrderStatus(supabase, input.orderId, 'Returned', actorName);
 
   const customer = (order as any).customers?.full_name || 'Customer';
-  const pieces = picked.map((p) => `${p.qty}× ${p.line!.productName}`).join(', ');
+  const pieces = picked.map((p) => `${p.qty}× ${p.comp ? `${p.comp.productName} (from ${p.line!.productName})` : p.part ? `${p.part} of ${p.line!.productName}` : p.line!.productName}`).join(', ');
   if (input.source === 'rts') {
     // Courier return: the order's agent decides resend / cancel (pop-up + bell).
     const agent = (order as any).sales_person_name;

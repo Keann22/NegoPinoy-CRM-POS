@@ -8,6 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
 import { useSupplierReturns } from "@/hooks/useSupplierReturns";
+import { PartOnlyBadge } from "@/components/dashboard/supplier-returns/part-only-input";
 
 // "Replacements from suppliers": bad items the owners handed back. When the
 // supplier's replacement arrives, staff count it in here and it goes back on
@@ -24,7 +25,7 @@ export function ReplacementsToReceive() {
 
   if (waiting.length === 0) return null;
 
-  const receive = async (id: string, name: string, max: number) => {
+  const receive = async (id: string, name: string, max: number, affectsStock: boolean) => {
     const n = Math.round(Number(qty[id]));
     if (!(n > 0) || n > max) {
       toast({ title: `Enter 1 to ${max}`, variant: "destructive" });
@@ -34,7 +35,10 @@ export function ReplacementsToReceive() {
     try {
       await act({ action: "replacement", id, qty: n });
       setQty((q) => ({ ...q, [id]: "" }));
-      toast({ title: "Replacement received", description: `${n} × ${name} added back to stock.` });
+      toast({
+        title: "Replacement received",
+        description: affectsStock ? `${n} × ${name} added back to stock.` : `${n} × ${name}: part only, shelf stock unchanged.`,
+      });
     } catch (e) {
       toast({ title: "Could not save", description: e instanceof Error ? e.message : String(e), variant: "destructive" });
     } finally {
@@ -57,7 +61,13 @@ export function ReplacementsToReceive() {
         {waiting.map((r) => (
           <div key={r.id} className="flex flex-col gap-2 p-4 sm:flex-row sm:items-center">
             <div className="min-w-0 flex-1">
-              <p className="font-medium text-slate-900">{r.productName}</p>
+              <p className="font-medium text-slate-900 break-words">{r.productName}</p>
+              {(r.partDescription || !r.affectsStock) && (
+                <div className="mt-1 flex flex-wrap gap-1.5">
+                  <PartOnlyBadge part={r.partDescription} />
+                  {!r.affectsStock && <span className="rounded-full border px-2 py-0.5 text-[11px] text-muted-foreground">Shelf stock unchanged</span>}
+                </div>
+              )}
               <p className="text-xs text-muted-foreground">
                 Return #{r.returnNo} · {r.reason} · waiting {r.daysWaiting} day(s)
                 {r.customerWaiting && <span className="ml-1 font-semibold text-amber-700">· customer waiting</span>}
@@ -75,7 +85,7 @@ export function ReplacementsToReceive() {
                 value={qty[r.id] ?? ""}
                 onChange={(e) => setQty((q) => ({ ...q, [r.id]: e.target.value }))}
               />
-              <Button size="sm" onClick={() => receive(r.id, r.productName, r.openQty)} disabled={savingId === r.id || !qty[r.id]}>
+              <Button size="sm" onClick={() => receive(r.id, r.partDescription ? `${r.partDescription} of ${r.productName}` : r.productName, r.openQty, r.affectsStock)} disabled={savingId === r.id || !qty[r.id]}>
                 {savingId === r.id && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}Receive
               </Button>
             </div>

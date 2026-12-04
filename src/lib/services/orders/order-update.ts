@@ -32,9 +32,11 @@ export async function applyOrderStockDelta(
     .select('product_id, quantity')
     .eq('order_id', orderId);
   if (error) throw error;
-  if (!items || items.length === 0) return;
+  // Part-only replacement lines have no product (no stock was taken for them).
+  const stockItems = (items || []).filter((i) => !!i.product_id);
+  if (stockItems.length === 0) return;
 
-  const productIds = Array.from(new Set(items.map(i => i.product_id)));
+  const productIds = Array.from(new Set(stockItems.map(i => i.product_id)));
   const { data: products, error: prodErr } = await supabase
     .from('products')
     .select('id, name, assembly_recipe')
@@ -60,7 +62,7 @@ export async function applyOrderStockDelta(
     });
   };
 
-  for (const item of items) {
+  for (const item of stockItems) {
     const entry = recipeMap.get(item.product_id);
     const recipe = entry?.recipe || [];
     if (recipe.length > 0) {

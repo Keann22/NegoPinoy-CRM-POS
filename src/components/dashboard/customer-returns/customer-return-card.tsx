@@ -6,7 +6,6 @@ import { ChevronDown, ChevronUp } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
-  CR_DAMAGED_ACTION_LABELS,
   CR_OUTCOME_LABELS,
   CR_OUTCOME_TODO,
   CR_SOURCE_LABELS,
@@ -16,8 +15,9 @@ import {
   type CustomerReturn,
   type CustomerReturnAction,
 } from '@/types/customer-returns.types';
+import { CustomerReturnItems, crItemLabel, unswappedDamage } from './customer-return-items';
 
-export type CustomerReturnDialogKind = 'decide' | 'check' | 'done' | 'replacement' | 'money' | 'hold';
+export type CustomerReturnDialogKind = 'decide' | 'check' | 'done' | 'replacement' | 'money' | 'hold' | 'swap';
 
 const EVENT_LABELS: Record<string, string> = {
   resend_order: 'Re-send order made',
@@ -31,6 +31,7 @@ const EVENT_LABELS: Record<string, string> = {
   second_hand: 'Damaged: keep for 2nd-hand',
   outcome_done: 'Done',
   replacement_order: 'Replacement order made',
+  swapped_from_shelf: 'Swapped fresh part from shelf',
   refund_sent: 'Refund sent',
   credit_given: 'Store credit given',
   held: 'Put on hold',
@@ -71,6 +72,9 @@ export function CustomerReturnCard({ ret, isManagement, canDecideRts = false, is
   // Which dialog carries out the decided outcome.
   const todoDialog: CustomerReturnDialogKind = ret.outcome === 'replacement' ? 'replacement' : ret.outcome === 'reship' ? 'done' : 'money';
   const canReplaceDamaged = open && !onHold && ret.outcome === 'reship' && !!ret.checkedAt && damagedTotal > 0 && !ret.replacementOrderId;
+  // Re-ship, checked, parcel not sent yet: a fresh part from the shelf can go in instead of the broken one.
+  const unswapped = unswappedDamage(ret);
+  const canSwap = isWarehouse && canReplaceDamaged && !ret.outcomeDoneAt && unswapped > 0;
   // Courier return nobody has decided yet: sales answers resend / cancel (owners after 3 days).
   const rtsUndecided = open && !onHold && ret.source === 'rts' && !ret.decidedAt;
   const okPieces = ret.items.filter((i) => i.goodQty > 0);
@@ -101,24 +105,7 @@ export function CustomerReturnCard({ ret, isManagement, canDecideRts = false, is
         </Badge>
       </div>
 
-      <ul className="space-y-0.5 text-sm">
-        {ret.items.map((i) => (
-          <li key={i.id} className="flex flex-wrap items-center gap-x-2">
-            <span>{i.qty}× {i.productName}</span>
-            {ret.checkedAt && i.goodQty > 0 && <span className="text-xs text-emerald-700">{i.goodQty} good</span>}
-            {i.damagedQty > 0 && i.damagedAction !== 'never_came_back' && <span className="text-xs text-red-700">{i.damagedQty} damaged</span>}
-            {i.damagedAction && <span className="text-xs text-muted-foreground">({CR_DAMAGED_ACTION_LABELS[i.damagedAction]})</span>}
-            {open && isManagement && ret.checkedAt && i.damagedQty > 0 && !i.damagedAction && (
-              <span className="flex gap-1">
-                <Button size="sm" variant="outline" className="h-6 px-2 text-xs" disabled={busy}
-                  onClick={() => run({ action: 'damaged_action', id: ret.id, itemId: i.id, damagedAction: 'throw_away' })}>Throw away</Button>
-                <Button size="sm" variant="outline" className="h-6 px-2 text-xs" disabled={busy}
-                  onClick={() => run({ action: 'damaged_action', id: ret.id, itemId: i.id, damagedAction: 'second_hand' })}>Sell 2nd-hand</Button>
-              </span>
-            )}
-          </li>
-        ))}
-      </ul>
+      <CustomerReturnItems ret={ret} canDecideDamaged={open && isManagement} busy={busy} run={run} />
 
       {ret.outcome && (
         <p className="text-xs">
@@ -170,13 +157,15 @@ export function CustomerReturnCard({ ret, isManagement, canDecideRts = false, is
       {open && ret.needsShelving && (
         <p className="text-xs text-emerald-700">
           {okPieces.length > 0
-            ? `OK pieces to put back on the shelf: ${okPieces.map((i) => `${i.goodQty}× ${i.productName}`).join(', ')}`
+            ? `OK pieces to put back on the shelf: ${okPieces.map((i) => `${i.goodQty}× ${crItemLabel(i)}`).join(', ')}`
             : "Nothing to put back on the shelf (all damaged); the box's items still come off the order."}
         </p>
       )}
       {open && ret.outcome === 'reship' && damagedTotal > 0 && (
         <p className="text-xs text-red-700">
-          {damagedTotal} damaged piece(s) can&apos;t be re-shipped.{ret.replacementOrderId ? ' A replacement order was made for them.' : ' Make a replacement order for them.'}
+          {ret.replacementOrderId ? `${damagedTotal} damaged piece(s): a replacement order was made for them.`
+            : unswapped === 0 ? `Fresh part(s) from the shelf are in the parcel. ${ret.outcomeDoneAt ? '' : 'It can go back to For Shipping.'}`
+            : `${unswapped} damaged piece(s) can't be re-shipped. Swap a fresh part from the shelf, or make a replacement order.`}
         </p>
       )}
 
@@ -247,7 +236,10 @@ export function CustomerReturnCard({ ret, isManagement, canDecideRts = false, is
             {ret.partial ? 'Remove box from order & put back: done' : 'Put back on shelf: done'}
           </Button>
         )}
-        {canReplaceDamaged && (
+        {canSwap && (
+          <Button size="sm" onClick={() => onDialog('swap', ret)}>Swap fresh part from shelf</Button>
+        )}
+        {canReplaceDamaged && unswapped > 0 && (
           <Button size="sm" variant="outline" onClick={() => onDialog('replacement', ret)}>Replacement order for damaged</Button>
         )}
         {onHold ? (

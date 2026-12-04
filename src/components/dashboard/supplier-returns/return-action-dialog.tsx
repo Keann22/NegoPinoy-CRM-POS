@@ -91,11 +91,11 @@ export function ReturnActionDialog({ kind, ret, suppliers, onClose, onSubmit }: 
 
   return (
     <Dialog open onOpenChange={(o) => { if (!o && !saving) onClose(); }}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-w-md max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{TITLES[kind]}</DialogTitle>
           <DialogDescription>
-            Return #{ret.returnNo}: {ret.openQty} × {ret.productName}
+            Return #{ret.returnNo}: {ret.openQty} × {ret.partDescription ? `${ret.partDescription} of ` : ''}{ret.productName}
           </DialogDescription>
         </DialogHeader>
 
@@ -123,7 +123,13 @@ export function ReturnActionDialog({ kind, ret, suppliers, onClose, onSubmit }: 
             <div className="space-y-1.5">
               <Label htmlFor="ra-qty">Pieces received (still owed: {ret.openQty})</Label>
               <Input id="ra-qty" type="number" inputMode="numeric" min={1} max={ret.openQty} value={qty} onChange={(e) => setQty(e.target.value)} />
-              <p className="text-xs text-muted-foreground">They go back on the shelf count. Fewer than owed keeps the rest open.</p>
+              <p className="text-xs text-muted-foreground">
+                {!ret.affectsStock
+                  ? 'Part only: the shelf count stays the same (the part never left shelf stock). Fewer than owed keeps the rest open.'
+                  : ret.partDescription
+                    ? `Put the new ${ret.partDescription} with its unit: the whole unit goes back on the shelf count. Fewer than owed keeps the rest open.`
+                    : 'They go back on the shelf count. Fewer than owed keeps the rest open.'}
+              </p>
             </div>
           )}
 
@@ -159,7 +165,9 @@ export function ReturnActionDialog({ kind, ret, suppliers, onClose, onSubmit }: 
 
           {kind === 'cancel' && (
             <p className="text-sm text-muted-foreground">
-              The {ret.openQty} pc(s) go back on the shelf count, for example if the item turned out to be fine.
+              {ret.affectsStock
+                ? `The ${ret.openQty} pc(s) go back on the shelf count, for example if the item turned out to be fine.`
+                : 'Part only: the shelf count stays the same (it never left shelf stock).'}
             </p>
           )}
 

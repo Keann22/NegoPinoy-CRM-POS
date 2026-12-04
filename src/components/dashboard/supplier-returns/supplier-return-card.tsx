@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { FOUND_AT_LABELS, OUTCOME_LABELS, type SupplierReturn } from '@/types/supplier-returns.types';
 import type { ReturnDialogKind } from './return-action-dialog';
+import { PartOnlyBadge } from './part-only-input';
 
 const EVENT_LABELS: Record<string, string> = {
   reported: 'Set aside',
@@ -51,6 +52,8 @@ export function SupplierReturnCard({ ret, isManagement, onAction }: Props) {
 
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
         <Badge variant={ret.isOverdue ? 'destructive' : 'secondary'}>{ret.isOverdue ? `Overdue · ${waitingText}` : waitingText}</Badge>
+        <PartOnlyBadge part={ret.partDescription} />
+        {!ret.affectsStock && <Badge variant="outline">Shelf stock unchanged</Badge>}
         {ret.customerWaiting && <Badge className="bg-amber-500 hover:bg-amber-500">Customer waiting</Badge>}
         {isManagement && (
           <span className="text-muted-foreground">

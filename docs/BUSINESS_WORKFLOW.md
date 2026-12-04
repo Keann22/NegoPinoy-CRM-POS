@@ -448,6 +448,31 @@ Why nothing happened before return cases (2026-10-30):
   (The old "Process return" button only logs a row; 40 of 44 uses were
   "exchange", which does nothing.)
 
+## Part-only returns (owner, 2026-12-04; built 2026-12-04)
+
+- Often **only one part** comes back damaged ("takip lang yung nadamage"), on customer
+  returns and on supplier returns. Two kinds of products: **bundles** (75 on 2026-12-04,
+  e.g. a wok with lid = the wok + the lid as their own products) and **single products
+  with parts** (3,255, e.g. a steamer with a glass cover, a cookware set: no separate lid).
+- **Customer returns:** when checking pieces, a bundle can be **split into parts** (wok
+  Good, lid Damaged): good parts go back on the shelf, the damaged part doesn't. A single
+  product can say **which part** is damaged. Opening a case or logging a customer parcel
+  can pick only some parts of a bundle, or "Part only?".
+- **Re-ship with a damaged part (D2):** the warehouse **swaps a fresh part from the shelf**
+  into the parcel (it comes off shelf stock), and the order can go back to For Shipping
+  right away. The broken piece stays on the case for the owners (throw away / 2nd-hand)
+  and doesn't block the re-ship.
+- **Replacement order for a part (D4):** send the whole item, a **loose part** from the
+  catalog (only that part's stock goes down), or a **part-only note** ("[PART ONLY] lid —
+  product", no stock taken; it is still picked, packed and shipped).
+- **Supplier returns:** Report damaged on a bundle asks **which part** goes back (no more
+  "report the part instead"). A single product can be returned **part only**. By default
+  the whole unit leaves shelf stock while waiting (it's incomplete) and comes back when the
+  new part arrives (D3); untick **"Take unit off shelf stock"** when the part didn't come
+  from the shelf (e.g. a spare or a customer's broken part): then stock never changes and it
+  isn't counted as a unit the supplier owes on the Procurement Sheet / Priority List.
+- Staff still never see supplier names or costs (the bundle parts list is names only).
+
 ## One GCash payment for several orders (owner, 2026-11-04; built 2026-11-05)
 
 How it happens today:

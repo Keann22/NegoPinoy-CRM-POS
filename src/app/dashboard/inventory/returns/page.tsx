@@ -15,6 +15,7 @@ import { ReplacementOrderDialog } from '@/components/dashboard/customer-returns/
 import { RefundCreditDialog } from '@/components/dashboard/customer-returns/refund-credit-dialog';
 import { HoldReturnDialog } from '@/components/dashboard/customer-returns/hold-return-dialog';
 import { LogParcelDialog } from '@/components/dashboard/customer-returns/log-parcel-dialog';
+import { SwapPartDialog } from '@/components/dashboard/customer-returns/swap-part-dialog';
 import { CR_STAGE_LABELS, type CustomerReturn, type CustomerReturnStage } from '@/types/customer-returns.types';
 
 const TABS: CustomerReturnStage[] = ['needs_sales', 'needs_owner', 'to_check', 'to_do', 'on_hold', 'waiting_parcel', 'done'];
@@ -116,6 +117,7 @@ export default function CustomerReturnsPage() {
       <ReplacementOrderDialog ret={dialogFor('replacement')} onClose={() => setDialog(null)} onSubmit={act} />
       <RefundCreditDialog ret={dialogFor('money')} onClose={() => setDialog(null)} onSubmit={act} />
       <HoldReturnDialog ret={dialogFor('hold')} onClose={() => setDialog(null)} onSubmit={act} />
+      <SwapPartDialog ret={dialogFor('swap')} onClose={() => setDialog(null)} onSubmit={act} />
       <LogParcelDialog open={logging} onOpenChange={setLogging} onLogged={refresh} />
     </Card>
   );

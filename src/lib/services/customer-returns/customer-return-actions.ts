@@ -15,6 +15,8 @@ import { createReplacementOrder, giveStoreCredit, recordRefund } from './custome
 import { decideRts, waitForCustomer } from './customer-return-rts';
 import { removeBoxFromOrder, resendBoxAsNewOrder } from './customer-return-split';
 import { holdReturnCase, resumeHeldReturn } from './customer-return-hold';
+import { loadBundleRecipes, pieceLabel, reshipDamageCleared } from './customer-return-parts';
+import { expandBundles, swapDamagedPartFromShelf } from './customer-return-swap';
 
 /*
  * Moving a customer return case along. See customer-return-service.ts for the
@@ -94,7 +96,7 @@ async function shelveGoodPieces(supabase: SupabaseClient, id: string, actorName:
   }
   if (items.length > 0) {
     await logEvent(supabase, r.id, 'restocked', actorName,
-      items.map((i) => `${i.good_qty}× ${i.product_name}`).join(', '));
+      items.map((i) => `${i.good_qty}× ${pieceLabel(i)}`).join(', '));
   }
 }
 
@@ -109,12 +111,84 @@ async function closeIfDone(supabase: SupabaseClient, id: string, actorName: stri
   await logEvent(supabase, r.id, 'closed', actorName);
 }
 
+type CheckAction = Extract<CustomerReturnAction, { action: 'check' }>;
+
+/**
+ * Staff checked every returned piece Good or Damaged. Bundle rows can be split
+ * into their parts first (only the lid damaged), single SKUs can say which part
+ * is damaged, and on a re-ship a fresh part can go from the shelf into the parcel.
+ */
+async function checkPieces(supabase: SupabaseClient, r: any, a: CheckAction, actorName: string) {
+  if (!r.ask_back) throw new CustomerReturnError('Nothing is coming back on this case.');
+  if (r.checked_at) throw new CustomerReturnError('Already checked.');
+  const items: any[] = r.customer_return_items || [];
+  const splits = (a.splitBundles || []).filter((sb) => sb?.itemId);
+  const splitIds = splits.map((sb) => sb.itemId);
+  const byId = new Map((a.items || []).map((i) => [i.id, i]));
+  const counts = (good: unknown, bad: unknown, qty: number, name: string) => {
+    const g = Math.round(Number(good) || 0);
+    const d = Math.round(Number(bad) || 0);
+    if (g < 0 || d < 0 || g + d !== qty) throw new CustomerReturnError(`${name}: Good + Damaged must add up to ${qty}. Count each piece once.`);
+    return { g, d };
+  };
+  for (const i of items) if (!splitIds.includes(i.id)) counts(byId.get(i.id)?.goodQty, byId.get(i.id)?.damagedQty, i.qty, i.product_name);
+  const recipes = await loadBundleRecipes(supabase, items.filter((i) => splitIds.includes(i.id)).map((i) => i.product_id));
+  for (const sb of splits) {
+    const item = items.find((i) => i.id === sb.itemId);
+    const recipe = item ? recipes.get(item.product_id) || [] : [];
+    if (!item || item.parent_product_id || recipe.length === 0) throw new CustomerReturnError('Only an unsplit bundle can be split into parts.');
+    for (const c of recipe) {
+      const got = (sb.components || []).find((x) => x.productId === c.productId);
+      counts(got?.goodQty, got?.damagedQty, item.qty * c.qtyPerBundle, c.productName);
+    }
+  }
+
+  await guardedUpdate(supabase, r, {
+    checked_at: new Date().toISOString(), checked_by_name: actorName,
+    ...(r.arrived_at ? {} : { arrived_at: new Date().toISOString(), arrived_by_name: actorName }),
+  });
+  const rows = splits.length > 0 ? await expandBundles(supabase, r, splitIds) : items;
+  const swaps: { itemId: string; qty: number; replacementProductId?: string | null }[] = [];
+  const saved: { row: any; g: number; d: number }[] = [];
+  for (const row of rows) {
+    const sb = row.parent_product_id ? splits.find((x) => {
+      const src = items.find((i) => i.id === x.itemId);
+      return src?.product_id === row.parent_product_id && src?.order_item_id === row.order_item_id;
+    }) : undefined;
+    const comp = sb?.components.find((x) => x.productId === row.product_id);
+    const c = comp || byId.get(row.id);
+    const g = Math.round(Number(c?.goodQty) || 0);
+    const d = Math.round(Number(c?.damagedQty) || 0);
+    const part = !comp && d > 0 && !row.parent_product_id ? byId.get(row.id)?.partDescription?.trim().slice(0, 80) || null : null;
+    await supabase.from('customer_return_items')
+      .update({ good_qty: g, damaged_qty: d, ...(part ? { part_description: part } : {}) }).eq('id', row.id);
+    saved.push({ row: { ...row, part_description: part || row.part_description }, g, d });
+    const swapQty = Math.min(d, Math.round(Number(c?.swapFromShelfQty) || 0));
+    if (swapQty > 0) swaps.push({ itemId: row.id, qty: swapQty, replacementProductId: comp ? undefined : byId.get(row.id)?.swapProductId });
+  }
+  const text = saved.map(({ row, g, d }) => `${pieceLabel(row)}: ${g} good${d ? `, ${d} damaged` : ''}`).join('; ');
+  await logEvent(supabase, r.id, 'checked', actorName, [text, a.note?.trim()].filter(Boolean).join(' · '));
+  const damaged = saved.filter((x) => x.d > 0);
+  if (damaged.length > 0) {
+    await notifyOwners(supabase, `Return #${r.case_no}: damaged pieces`,
+      `#${shortOrder(r.order_id)}: ${damaged.map((x) => `${x.d}× ${pieceLabel(x.row)}`).join(', ')}. Throw away or sell as 2nd-hand?`, actorName);
+  }
+  // Re-ship: the fresh parts go in the parcel now (the check above is already saved).
+  if (r.outcome !== 'reship' || swaps.length === 0) return;
+  try {
+    for (const sw of swaps) await swapDamagedPartFromShelf(supabase, await loadCase(supabase, r.id), sw, actorName);
+  } catch (e) {
+    throw new CustomerReturnError(`Check saved, but the shelf swap didn't go through: ${e instanceof Error ? e.message : e}. Use "Swap fresh part from shelf" on the case.`);
+  }
+}
+
 export async function applyCustomerReturnAction(
   supabase: SupabaseClient,
   a: CustomerReturnAction,
   actorName: string,
   isManagement: boolean,
-  isSales = false
+  isSales = false,
+  isWarehouse = true
 ) {
   if (OWNER_ACTIONS.has(a.action) && !isManagement) throw new CustomerReturnError('Only the owners can do this.');
   const r = await loadCase(supabase, a.id);
@@ -170,36 +244,12 @@ export async function applyCustomerReturnAction(
       break;
     }
     case 'check': {
-      if (!r.ask_back) throw new CustomerReturnError('Nothing is coming back on this case.');
-      if (r.checked_at) throw new CustomerReturnError('Already checked.');
-      const byId = new Map((a.items || []).map((i) => [i.id, i]));
-      for (const i of items) {
-        const c = byId.get(i.id);
-        const good = Math.round(Number(c?.goodQty) || 0);
-        const bad = Math.round(Number(c?.damagedQty) || 0);
-        if (good < 0 || bad < 0 || good + bad !== i.qty) {
-          throw new CustomerReturnError(`${i.product_name}: Good + Damaged must add up to ${i.qty}. Count each piece once.`);
-        }
-      }
-      await guardedUpdate(supabase, r, {
-        checked_at: now, checked_by_name: actorName,
-        ...(r.arrived_at ? {} : { arrived_at: now, arrived_by_name: actorName }),
-      });
-      for (const i of items) {
-        const c = byId.get(i.id)!;
-        await supabase.from('customer_return_items')
-          .update({ good_qty: Math.round(c.goodQty), damaged_qty: Math.round(c.damagedQty) }).eq('id', i.id);
-      }
-      const damaged = items.filter((i) => (byId.get(i.id)?.damagedQty || 0) > 0);
-      const text = items.map((i) => {
-        const c = byId.get(i.id)!;
-        return `${i.product_name}: ${c.goodQty} good${c.damagedQty ? `, ${c.damagedQty} damaged` : ''}`;
-      }).join('; ');
-      await logEvent(supabase, r.id, 'checked', actorName, [text, a.note?.trim()].filter(Boolean).join(' · '));
-      if (damaged.length > 0) {
-        await notifyOwners(supabase, `Return #${r.case_no}: damaged pieces`,
-          `#${shortOrder(r.order_id)}: ${damaged.map((i) => `${byId.get(i.id)!.damagedQty}× ${i.product_name}`).join(', ')}. Throw away or sell as 2nd-hand?`, actorName);
-      }
+      await checkPieces(supabase, r, a, actorName);
+      break;
+    }
+    case 'swap_from_shelf': {
+      if (!isManagement && !isWarehouse) throw new CustomerReturnError('Only the warehouse and the owners can swap parts.');
+      await swapDamagedPartFromShelf(supabase, r, a, actorName);
       break;
     }
     case 'damaged_action': {
@@ -220,6 +270,9 @@ export async function applyCustomerReturnAction(
       if (todo.ownerOnly && !isManagement) throw new CustomerReturnError('Only the owners can do this.');
       if (r.outcome_done_at) throw new CustomerReturnError('Already done.');
       if (!outcomeCanRunNow(r)) throw new CustomerReturnError('Wait for the item to arrive and be checked first.');
+      if (!reshipDamageCleared(r, items)) {
+        throw new CustomerReturnError('Some pieces are damaged: swap a fresh part from the shelf into the parcel first, or wait for the owners.');
+      }
       await guardedUpdate(supabase, r, { outcome_done_at: now, outcome_done_by_name: actorName, outcome_done_note: a.note?.trim() || null });
       if (r.outcome === 'reship') await setOrderStatus(supabase, r.order_id, 'For Shipping', actorName);
       await logEvent(supabase, r.id, 'outcome_done', actorName, [todo.label, a.note?.trim()].filter(Boolean).join(' · '));

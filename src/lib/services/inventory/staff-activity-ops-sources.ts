@@ -106,6 +106,7 @@ const CUSTOMER_RETURN_LABELS: Record<string, string> = {
   decided: 'Recorded return decision',
   waiting_customer: 'Waiting on customer reply',
   second_hand: 'Marked item second-hand',
+  swapped_from_shelf: 'Swapped fresh part from shelf',
 };
 
 const SUPPLIER_RETURN_LABELS: Record<string, string> = {

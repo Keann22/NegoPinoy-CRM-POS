@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import type {
+  BundleComponentOption,
   NewSupplierReturn,
   SupplierReturnAction,
   SupplierReturnsResponse,
@@ -69,4 +70,30 @@ export function useSupplierReturns() {
 /** Report damaged from anywhere (e.g. the Inventory List) without loading the list. */
 export async function reportDamagedItem(input: NewSupplierReturn) {
   return (await send('POST', input)) as { id: string; returnNo: number };
+}
+
+/** A bundle's parts (empty for a single product). Names and quantities only, safe for staff. */
+export async function fetchBundleComponents(productId: string): Promise<BundleComponentOption[]> {
+  const res = await fetch(`${API}?bundleProductId=${encodeURIComponent(productId)}`, { cache: 'no-store' });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(json.error || 'Could not load the bundle parts');
+  return Array.isArray(json.components) ? json.components : [];
+}
+
+/** Loads a product's bundle parts whenever the product changes (null = nothing to load). */
+export function useBundleComponents(productId: string | null | undefined) {
+  const [components, setComponents] = useState<BundleComponentOption[]>([]);
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    setComponents([]);
+    if (!productId) return;
+    setLoading(true);
+    fetchBundleComponents(productId)
+      .then((c) => { if (alive) setComponents(c); })
+      .catch(() => { if (alive) setComponents([]); })
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [productId]);
+  return { components, loading };
 }

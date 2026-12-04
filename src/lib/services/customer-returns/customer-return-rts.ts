@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { ParcelOrderMatch, RtsDecisionPrompt, ShippingPayer } from '@/types/customer-returns.types';
+import type { NewReturnPiece, ParcelOrderMatch, RtsDecisionPrompt, ShippingPayer } from '@/types/customer-returns.types';
 import {
   createCustomerReturn,
   CustomerReturnError,
@@ -10,6 +10,7 @@ import {
   setOrderStatus,
   shortOrder,
 } from './customer-return-service';
+import { pieceLabel } from './customer-return-parts';
 
 /*
  * Courier returns (RTS) as the team works them (owner, 2026-11-03;
@@ -193,7 +194,7 @@ export async function logReturnedParcel(
  * back (e.g. a damage report), the parcel is just marked as arrived.
  */
 export async function logCustomerParcel(
-  supabase: SupabaseClient, orderId: string, reason: string, actorName: string, items: { orderItemId: string; qty: number }[]
+  supabase: SupabaseClient, orderId: string, reason: string, actorName: string, items: NewReturnPiece[]
 ) {
   const { data: existing } = await supabase.from('customer_returns').select('*')
     .eq('order_id', orderId).eq('status', 'open').limit(1).maybeSingle();
@@ -294,7 +295,7 @@ export async function listRtsPrompts(
       orderId: r.order_id,
       customerName: r.orders?.customers?.full_name || 'Customer',
       salesPersonName: r.orders?.customers?.assigned_agent_name || r.orders?.sales_person_name || null,
-      items: (r.customer_return_items || []).map((i: any) => `${i.qty}× ${i.product_name}`).join(', '),
+      items: (r.customer_return_items || []).map((i: any) => `${i.qty}× ${pieceLabel(i)}`).join(', '),
       loggedAt: r.arrived_at || r.created_at,
       waitingCustomerAt: r.waiting_customer_at,
       escalated: isEscalated(r, now),

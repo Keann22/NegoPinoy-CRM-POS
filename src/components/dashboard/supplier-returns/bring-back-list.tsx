@@ -94,8 +94,9 @@ export function BringBackList({ toReturn, suppliers, onActMany, onAction }: Prop
                       <Checkbox checked={!unchecked.has(r.id)} onCheckedChange={() => toggle(r.id)} aria-label={`Include ${r.productName}`} />
                     )}
                     <span className="min-w-0 flex-1 break-words">
-                      {r.openQty} × {r.productName}
+                      {r.openQty} × {r.partDescription ? `${r.partDescription} of ` : ''}{r.productName}
                       <span className="text-xs text-muted-foreground"> · {r.reason} · {r.daysWaiting}d</span>
+                      {r.partDescription && <span className="ml-1 text-xs font-medium text-amber-700">· bring only the part</span>}
                     </span>
                     {g.channel === 'pinduoduo' && (
                       <Button size="sm" variant="outline" onClick={() => onAction('pdd_discount', r)}>Record discount</Button>

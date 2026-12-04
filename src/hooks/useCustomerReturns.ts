@@ -5,6 +5,7 @@ import type {
   CustomerReturnAction,
   CustomerReturnsResponse,
   NewCustomerReturn,
+  NewReturnPiece,
   ParcelOrderMatch,
   ReturnableOrderLine,
   RtsDecisionPrompt,
@@ -76,7 +77,7 @@ export async function searchParcelOrders(query: string): Promise<ParcelOrderMatc
 /** Staff have the courier's returned parcel in hand. */
 export async function logReturnedParcel(
   orderId: string, reason: string, boxIds: string[] = [],
-  from: 'courier' | 'customer' = 'courier', items: { orderItemId: string; qty: number }[] = []
+  from: 'courier' | 'customer' = 'courier', items: NewReturnPiece[] = []
 ) {
   return (await send('POST', { action: 'log_parcel', orderId, reason, boxIds, from, items })) as { id: string; caseNo: number; existed: boolean };
 }

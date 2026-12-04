@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Loader2, Search, Truck, User } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -9,7 +9,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useToast } from '@/hooks/use-toast';
 import { fetchReturnableLines, logReturnedParcel, searchParcelOrders } from '@/hooks/useCustomerReturns';
-import { CR_RETURN_REASONS, type ParcelOrderMatch, type ReturnableOrderLine } from '@/types/customer-returns.types';
+import { CR_RETURN_REASONS, type NewReturnPiece, type ParcelOrderMatch, type ReturnableOrderLine } from '@/types/customer-returns.types';
+import { ReturnPiecesPicker } from './return-pieces-picker';
 
 interface Props {
   open: boolean;
@@ -37,11 +38,12 @@ export function LogParcelDialog({ open, onOpenChange, onLogged }: Props) {
   const [reason, setReason] = useState('');
   const [boxIds, setBoxIds] = useState<string[]>([]);
   const [lines, setLines] = useState<ReturnableOrderLine[] | null>(null);
-  const [qty, setQty] = useState<Record<string, string>>({});
+  const [pieces, setPieces] = useState<NewReturnPiece[]>([]);
+  const onPieces = useCallback((p: NewReturnPiece[]) => setPieces(p), []);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const resetOrder = () => { setPicked(null); setFrom(null); setReason(''); setBoxIds([]); setLines(null); setQty({}); setError(null); };
+  const resetOrder = () => { setPicked(null); setFrom(null); setReason(''); setBoxIds([]); setLines(null); setPieces([]); setError(null); };
 
   useEffect(() => {
     if (!open) return;
@@ -75,7 +77,7 @@ export function LogParcelDialog({ open, onOpenChange, onLogged }: Props) {
 
   const save = async () => {
     if (!picked || !from) return setError('Say who sent the parcel back.');
-    const items = (lines || []).map((l) => ({ orderItemId: l.orderItemId, qty: Math.round(Number(qty[l.orderItemId]) || 0) })).filter((i) => i.qty > 0);
+    const items = from === 'customer' ? pieces : [];
     if (from === 'courier' && picked.boxes.length > 0 && boxIds.length === 0) return setError('Pick which box came back.');
     if (from === 'customer' && !picked.openCaseNo && items.length === 0) return setError('Enter how many of each item the customer sent back.');
     setSaving(true);
@@ -170,16 +172,7 @@ export function LogParcelDialog({ open, onOpenChange, onLogged }: Props) {
                 <Label>Which items did the customer send back?</Label>
                 {lines === null ? (
                   <div className="flex justify-center py-2"><Loader2 className="h-5 w-5 animate-spin" /></div>
-                ) : lines.map((l) => (
-                  <div key={l.orderItemId} className="flex items-center justify-between gap-2 rounded border p-2">
-                    <div className="min-w-0">
-                      <p className="text-sm leading-tight break-words">{l.productName}</p>
-                      <p className="text-[11px] text-muted-foreground">Ordered {l.orderedQty}</p>
-                    </div>
-                    <Input type="number" inputMode="numeric" min={0} max={l.orderedQty} className="w-16 shrink-0"
-                      value={qty[l.orderItemId] ?? ''} placeholder="0" onChange={(e) => setQty((q) => ({ ...q, [l.orderItemId]: e.target.value }))} />
-                  </div>
-                ))}
+                ) : <ReturnPiecesPicker lines={lines} onChange={onPieces} />}
                 <p className="text-xs text-muted-foreground">The order stays a sale. The owners decide what the customer gets (replacement, refund...).</p>
               </div>
             )}

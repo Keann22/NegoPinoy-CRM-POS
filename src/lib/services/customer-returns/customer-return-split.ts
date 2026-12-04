@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { CustomerReturnError, logEvent, notifyOwners, shortOrder } from './customer-return-service';
+import { groupByOrderLine, lineUnits, loadBundleRecipes } from './customer-return-parts';
 
 /*
  * Only one box of a multi-box order came back (owner, 2026-11-04;
@@ -17,6 +18,8 @@ import { CustomerReturnError, logEvent, notifyOwners, shortOrder } from './custo
  *   new order at Packed             -> stock_level and shelf_stock down
  * So a re-send nets to zero, and a cancel nets to +OK pieces. Damaged pieces
  * of a cancelled box are taken back off the shelf number (they aren't there).
+ * A bundle split into parts has several case rows on one order line: the line
+ * moves by bundle units (once), stock moves per part.
  */
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -74,13 +77,22 @@ async function loadOrder(supabase: SupabaseClient, orderId: string) {
   return data as any;
 }
 
-/** Pairs each case item with its order line (and how many pieces). */
-function movesFor(order: any, items: any[], qtyOf: (i: any) => number) {
-  const byId = new Map((order.order_items || []).map((l: any) => [l.id, l]));
-  return items
-    .map((i) => ({ line: byId.get(i.order_item_id), qty: qtyOf(i), item: i }))
-    .filter((m): m is { line: any; qty: number; item: any } => !!m.line && m.qty > 0)
-    .map((m) => ({ ...m, qty: Math.min(m.qty, Number(m.line.quantity) || 0) }));
+/**
+ * How many units of each order line the case covers, one entry per line:
+ *   'all'    -> every piece in the case (a cancelled box comes off whole)
+ *   'intact' -> good + swapped-in pieces (what a re-sent box carries)
+ */
+async function movesFor(supabase: SupabaseClient, order: any, items: any[], mode: 'all' | 'intact') {
+  const byId = new Map<string, any>((order.order_items || []).map((l: any) => [l.id, l]));
+  const recipes = await loadBundleRecipes(supabase, items.map((i) => i.parent_product_id));
+  const moves: { line: any; qty: number }[] = [];
+  groupByOrderLine<any>(items).forEach((rows, lineId) => {
+    const line = byId.get(lineId);
+    const parent = rows.find((r) => r.parent_product_id)?.parent_product_id;
+    const qty = Math.min(lineUnits(rows, parent ? recipes.get(parent) || [] : [], mode), Number(line?.quantity) || 0);
+    if (line && qty > 0) moves.push({ line, qty });
+  });
+  return moves;
 }
 
 async function claim(supabase: SupabaseClient, r: any, patch: Record<string, unknown>) {
@@ -103,7 +115,7 @@ export async function resendBoxAsNewOrder(supabase: SupabaseClient, r: any, acto
   if (!r.shipping_payer) throw new CustomerReturnError('Sales has to pick who pays the shipping fee first.');
 
   const order = await loadOrder(supabase, r.order_id);
-  const moves = movesFor(order, r.customer_return_items || [], (i) => Number(i.good_qty) || 0);
+  const moves = await movesFor(supabase, order, r.customer_return_items || [], 'intact');
   if (moves.length === 0) throw new CustomerReturnError('No OK pieces to re-send. Damaged pieces go to the owners.');
 
   await claim(supabase, r, {});
@@ -227,7 +239,7 @@ export async function resendBoxAsNewOrder(supabase: SupabaseClient, r: any, acto
 export async function removeBoxFromOrder(supabase: SupabaseClient, r: any, actorName: string) {
   const order = await loadOrder(supabase, r.order_id);
   const items: any[] = r.customer_return_items || [];
-  const moves = movesFor(order, items, (i) => Number(i.qty) || 0);
+  const moves = await movesFor(supabase, order, items, 'all');
 
   const { data: claimed } = await supabase.from('customer_returns')
     .update({ restocked_at: new Date().toISOString(), updated_at: new Date().toISOString() })
@@ -239,17 +251,19 @@ export async function removeBoxFromOrder(supabase: SupabaseClient, r: any, actor
   const paid = Number(order.amount_paid) || 0;
   const { keptBoxes } = await takeOffOrder(supabase, order, moves, r.box_names);
 
-  for (const m of moves) {
-    const good = Math.min(Number(m.item.good_qty) || 0, m.qty);
-    const damaged = Math.min(Number(m.item.damaged_qty) || 0, m.qty - good);
+  // Per case row: a split bundle's parts are their own products (no re-explosion).
+  const onOrder = new Set(moves.map((m) => m.line.id));
+  for (const i of items.filter((x) => onOrder.has(x.order_item_id) && x.product_id)) {
+    const good = Math.min(Number(i.good_qty) || 0, Number(i.qty) || 0);
+    const damaged = Math.min(Number(i.damaged_qty) || 0, (Number(i.qty) || 0) - good);
     if (good > 0) {
-      await stockLevelUp(supabase, m.line.product_id, good, `Returned box put back on the shelf (return #${r.case_no}, order #${shortOrder(order.id)})`, actorName);
+      await stockLevelUp(supabase, i.product_id, good, `Returned box put back on the shelf (return #${r.case_no}, order #${shortOrder(order.id)})`, actorName);
     }
     // Taking the line off the order put every piece back on the shelf number; damaged ones aren't there.
     if (damaged > 0) {
-      for (const t of await explode(supabase, m.line.product_id, damaged)) {
+      for (const t of await explode(supabase, i.product_id, damaged)) {
         await supabase.rpc('change_shelf_stock', {
-          p_product_id: t.id, p_qty: -t.qty, p_event: 'other', p_source_ref: `return:${r.id}:${m.line.id}:${t.id}`,
+          p_product_id: t.id, p_qty: -t.qty, p_event: 'other', p_source_ref: `return:${r.id}:${i.id}:${t.id}`,
           p_order_id: order.id, p_order_item_id: null,
           p_reason: `Damaged pieces from return #${r.case_no} are not on the shelf`, p_actor: actorName,
         });
