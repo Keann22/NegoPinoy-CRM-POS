@@ -18,6 +18,7 @@ export function ReadyToPickBanner() {
 
   const pwiCount = data?.pickedWithIssue.length ?? 0;
   const procCount = data?.processing.length ?? 0;
+  const partialCount = data?.pickedWithIssuePartial?.length ?? 0;
 
   return (
     <Card className="border-emerald-300 bg-emerald-50/60 dark:border-emerald-900 dark:bg-emerald-950/30">
@@ -36,7 +37,7 @@ export function ReadyToPickBanner() {
             <p className="text-sm text-muted-foreground">
               {isLoading && !data
                 ? 'Checking warehouse shelf stock…'
-                : `${pwiCount} Picked (with issue) orders ready to finish${procCount > 0 ? ` · ${procCount} Processing orders also ready` : ''}. Check order form, pick, then continue normal workflow.`}
+                : `${pwiCount} Picked (with issue) orders ready to finish${partialCount > 0 ? ` · ${partialCount} with some missing items back on the shelf` : ''}${procCount > 0 ? ` · ${procCount} Processing orders also ready` : ''}. Check order form, pick, then continue normal workflow.`}
             </p>
           </div>
         </div>

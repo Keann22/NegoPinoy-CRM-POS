@@ -1,13 +1,14 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { fetchAllPages, layawayItemsPaid } from './procurement-demand-service';
+import { fetchAllPages } from './procurement-demand-service';
 import { staffNotes } from './order-trail-service';
 import { getOwedReplacements } from './supplier-return-service';
 import { applyOwedReplacements } from '@/lib/priority/owed-replacements';
 import { getShipContexts } from './order-ship-context-service';
-import { getShelfShortages, shortageToMissing, type ShelfShortage } from './priority-shelf-service';
+import { getShelfCoverage, loadShelfRaisedAt, markOsBackOnShelf, shortageToMissing, type ShelfCoverage } from './priority-shelf-service';
+import { priorityEligibleOrders, priorityOrderFlags } from './priority-shelf-pool';
 import { isPickDeferred } from '@/lib/shipping/ship-hold-rules';
 import {
-  PRIORITY_RULES, rankOrder, compareRows, phtDate, shipsBeforePaid,
+  rankOrder, compareRows, phtDate, shipsBeforePaid,
   type PriorityOrderInput, type PriorityRow,
 } from '@/lib/priority/priority-rules';
 import {
@@ -20,7 +21,6 @@ import {
   maxIso,
   missingItems,
   negativeStockLines,
-  openOsOrderIds,
   sendTodayOrderIds,
   summarizeEvents,
   urgentOrderIds,
@@ -100,23 +100,11 @@ export async function getPriorityList(
     urgentOrderIds(supabase),
   ]);
 
-  // A lay-away with only insurance or shipping fee left counts as paid (owner
-  // rule 2026-11-04, same as Need to Buy). Found 2026-11-09: #31FDD36, #5F16CF5
-  // and #E5478FD sat in "Prep now" over ₱31-₱106 of insurance.
-  const itemsPaid = (o: PriorityOrderQueryRow) => o.payment_method === 'Lay-away' && layawayItemsPaid(o);
-  const isFullyPaid = (o: PriorityOrderQueryRow) => Number(o.balance_due || 0) < 1 || itemsPaid(o);
-  const isPrep = (o: PriorityOrderQueryRow) =>
-    o.payment_method === 'Lay-away' && !isFullyPaid(o) &&
-    Number(o.total_amount) > 0 && Number(o.amount_paid || 0) / Number(o.total_amount) >= PRIORITY_RULES.prepPaidRatio;
-  // Anything sales marked "send today" or "urgent" is on the list even if it still owes.
-  const listed = (o: PriorityOrderQueryRow) =>
-    isFullyPaid(o) || shipsBeforePaid(o.payment_method) || isPrep(o) || markedIds.has(o.id) || urgentIds.has(o.id);
-
+  // Who is listed and who counts as paid (shared with Order Detail, priority-shelf-pool.ts).
+  const { itemsPaid, isFullyPaid, listed } = priorityOrderFlags(markedIds, urgentIds);
   // Lay-aways still being paid off join the list while they have an OS item, so
   // sales decides (wait or remove) early instead of when the last payment lands.
-  const osLayawayIds = await openOsOrderIds(supabase,
-    orders.filter((o) => o.payment_method === 'Lay-away' && !listed(o)).map((o) => o.id));
-  const eligible = orders.filter((o) => listed(o) || osLayawayIds.has(o.id));
+  const eligible = await priorityEligibleOrders(supabase, orders, listed);
   const ids = eligible.map((o) => o.id);
 
   // 2. Everything else, keyed by order.
@@ -185,9 +173,10 @@ export async function getPriorityList(
   issues.forEach((i) => touch(i.order_id, i.created_at));
   events.rows.forEach((e) => touch(e.order_id, e.created_at));
 
-  // Orders not picked yet: what the shelf can't cover (paid first, then oldest).
+  // Orders not picked yet: what the shelf can't cover (paid first, then oldest);
+  // Picked (with issue): which OS items the shelf covers now (re-pick them).
   // Skipped for the send-today pop-up (a few orders can't share out the shelf).
-  const shortages = opts.onlyOrderIds ? new Map<string, ShelfShortage[]>() : await getShelfShortages(supabase,
+  const coverage: ShelfCoverage = opts.onlyOrderIds ? { shortages: new Map(), coveredOs: new Map() } : await getShelfCoverage(supabase,
     eligible.map((o) => ({
       id: o.id,
       status: o.status,
@@ -196,11 +185,18 @@ export async function getPriorityList(
       pickDeferred: isPickDeferred(shipContexts.get(o.id)?.hold?.detail, o.status, phtDate(now)),
     })),
     lines, issues);
+  const { shortages, coveredOs } = coverage;
 
   const issuesByOrder = groupBy(issues, (i) => i.order_id);
   const sourcesByOrder = groupBy(sources, (s) => s.order_id);
   const eventsByOrder = groupBy(events.rows, (e) => e.order_id);
   const borrowsByOrder = groupBy(borrows, (b) => b.from_order_id);
+
+  // OS items the shelf covers: due from when the shelf last went up (or the OS report).
+  const osSince = issues.filter((i) => i.product_id && coveredOs.get(i.order_id)?.has(i.product_id));
+  const raisedAt = await loadShelfRaisedAt(supabase,
+    Array.from(new Set(osSince.map((i) => i.product_id as string))),
+    osSince.reduce((min, i) => (i.created_at < min ? i.created_at : min), now.toISOString()));
 
   const rows = eligible.map((o) => {
     // COD and installments still owing are due from the day they were ordered.
@@ -209,10 +205,10 @@ export async function getPriorityList(
       : isFullyPaid(o) ? maxIso(lastPayment.get(o.id) || null, o.order_date || o.created_at) : null;
 
     const orderIssues = issuesByOrder.get(o.id) || [];
-    const osMissing = applyOwedReplacements(
+    const osMissing = markOsBackOnShelf(applyOwedReplacements(
       missingItems(orderIssues, sourcesByOrder.get(o.id) || [], poiById, receivedAt, productById, eventsByOrder.get(o.id) || [], borrowsByOrder.get(o.id) || [], now),
       owed,
-    );
+    ), o.status === 'Picked (with issue)' ? coveredOs.get(o.id) : undefined, raisedAt);
     // Shelf shortages only once the order is due (paid, COD or installment):
     // a lay-away still being paid off isn't bought for.
     const osIds = new Set(osMissing.map((m) => m.productId));

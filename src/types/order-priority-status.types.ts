@@ -7,6 +7,8 @@ export interface OrderMissingItemStatus extends MissingItem {
   hasEnoughShelfStock: boolean;
   /** True when live shelf stock > 0 but less than the missing qty. */
   hasPartialShelfStock: boolean;
+  /** The shelf has pieces, but paid/older orders get them first (not this item). */
+  shelfForOthers?: boolean;
 }
 
 export interface OrderPriorityIssueContext {

@@ -18,12 +18,26 @@ export interface ReadyToPickOrder {
   salesPersonName: string | null;
   notes: string | null;
   noOpenIssue: boolean;
+  /** What to pick now (sets split into their parts). */
   items: ReadyToPickItem[];
+  /** Picked (with issue), only part on the shelf: OS items still missing (not picked now). */
+  stillMissing?: ReadyToPickMissing[];
+  /** With stillMissing: how many OS items the order has (picked now + still missing). */
+  osItemCount?: number;
+}
+
+/** An OS item the shelf can't cover yet (after paid and older orders). */
+export interface ReadyToPickMissing {
+  productId: string;
+  name: string;
+  qty: number;
 }
 
 export interface ReadyToPickResponse {
   generatedAt: string;
   pickedWithIssue: ReadyToPickOrder[];
+  /** Picked (with issue) orders where some OS items are on the shelf: pick those now. */
+  pickedWithIssuePartial: ReadyToPickOrder[];
   processing: ReadyToPickOrder[];
   contendedCount: number;
   /** "Ship on a date" holds, too early to pick (picking starts 3 days before). */

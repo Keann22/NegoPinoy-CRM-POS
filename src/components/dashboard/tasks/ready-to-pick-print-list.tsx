@@ -107,6 +107,11 @@ export function ReadyToPickPrintList({ items, tabLabel, filters }: ReadyToPickPr
                         ))}
                       </ul>
                     )}
+                    {order.stillMissing && order.stillMissing.length > 0 && (
+                      <div className="mt-1 text-[10px] text-gray-700">
+                        Still missing (leave for later): {order.stillMissing.map((m) => `${m.qty}× ${m.name}`).join(' · ')}
+                      </div>
+                    )}
                     {note && (
                       <div className="mt-1 text-[10px] italic text-gray-700">Note: {note}</div>
                     )}

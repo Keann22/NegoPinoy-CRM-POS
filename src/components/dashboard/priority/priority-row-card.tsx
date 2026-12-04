@@ -49,6 +49,7 @@ const ORDER_STATUS_STYLE: Record<string, string> = {
 const ITEM_STATE: Record<MissingState, string> = {
   decide: 'OS — waiting for sales to decide',
   remove_item: 'Remove it from the order',
+  on_shelf: 'Back on shelf — re-pick',
   buy: 'To buy',
   not_on_shelf: 'Not on the shelf',
   supplier_return: 'Supplier owes a replacement',
@@ -211,6 +212,9 @@ export function PriorityRowCard({ row, rank, perms, onAction, onDecide }: Props)
                   )}
                   {m.state === 'remove_item' && (
                     <Link href={`/dashboard/orders/${row.id}`} className="text-xs font-medium text-primary underline">Edit order</Link>
+                  )}
+                  {m.state === 'on_shelf' && (
+                    <Link href={`/dashboard/pick?order=${row.id}`} className="text-xs font-medium text-primary underline">Re-pick</Link>
                   )}
                   {canMark && (m.state === 'decide' || m.decision) && (
                     <Button size="sm" variant={m.state === 'decide' ? 'default' : 'ghost'} className="h-6 px-2 text-xs" onClick={() => onDecide(row, m)}>

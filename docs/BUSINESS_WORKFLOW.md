@@ -1026,6 +1026,38 @@ How it works (built 2026-11-20):
 - Lay-aways still being paid off aren't flagged (they're not bought for), and
   ship-later orders don't take shelf pieces until 3 days before.
 
+## OS items back on the shelf: re-pick (owner, 2026-12-04; built 2026-12-04)
+
+- Found 2026-12-04: **112 of 290 OS items** on Picked (with issue) orders were on the
+  shelf (after paid and older orders), 86 of them received after the OS report. Yet
+  they still showed **"OS — sales to decide"** (59 of the 90 decide items, e.g. #FE8538A
+  Food Keeper: 122 days, shelf 10) or **"To buy"**. Ready to Pick only listed an order
+  when the shelf had **every** missing item, so #D74BA4C (5 of 10 on the shelf) never
+  showed up.
+- Now each OS item of a Picked (with issue) order is shared out **on its own** (paid
+  first, then oldest). An item the shelf covers becomes **"Back on shelf — re-pick"**:
+  the **warehouse** owns it (due 1 day from when the shelf number went up, or from the
+  OS report if the pieces were already there). Sales isn't asked to decide it and the
+  Priority List no longer shows it as To buy. A sales **remove** decision stays with sales.
+- The order's step: sales decisions first, then **re-pick**, then buy / bought.
+- Covered OS items take their pieces before newer orders, so a newer order not picked
+  yet can drop from Ready to pack to **Not on the shelf** (correct: the older OS item
+  gets those pieces). Orders not picked yet still take pieces only if the shelf covers
+  all of them.
+- **Order Detail** shows the same status as the Priority List. When the shelf has enough
+  but paid/older orders get it first, the pill says "N on shelf, for paid/older orders
+  first" instead of "Has stock".
+- **Ready to Pick → Picked (with issue)** also lists orders where only **some** OS items
+  are on the shelf ("Pick 5 of 10 missing items now"), after the fully covered ones,
+  with the items still missing to leave for later (also on the printed list).
+  Ready to Pick still leaves out lay-aways under 90% paid, so those show "re-pick"
+  only on the Priority List and Order Detail.
+- First run (2026-12-04): 93 OS items on 47 orders became re-pick (sales "decide" items
+  90 → 36); Ready to Pick: 21 fully covered + 21 partly covered Picked (with issue)
+  orders (e.g. #D74BA4C: 3 of its 10 OS items on the shelf after older orders).
+- **The Procurement Sheet's Need to Buy is not changed** (owner chose not to subtract
+  the shelf there), so a covered item can still be listed there.
+
 ## Notes for a person or team (owner, 2026-11-25; built 2026-11-25)
 
 - Sales wrote requests for the warehouse as **order notes** ("meron na daw stock,

@@ -35,6 +35,8 @@ interface Props {
 
 /** One order on Ready to Pick: the items and shelf numbers, Pick Now, or "Hindi pa ipi-pick". */
 export function ReadyToPickOrderCard({ order, index, selected, onToggle, onSkip, staff, onReload }: Props) {
+  const stillMissing = order.stillMissing ?? [];
+  const pickNowCount = Math.max(0, (order.osItemCount ?? 0) - stillMissing.length);
   return (
     <Card className={cn(order.isPaid && 'border-emerald-300 dark:border-emerald-800', selected && 'ring-2 ring-primary')}>
       <CardHeader className="pb-2">
@@ -53,6 +55,11 @@ export function ReadyToPickOrderCard({ order, index, selected, onToggle, onSkip,
                 </Badge>
                 {order.noOpenIssue && (
                   <Badge variant="outline" className="text-amber-700 dark:text-amber-400">Re-pick to clear status</Badge>
+                )}
+                {stillMissing.length > 0 && (
+                  <Badge variant="outline" className="border-sky-300 text-sky-800 dark:border-sky-800 dark:text-sky-300">
+                    Pick {pickNowCount} of {order.osItemCount ?? pickNowCount + stillMissing.length} missing items now
+                  </Badge>
                 )}
               </CardTitle>
               <CardDescription>
@@ -94,6 +101,12 @@ export function ReadyToPickOrderCard({ order, index, selected, onToggle, onSkip,
             </li>
           ))}
         </ul>
+        {stillMissing.length > 0 && (
+          <div className="mt-2 rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
+            <span className="font-medium text-foreground">Still missing (not on the shelf yet, leave for later):</span>{' '}
+            {stillMissing.map((m) => `${m.qty}× ${m.name}`).join(' · ')}
+          </div>
+        )}
         <ReadyToPickNoteSection orderId={order.id} notes={order.notes} staff={staff} onSaved={onReload} />
       </CardContent>
     </Card>

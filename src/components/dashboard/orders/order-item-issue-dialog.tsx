@@ -12,6 +12,8 @@ import {
   MISSING_STATE_BADGE_STYLE,
   formatMissingStateDetail,
   shortPhtMonthDay,
+  shelfBadgeText,
+  shelfBadgeClass,
 } from '@/lib/priority/priority-item-display';
 import type { EnrichedOrderItem } from '@/hooks/useOrderItemsStatus';
 import type { OrderMissingItemStatus } from '@/types';
@@ -77,19 +79,11 @@ export function OrderItemIssueDialog({
                         variant="outline"
                         className={cn(
                           'text-[11px] font-medium gap-1',
-                          m.hasEnoughShelfStock
-                            ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-200'
-                            : m.hasPartialShelfStock
-                            ? 'border-teal-300 bg-teal-50 text-teal-800 dark:border-teal-800 dark:bg-teal-950 dark:text-teal-200'
-                            : 'text-muted-foreground'
+                          shelfBadgeClass(m)
                         )}
                       >
                         <PackageCheck className="h-3 w-3" />
-                        {m.hasEnoughShelfStock
-                          ? `Has stock (${m.shelfStock} on shelf)`
-                          : m.hasPartialShelfStock
-                          ? `${m.shelfStock} of ${m.qty} on shelf`
-                          : '0 on shelf'}
+                        {shelfBadgeText(m)}
                       </Badge>
                     </div>
                     {m.borrowedFor && (

@@ -80,8 +80,11 @@ export type BlockReason = keyof typeof BLOCK_REASONS;
 
 export type PriorityGroup = 'send_today' | 'ready' | 'waiting' | 'prep' | 'stale' | 'hold';
 export type PriorityOwner = 'warehouse' | 'sales' | 'buyer' | 'none';
-/** not_on_shelf: not picked yet and the shelf can't cover it, nothing bought yet (no OS report needed). */
-export type MissingState = 'decide' | 'remove_item' | 'buy' | 'not_on_shelf' | 'supplier_return' | 'in_transit' | 'transit_late' | 'arrived';
+/**
+ * not_on_shelf: not picked yet and the shelf can't cover it, nothing bought yet (no OS report needed).
+ * on_shelf: an OS item the shelf covers now (after paid and older orders): the warehouse re-picks it.
+ */
+export type MissingState = 'decide' | 'remove_item' | 'on_shelf' | 'buy' | 'not_on_shelf' | 'supplier_return' | 'in_transit' | 'transit_late' | 'arrived';
 
 /** Sales' answer for an OS item. */
 export const OS_DECISIONS = {
@@ -210,6 +213,7 @@ export const STEP_LABELS: Record<PriorityStep, string> = {
   book: 'Packed — book with SPX',
   decide: 'OS — sales to decide (wait, send the rest, or remove)',
   remove_item: 'Decided — sales to remove the item from the order (Edit order)',
+  on_shelf: 'OS item is back on the shelf — re-pick it',
   buy: 'OS — to buy',
   not_on_shelf: 'Not enough on the shelf — buy it (on Need to Buy) or count the shelf',
   supplier_return: 'Waiting for supplier replacement — chase the supplier',
@@ -233,11 +237,12 @@ export const OWNER_LABELS: Record<PriorityOwner, string> = {
 };
 
 /** Which blocked item decides the order's next step, most urgent first. */
-export const STATE_PRECEDENCE: MissingState[] = ['decide', 'remove_item', 'buy', 'not_on_shelf', 'supplier_return', 'transit_late', 'in_transit', 'arrived'];
+export const STATE_PRECEDENCE: MissingState[] = ['decide', 'remove_item', 'on_shelf', 'buy', 'not_on_shelf', 'supplier_return', 'transit_late', 'in_transit', 'arrived'];
 
 export const STATE_OWNER: Record<MissingState, PriorityOwner> = {
   decide: 'sales',
   remove_item: 'sales',
+  on_shelf: 'warehouse',
   buy: 'buyer',
   not_on_shelf: 'buyer',
   supplier_return: 'buyer',
@@ -249,6 +254,7 @@ export const STATE_OWNER: Record<MissingState, PriorityOwner> = {
 export const STATE_DAYS: Record<MissingState, number | null> = {
   decide: PRIORITY_RULES.decideDays,
   remove_item: PRIORITY_RULES.decideDays,
+  on_shelf: PRIORITY_RULES.arrivedDays,
   buy: PRIORITY_RULES.buyDays,
   not_on_shelf: PRIORITY_RULES.buyDays,
   supplier_return: null, // due = supplier's replacement limit

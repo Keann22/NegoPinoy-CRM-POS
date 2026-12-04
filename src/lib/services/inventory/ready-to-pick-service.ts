@@ -3,7 +3,8 @@ import { fetchAllPages, layawayItemsPaid } from '../procurement-demand-service';
 import { getUnpickedQtyMap, shelfNumberOf } from './shelf-stock-service';
 import { getDeferredPicks, getOpenPickSkips } from '../shipping/pick-skip-service';
 import { PICK_SKIP_REASONS } from '@/types/pick-skips.types';
-import type { ReadyToPickItem, ReadyToPickOrder, ReadyToPickParked, ReadyToPickResponse } from '@/types/ready-to-pick.types';
+import { allocateShelfUnits, coverageOrderCompare, type CoverageOrder } from '@/lib/priority/shelf-coverage';
+import type { ReadyToPickItem, ReadyToPickMissing, ReadyToPickOrder, ReadyToPickParked, ReadyToPickResponse } from '@/types/ready-to-pick.types';
 
 const MIN_LAYAWAY_PAID_RATIO = 0.9;
 const CHUNK = 200;
@@ -103,6 +104,8 @@ async function fetchInChunks<T>(ids: string[], run: (chunk: string[]) => Promise
  * - Expands bundle/set products into their component SKUs.
  * - Allocates scarce shelf stock Paid-first, then oldest-first, so two orders
  *   never double-count the same last piece on the shelf.
+ * - Picked (with issue) orders whose OS items are only partly on the shelf are
+ *   listed apart (pickedWithIssuePartial): pick those items now.
  * - Never includes supplier names or cost prices (safe for staff screens).
  */
 export async function getReadyToPickOrders(supabase: SupabaseClient): Promise<ReadyToPickResponse> {
@@ -118,7 +121,7 @@ export async function getReadyToPickOrders(supabase: SupabaseClient): Promise<Re
   const parked = await parkOrders(supabase, orders.filter(isEligibleOrder));
   const { shipLater, askedSales } = parked;
   const eligible = parked.keep;
-  const empty = { generatedAt: new Date().toISOString(), pickedWithIssue: [], processing: [], contendedCount: 0, shipLater, askedSales };
+  const empty: ReadyToPickResponse = { generatedAt: new Date().toISOString(), pickedWithIssue: [], pickedWithIssuePartial: [], processing: [], contendedCount: 0, shipLater, askedSales };
   if (eligible.length === 0) return empty;
 
   const pwiIds = eligible.filter((o) => o.status === 'Picked (with issue)').map((o) => o.id as string);
@@ -238,91 +241,106 @@ export async function getReadyToPickOrders(supabase: SupabaseClient): Promise<Re
     return shelfNumberOf(p, unpickedMap.get(productId) || 0);
   };
 
-  // Expand bundles and keep only orders where every needed item is individually available on the shelf.
-  const candidates: ReadyToPickOrder[] = [];
+  // Shelf shared out paid first, then oldest (allocateShelfUnits). An order not
+  // picked yet takes pieces only if the shelf covers all of it. A Picked (with
+  // issue) order's OS items are each covered on their own (owner, 2026-12-04):
+  // the ones on the shelf can be re-picked now while the rest wait.
+  const expand = (productId: string, qty: number, into: Map<string, number>) => {
+    const recipe = parseRecipe(productMap.get(productId)?.assembly_recipe);
+    if (recipe.length > 0) recipe.forEach((c) => into.set(c.componentId, (into.get(c.componentId) || 0) + qty * c.qtyPerBundle));
+    else into.set(productId, (into.get(productId) || 0) + qty);
+  };
+  const orderById = new Map(eligible.map((o) => [String(o.id), o]));
+  const coverage: CoverageOrder[] = [];
+  const unitsByOrder = new Map<string, { productId: string; qty: number; needs: Map<string, number> }[]>();
   for (const o of eligible) {
-    const rawLines = rawByOrder.get(String(o.id)) || [];
+    const id = String(o.id);
+    const rawLines = rawByOrder.get(id) || [];
     if (rawLines.length === 0) continue;
-
-    const neededMap = new Map<string, number>();
-    for (const line of rawLines) {
-      const prod = productMap.get(line.productId);
-      const recipe = parseRecipe(prod?.assembly_recipe);
-      if (recipe.length > 0) {
-        for (const comp of recipe) {
-          neededMap.set(comp.componentId, (neededMap.get(comp.componentId) || 0) + line.qty * comp.qtyPerBundle);
-        }
-      } else {
-        neededMap.set(line.productId, (neededMap.get(line.productId) || 0) + line.qty);
-      }
-    }
-
-    const items: ReadyToPickItem[] = [];
-    let allAvailable = true;
-    for (const [productId, neededQty] of neededMap.entries()) {
-      const shelfStock = shelfOf(productId);
-      if (shelfStock < neededQty) {
-        allAvailable = false;
-        break;
-      }
-      const p = productMap.get(productId);
-      items.push({
-        productId,
-        name: productLabel(p),
-        neededQty,
-        shelfStock,
-        shelfLocation: p?.shelf_location ? String(p.shelf_location) : null,
-      });
-    }
-    if (!allAvailable || items.length === 0) continue;
-
-    items.sort((a, b) => a.name.localeCompare(b.name));
-    candidates.push({
-      id: String(o.id),
-      orderNo: String(o.id).slice(0, 7).toUpperCase(),
-      status: o.status,
+    const needs = new Map<string, number>();
+    rawLines.forEach((line) => expand(line.productId, line.qty, needs));
+    const byOsItem = o.status === 'Picked (with issue)' && pwiWithIssues.has(id);
+    const units = byOsItem
+      ? rawLines.map((line) => {
+          const unitNeeds = new Map<string, number>();
+          expand(line.productId, line.qty, unitNeeds);
+          return { productId: line.productId, qty: line.qty, needs: unitNeeds };
+        })
+      : undefined;
+    if (units) unitsByOrder.set(id, units);
+    coverage.push({
+      id,
+      paid: isOrderPaid(o),
       orderDate: String(o.order_date || o.created_at),
-      customerName: customerNameOf(o),
-      paymentMethod: String(o.payment_method || ''),
-      isPaid: isOrderPaid(o),
-      paidPercent: Math.min(100, Math.round(paidRatioOf(o) * 100)),
-      salesPersonName: o.sales_person_name ? String(o.sales_person_name) : null,
-      notes: o.notes ? String(o.notes).trim() || null : null,
-      noOpenIssue: o.status === 'Picked (with issue)' && !pwiWithIssues.has(String(o.id)),
-      items,
+      needs,
+      units: units?.map((u) => ({ key: u.productId, needs: u.needs })),
     });
   }
 
-  // Allocate scarce shelf stock: Paid first, then oldest order date first.
-  candidates.sort((a, b) => {
-    if (a.isPaid !== b.isPaid) return a.isPaid ? -1 : 1;
-    const dateCmp = a.orderDate.localeCompare(b.orderDate);
-    return dateCmp !== 0 ? dateCmp : a.orderNo.localeCompare(b.orderNo);
+  const { short, coveredUnits } = allocateShelfUnits(coverage, shelfOf, () => 0);
+
+  const toItems = (needs: Map<string, number>): ReadyToPickItem[] =>
+    Array.from(needs.entries())
+      .filter(([, qty]) => qty > 0)
+      .map(([productId, neededQty]) => {
+        const p = productMap.get(productId);
+        return {
+          productId,
+          name: productLabel(p),
+          neededQty,
+          shelfStock: shelfOf(productId),
+          shelfLocation: p?.shelf_location ? String(p.shelf_location) : null,
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+  const cardOf = (o: (typeof eligible)[number], items: ReadyToPickItem[], stillMissing?: ReadyToPickMissing[]): ReadyToPickOrder => ({
+    id: String(o.id),
+    orderNo: String(o.id).slice(0, 7).toUpperCase(),
+    status: o.status,
+    orderDate: String(o.order_date || o.created_at),
+    customerName: customerNameOf(o),
+    paymentMethod: String(o.payment_method || ''),
+    isPaid: isOrderPaid(o),
+    paidPercent: Math.min(100, Math.round(paidRatioOf(o) * 100)),
+    salesPersonName: o.sales_person_name ? String(o.sales_person_name) : null,
+    notes: o.notes ? String(o.notes).trim() || null : null,
+    noOpenIssue: o.status === 'Picked (with issue)' && !pwiWithIssues.has(String(o.id)),
+    items,
+    ...(stillMissing ? { stillMissing, osItemCount: (unitsByOrder.get(String(o.id)) || []).length } : {}),
   });
 
-  const remaining = new Map<string, number>();
   const fillable: ReadyToPickOrder[] = [];
+  const partial: ReadyToPickOrder[] = [];
   let contendedCount = 0;
-
-  for (const order of candidates) {
-    const canFill = order.items.every((item) => {
-      const left = remaining.has(item.productId) ? remaining.get(item.productId)! : item.shelfStock;
-      return left >= item.neededQty;
-    });
-    if (canFill) {
-      for (const item of order.items) {
-        const left = remaining.has(item.productId) ? remaining.get(item.productId)! : item.shelfStock;
-        remaining.set(item.productId, left - item.neededQty);
-      }
-      fillable.push(order);
-    } else {
-      contendedCount += 1;
+  for (const c of [...coverage].sort(coverageOrderCompare)) {
+    const o = orderById.get(c.id);
+    if (!o) continue;
+    if (!short.has(c.id)) {
+      const items = toItems(c.needs);
+      if (items.length) fillable.push(cardOf(o, items));
+      continue;
     }
+    const coveredKeys = new Set(coveredUnits.get(c.id) || []);
+    const units = unitsByOrder.get(c.id);
+    if (units && coveredKeys.size > 0) {
+      const pickNow = new Map<string, number>();
+      units.filter((u) => coveredKeys.has(u.productId)).forEach((u) => u.needs.forEach((q, id) => pickNow.set(id, (pickNow.get(id) || 0) + q)));
+      const stillMissing = units
+        .filter((u) => !coveredKeys.has(u.productId))
+        .map((u) => ({ productId: u.productId, name: productLabel(productMap.get(u.productId)), qty: u.qty }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      partial.push(cardOf(o, toItems(pickNow), stillMissing));
+      continue;
+    }
+    // Every piece is on the shelf, but paid/older orders get them first.
+    if (Array.from(c.needs.entries()).every(([id, qty]) => shelfOf(id) >= qty)) contendedCount += 1;
   }
 
   return {
     generatedAt: new Date().toISOString(),
     pickedWithIssue: fillable.filter((o) => o.status === 'Picked (with issue)'),
+    pickedWithIssuePartial: partial,
     processing: fillable.filter((o) => o.status === 'Processing'),
     contendedCount,
     shipLater,

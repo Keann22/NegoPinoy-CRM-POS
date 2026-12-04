@@ -21,6 +21,8 @@ import {
   type ProductRefRow,
 } from './priority-list-helpers';
 import { getOwedReplacements } from './supplier-return-service';
+import { loadShelfRaisedAt, markOsBackOnShelf } from './priority-shelf-service';
+import { loadShelfPoolCoverage } from './priority-shelf-pool';
 import type { OrderMissingItemStatus, OrderPriorityIssueContext } from '@/types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -79,18 +81,26 @@ export function summarizeOrderIssueStep(
   };
 }
 
-/** Attaches live physical shelf stock flags to each MissingItem. */
+/**
+ * Attaches live physical shelf stock flags to each MissingItem. With
+ * shelfShared (the shelf was shared out like the Priority List), an item that
+ * isn't "Back on shelf" while the shelf has enough is marked: paid/older
+ * orders get those pieces first.
+ */
 export function attachShelfStockToMissing(
   missing: MissingItem[],
-  shelfStockByProduct: Map<string, number>
+  shelfStockByProduct: Map<string, number>,
+  shelfShared = false
 ): OrderMissingItemStatus[] {
   return missing.map((m) => {
     const shelfStock = Math.max(0, shelfStockByProduct.get(m.productId) ?? 0);
+    const hasEnoughShelfStock = shelfStock >= m.qty;
     return {
       ...m,
       shelfStock,
-      hasEnoughShelfStock: shelfStock >= m.qty,
+      hasEnoughShelfStock,
       hasPartialShelfStock: shelfStock > 0 && shelfStock < m.qty,
+      shelfForOthers: shelfShared && hasEnoughShelfStock && shelfStock > 0 && m.state !== 'on_shelf' && m.state !== 'remove_item',
     };
   });
 }
@@ -223,11 +233,28 @@ export async function getOrderPriorityIssueContext(
     })
   );
 
-  const rawMissing = applyOwedReplacements(
-    missingItems(issues, sources, poiById, receivedAt, productById, events.rows, borrows, now),
-    owed
+  // Picked (with issue): share the shelf out like the Priority List (paid first,
+  // then oldest); OS items it covers become "Back on shelf: re-pick".
+  const shelfShared = order.status === 'Picked (with issue)' && openProductIds.length > 0;
+  const covered = shelfShared ? (await loadShelfPoolCoverage(supabase, now)).coveredOs.get(order.id) : undefined;
+  const coveredIssues = issues.filter((i) => i.product_id && covered?.has(i.product_id));
+  const raisedAt = coveredIssues.length
+    ? await loadShelfRaisedAt(
+        supabase,
+        Array.from(new Set(coveredIssues.map((i) => i.product_id as string))),
+        coveredIssues.reduce((min, i) => (i.created_at < min ? i.created_at : min), now.toISOString())
+      )
+    : new Map<string, string>();
+
+  const rawMissing = markOsBackOnShelf(
+    applyOwedReplacements(
+      missingItems(issues, sources, poiById, receivedAt, productById, events.rows, borrows, now),
+      owed
+    ),
+    covered,
+    raisedAt
   );
-  const missing = attachShelfStockToMissing(rawMissing, shelfStockByProduct);
+  const missing = attachShelfStockToMissing(rawMissing, shelfStockByProduct, shelfShared);
 
   let lastActivityAt: string | null = order.packed_at;
   const latestLogAt = (latestLogRes.data?.[0] as { created_at?: string } | undefined)?.created_at || null;

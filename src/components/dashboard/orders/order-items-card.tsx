@@ -19,6 +19,7 @@ import {
   formatMissingStateDetail,
   formatPriorityDueBadge,
   matchMissingForOrderItem,
+  shelfBadgeText,
 } from '@/lib/priority/priority-item-display';
 import { PRICE_TYPE_LABELS } from '@/lib/pricing';
 import type { OrderItem, OrderMissingItemStatus, OrderStatus } from '@/types';
@@ -170,11 +171,7 @@ export function OrderItemsCard({
                       </Badge>
                       <Badge variant="outline" className="gap-1 text-[11px]">
                         <PackageCheck className="h-3 w-3" />
-                        {m.hasEnoughShelfStock
-                          ? `Has stock (${m.shelfStock} on shelf)`
-                          : m.hasPartialShelfStock
-                          ? `${m.shelfStock} of ${m.qty} on shelf`
-                          : '0 on shelf'}
+                        {shelfBadgeText(m)}
                       </Badge>
                       {m.decision && (
                         <span className="text-muted-foreground">

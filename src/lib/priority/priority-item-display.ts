@@ -5,6 +5,7 @@ import type { OrderMissingItemStatus } from '@/types';
 export const MISSING_STATE_LABELS: Record<MissingState, string> = {
   decide: 'OS — waiting for sales to decide',
   remove_item: 'Remove it from the order',
+  on_shelf: 'Back on shelf — re-pick',
   buy: 'To buy',
   not_on_shelf: 'Not on the shelf',
   supplier_return: 'Supplier owes a replacement',
@@ -17,6 +18,7 @@ export const MISSING_STATE_LABELS: Record<MissingState, string> = {
 export const MISSING_STATE_BADGE_STYLE: Record<MissingState, string> = {
   decide: 'bg-orange-100 text-orange-800 border-orange-300 dark:bg-orange-950 dark:text-orange-200 dark:border-orange-800',
   remove_item: 'bg-purple-100 text-purple-800 border-purple-300 dark:bg-purple-950 dark:text-purple-200 dark:border-purple-800',
+  on_shelf: 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950 dark:text-emerald-200 dark:border-emerald-800',
   buy: 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950 dark:text-amber-200 dark:border-amber-800',
   not_on_shelf: 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950 dark:text-amber-200 dark:border-amber-800',
   supplier_return: 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950 dark:text-amber-200 dark:border-amber-800',
@@ -69,6 +71,23 @@ export function formatMissingStateDetail(m: Pick<OrderMissingItemStatus, 'state'
   }
   if (m.state === 'arrived') return `${base} ${shortPhtMonthDay(m.since)}`;
   return base;
+}
+
+type ShelfBadgeItem = Pick<OrderMissingItemStatus, 'qty' | 'shelfStock' | 'hasEnoughShelfStock' | 'hasPartialShelfStock' | 'shelfForOthers'>;
+
+/** The "N on shelf" pill: pieces on the shelf, or that paid/older orders get them first. */
+export function shelfBadgeText(m: ShelfBadgeItem): string {
+  if (m.shelfForOthers) return `${m.shelfStock} on shelf, for paid/older orders first`;
+  if (m.hasEnoughShelfStock) return `Has stock (${m.shelfStock} on shelf)`;
+  if (m.hasPartialShelfStock) return `${m.shelfStock} of ${m.qty} on shelf`;
+  return '0 on shelf';
+}
+
+export function shelfBadgeClass(m: ShelfBadgeItem): string {
+  if (m.shelfForOthers) return 'text-muted-foreground';
+  if (m.hasEnoughShelfStock) return 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-200';
+  if (m.hasPartialShelfStock) return 'border-teal-300 bg-teal-50 text-teal-800 dark:border-teal-800 dark:bg-teal-950 dark:text-teal-200';
+  return 'text-muted-foreground';
 }
 
 /**

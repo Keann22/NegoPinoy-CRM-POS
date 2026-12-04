@@ -31,7 +31,13 @@ export function ReadyToPickList() {
   const [compactPrint, setCompactPrint] = useState(true);
   const [skipOrder, setSkipOrder] = useState<ReadyToPickOrder | null>(null);
 
-  const pwiOrders = data?.pickedWithIssue ?? [];
+  // Fully on the shelf first, then orders where only some OS items are (pick those now).
+  const pwiFullCount = data?.pickedWithIssue.length ?? 0;
+  const pwiPartialCount = data?.pickedWithIssuePartial?.length ?? 0;
+  const pwiOrders = useMemo(
+    () => [...(data?.pickedWithIssue ?? []), ...(data?.pickedWithIssuePartial ?? [])],
+    [data]
+  );
   const procOrders = data?.processing ?? [];
   const activeOrders = tab === 'pwi' ? pwiOrders : procOrders;
 
@@ -156,7 +162,7 @@ export function ReadyToPickList() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-2">
           <button type="button" className={tabBtn(tab === 'pwi')} onClick={() => switchTab('pwi')}>
-            Picked (with issue) ({pwiOrders.length})
+            Picked (with issue) ({pwiFullCount}{pwiPartialCount > 0 ? ` + ${pwiPartialCount} part` : ''})
           </button>
           <button type="button" className={tabBtn(tab === 'proc')} onClick={() => switchTab('proc')}>
             Processing — New ({procOrders.length})
