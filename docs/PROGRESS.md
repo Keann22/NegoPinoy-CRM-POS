@@ -94,6 +94,8 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **2026-12-04** OS items back on the shelf → **re-pick** (Claude, `e5008dd`): each OS item of a Picked (with issue) order is shared out on its own (paid first, then oldest); covered ones are "Back on shelf — re-pick" (warehouse) on the Priority List and Order Detail (93 items on 47 orders at release); Ready to Pick lists partly covered orders. Need to Buy unchanged.
+
 - **2026-12-04** Bell pop-up: **Open linked page** works (Claude, `706addb`): it now closes the pop-up and goes to the page (it used to navigate behind it). Bells saying "#922819F" / "#9DB6F98F" (no "Order") now show the related order card.
 - **2026-12-04** Payments Log: proofs that hide our number (Claude, `e3399d9`): receipts naming Keneth/Danna Ornos (full or GCash-masked) count as ours, `0917*****54` with the 0 now matches, and owners can tap **✓ Sent to us** (Keep Pending / Verify now) on No Receiver / Wrong Account rows. 2 flagged Pending at the time (one RIA PIN slip, ₱5,003.39) left for the owners.
 - **2026-12-04** Order Detail priority status review (Claude, `a50176f`): tested `98c79af` on 60 live Picked (with issue) orders (matches the Priority List, 0 differences); now reuses the Priority List step tables, counts payments for the recheck due date, fixed the hook lint error.
