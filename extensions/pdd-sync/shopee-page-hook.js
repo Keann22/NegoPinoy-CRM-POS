@@ -3,7 +3,8 @@
   if (typeof window !== 'undefined') window.__NEGO_SHOPEE_HOOK_INSTALLED__ = true;
 
   const TARGET_URL_RE = /(get_order_list|get_order_detail|get_all_order_and_checkout_list|get_parcel_tracking_info|get_logistics|order_list|order_detail|tracking_info)/i;
-  const DELIVERED_RE = /(label_order_completed|order completed|parcel has been delivered|has been delivered|successfully delivered|delivered to)/i;
+  // Same rule as src/lib/shopee-status-mapper.ts: not "is being delivered to you".
+  const DELIVERED_RE = /(label_order_completed|order completed|has been delivered|was delivered|successfully delivered|parcel delivered|received by buyer|delivered to (the )?(buyer|recipient|consignee))/i;
   const CANCELLED_RE = /(label_order_cancelled|order_cancelled|cancelled|canceled|label_order_return_refund|return\/refund|return_refund|refunded)/i;
 
   function toShopeePhp(raw) {
@@ -155,7 +156,11 @@
         unitPriceCny: null,
         totalAmountCny: null,
         unitPricePhp: unitPhp,
-        totalAmountPhp: totalAmountPhp || (unitPhp ? Math.round(unitPhp * qty * 100) / 100 : null),
+        // The order total covers every item (and shipping): only a one-item order's
+        // total belongs to the item.
+        totalAmountPhp: items.length === 1 && totalAmountPhp
+          ? totalAmountPhp
+          : (unitPhp ? Math.round(unitPhp * qty * 100) / 100 : null),
       };
     });
   }

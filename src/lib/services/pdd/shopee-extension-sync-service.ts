@@ -46,9 +46,21 @@ export async function syncCapturedShopeeOrders(
   const seenPackages = new Set<string>();
   const syncedPoIds = new Set<string>();
 
+  // One Shopee order (cart) arrives as one row per item. A tracking/detail page
+  // without items leaves a placeholder row: skip it when the order's items are here,
+  // or it becomes a blank "missed order" next to the real ones.
+  const hasItem = (o: CapturedPddOrder) => Boolean(o.goodsId || o.itemTitle);
+  const itemCountByOrder = new Map<string, number>();
+  for (const o of orders) {
+    const no = String(o.platformOrderNo || '').trim().toUpperCase();
+    if (no && hasItem(o)) itemCountByOrder.set(no, (itemCountByOrder.get(no) || 0) + 1);
+  }
+
   for (const rawOrder of orders) {
     const orderNo = String(rawOrder.platformOrderNo || '').trim();
     if (!orderNo) continue;
+    const orderItemCount = itemCountByOrder.get(orderNo.toUpperCase()) || 0;
+    if (!hasItem(rawOrder) && orderItemCount > 0) continue;
 
     const phEntries = extractPhTrackings(rawOrder);
     const phNos = phEntries.map(([n]) => n);
@@ -90,6 +102,7 @@ export async function syncCapturedShopeeOrders(
       skipPricing: detected.isCancelled || detected.isRefunded,
       isCancelled: detected.isCancelled,
       phNos,
+      orderItemCount,
     });
     autoLearnedLinksCount += priceRes.autoLearnedLinksCount;
     autoFilledPricesCount += priceRes.autoFilledPricesCount;

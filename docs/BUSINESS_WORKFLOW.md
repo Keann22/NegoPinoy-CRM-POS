@@ -123,6 +123,17 @@ Receipts:
   - **Combined Chrome Extension (`extensions/pdd-sync/` v2.0.0 — "NegoPinoy PDD & Shopee Sync"):** Passively reads Shopee PH v4 order & tracking JSON (`fetch`/`XHR`) while you browse `shopee.ph/user/purchase` (zero automated clicks/polling). Captures `order_sn`, `item_id`, `model_id`, PHP unit/total prices (`1/100000` PHP), PH courier waybills (`SPEPH...`, J&T, Flash, NinjaVan), `ctime`, and delivery/cancel/return-refund status.
   - **7-Stage Local Status Sync & PHP Price Check (`src/lib/shopee-status-mapper.ts`, `shopee-extension-sync-service.ts`, `shopee-price-match-service.ts`):** Updates `tracking_route = 'local'` POs forward-only across `ordered → packed → shipped_by_seller → in_transit → arrived_hub → out_for_delivery → delivered`. Compares PHP prices directly (no FX rate) against the PO item and `Shopee` supplier price, auto-learning `(Shopee, item_id, model_id) → product_id` in `pdd_product_links` and flagging mismatches/unmatched items/missed orders (>30 days skipped) on `/dashboard/inventory/pdd-prices`.
   - **Direct to 3C (`UNIT1`) — no 4A handoff (owner, 2026-12-05):** Shopee packages deliver straight to the 3C warehouse (`UNIT1`), so `lookup_or_start_package_unbox` and `syncCapturedShopeeOrders` assign `platform = 'Shopee'` + `warehouse_id = UNIT1` (never overwritten by the 4A picker) and `complete_package_unbox` leaves `handoff_status = 'none'`. Shared dashboard pages (`/dashboard/inventory/pdd-{unbox,prices,disputes,aging}`) provide an **All / PDD / Shopee** filter and English Shopee dispute packets.
+  - **Review fixes (2026-12-05, before the first Shopee sync; extension v2.0.1):**
+    - **One Shopee order can hold several items** (one cart). An item is linked to a CRM
+      product from the PO only when the order has one item and the PO one product; with
+      more, a remembered link decides, else it goes to Match New Products. The order total
+      (all items + shipping) is never used as one item's cost.
+    - **"Being delivered to you" isn't Delivered.** Only "has been / was / successfully
+      delivered" or a completed order counts (Delivered can't be undone and starts the
+      Refund Guard clock). A cancel the buyer only requested isn't a cancellation.
+    - A tracking page seen before the order list no longer leaves a blank "missed order".
+    - The extension sends the 200 orders seen most recently (it used to send the first 200
+      ever captured, so new orders stopped syncing once 200 were stored).
   - **The exchange rate is set in one place at a time:** the extension sends its rate only
     right after the owner types it in the popup, so it never undoes a rate changed on
     PDD Prices & Match (reload the extension to get this).

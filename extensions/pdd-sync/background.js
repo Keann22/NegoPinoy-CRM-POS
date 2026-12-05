@@ -2,7 +2,7 @@ const DEFAULT_CRM_URL = 'http://localhost:9002';
 let syncTimer = null;
 
 function mergeOrders(existingMap, incoming) {
-  for (const o of incoming || []) {
+  for (let o of incoming || []) {
     if (!o || !o.platformOrderNo) continue;
     const platform = o.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo';
     const key =
@@ -16,12 +16,14 @@ function mergeOrders(existingMap, incoming) {
       for (const [k, existingItem] of Object.entries(existingMap)) {
         if (existingItem.platform === 'Shopee' && existingItem.platformOrderNo === o.platformOrderNo) {
           existingItem.phTrackingNos = Array.from(new Set([...(existingItem.phTrackingNos || []), ...(o.phTrackingNos || [])]));
-          existingItem.traceEvents = Array.from(new Set([...(existingItem.traceEvents || []), ...(o.traceEvents || [])])).slice(0, 25);
+          // Newest events first, so a long history never pushes out "delivered".
+          existingItem.traceEvents = Array.from(new Set([...(o.traceEvents || []), ...(existingItem.traceEvents || [])])).slice(0, 25);
           if (o.statusText) existingItem.statusText = o.statusText;
           if (o.latestEvent) existingItem.latestEvent = o.latestEvent;
           if (o.courier) existingItem.courier = o.courier;
           if (o.isDelivered) existingItem.isDelivered = true;
           if (o.isCancelledOrRefunded) existingItem.isCancelledOrRefunded = true;
+          existingItem.lastSeenAt = new Date().toISOString();
           existingMap[k] = existingItem;
         }
       }
@@ -30,6 +32,27 @@ function mergeOrders(existingMap, incoming) {
         (it) => it.platform === 'Shopee' && it.platformOrderNo === o.platformOrderNo && (it.goodsId || it.itemTitle)
       );
       if (hasItemRow && !o.goodsId && !o.itemTitle) continue;
+      // Items arrived for an order first seen without them: drop the blank placeholder
+      // row, or it syncs as an extra "missed order" with no item.
+      // Its waybill, events and status move onto the item row.
+      if (o.goodsId || o.itemTitle) {
+        for (const [k, it] of Object.entries(existingMap)) {
+          if (k !== key && it.platform === 'Shopee' && it.platformOrderNo === o.platformOrderNo && !it.goodsId && !it.itemTitle) {
+            o = {
+              ...o,
+              phTrackingNos: [...(o.phTrackingNos || []), ...(it.phTrackingNos || [])],
+              traceEvents: [...(o.traceEvents || []), ...(it.traceEvents || [])],
+              statusText: o.statusText || it.statusText,
+              latestEvent: o.latestEvent || it.latestEvent,
+              courier: o.courier || it.courier,
+              orderPlacedAt: o.orderPlacedAt || it.orderPlacedAt,
+              isDelivered: Boolean(o.isDelivered || it.isDelivered),
+              isCancelledOrRefunded: Boolean(o.isCancelledOrRefunded || it.isCancelledOrRefunded),
+            };
+            delete existingMap[k];
+          }
+        }
+      }
     }
 
     const prev = existingMap[key] || {
@@ -57,7 +80,7 @@ function mergeOrders(existingMap, incoming) {
     };
     const china = new Set([...(prev.chinaTrackingNos || []), ...(o.chinaTrackingNos || [])]);
     const ph = new Set([...(prev.phTrackingNos || []), ...(o.phTrackingNos || [])]);
-    const traces = new Set([...(prev.traceEvents || []), ...(o.traceEvents || [])]);
+    const traces = new Set([...(o.traceEvents || []), ...(prev.traceEvents || [])]);
     existingMap[key] = {
       platform,
       platformOrderNo: o.platformOrderNo,
@@ -80,6 +103,7 @@ function mergeOrders(existingMap, incoming) {
       totalAmountCny: o.totalAmountCny || prev.totalAmountCny,
       unitPricePhp: o.unitPricePhp || prev.unitPricePhp,
       totalAmountPhp: o.totalAmountPhp || prev.totalAmountPhp,
+      lastSeenAt: new Date().toISOString(),
     };
   }
   return existingMap;
@@ -136,7 +160,11 @@ async function requestCrm(crmUrl, path, method, body) {
 async function syncToCrm() {
   const state = await chrome.storage.local.get(['crmUrl', 'capturedOrders', 'fxRate', 'fxRatePending']);
   const crmUrl = state.crmUrl || DEFAULT_CRM_URL;
-  const orders = Object.values(state.capturedOrders || {});
+  // The CRM takes 200 rows per sync and captures are never cleared, so send the ones
+  // seen most recently (once past 200, new orders used to never reach the CRM).
+  const orders = Object.values(state.capturedOrders || {}).sort((a, b) =>
+    String(b.lastSeenAt || '').localeCompare(String(a.lastSeenAt || ''))
+  );
   if (orders.length === 0) {
     return { skipped: true, message: 'No captured orders yet.' };
   }

@@ -2,16 +2,23 @@ import { ROUTE_STAGES } from '@/lib/online-order-tracking';
 import { MISSING_ORDER_MAX_AGE_DAYS } from '@/lib/pdd-status-mapper';
 import type { CapturedPddOrder } from '@/types';
 
+// Not "to_cancel": a cancellation the buyer asked for can still be refused by the
+// seller, and a cancel closes the missed-order alert for good.
 const CANCELLED_RE =
-  /(label_order_cancelled|order_cancelled|order has been cancelled|cancelled|canceled|to_cancel)/i;
+  /(label_order_cancelled|order_cancelled|order has been cancelled|cancelled|canceled)/i;
+
+/**
+ * Delivered wording. "delivered to" only after has/was/been ("Your parcel has been
+ * delivered to Juan"), never "is being delivered to you" / "will be delivered to":
+ * Delivered is forward-only and starts the Refund Guard clock.
+ */
+export const SHOPEE_DELIVERED_RE =
+  /(label_order_completed|order completed|has been delivered|was delivered|successfully delivered|parcel delivered|received by buyer|delivered to (the )?(buyer|recipient|consignee))/i;
 const REFUND_RE =
   /(label_order_return_refund|return\/refund|return_refund|refund_completed|refunded|refund approved|return approved)/i;
 
 const LOCAL_STAGE_RULES: { key: string; re: RegExp }[] = [
-  {
-    key: 'delivered',
-    re: /(label_order_completed|order completed|parcel has been delivered|has been delivered|successfully delivered|delivered to|received by buyer)/i,
-  },
+  { key: 'delivered', re: SHOPEE_DELIVERED_RE },
   {
     key: 'out_for_delivery',
     re: /(out for delivery|delivery driver|assigned to rider|courier is on the way|on the way to deliver)/i,
@@ -94,8 +101,8 @@ export function detectShopeeTrackingStage(
       if (rule.re.test(ev)) consider(rule.key);
     }
   }
-  // Safe on Shopee: no China consolidator leg, so isDelivered means PH delivery.
-  if (order.isDelivered && !isRefunded) consider('delivered');
+  // The extension's isDelivered flag isn't trusted on its own: v2.0.0 counted "is being
+  // delivered to you" as delivered. The same texts are checked above with the fixed rule.
   if (phTrackingNos.length > 0) consider('shipped_by_seller');
 
   return {

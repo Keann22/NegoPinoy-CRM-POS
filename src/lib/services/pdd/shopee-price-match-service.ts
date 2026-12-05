@@ -11,11 +11,15 @@ import {
 } from './pdd-missing-order-queue';
 import type { CapturedPddOrder } from '@/types';
 
-function computeShopeePhp(order: CapturedPddOrder) {
+/**
+ * Shopee's total is the whole order's (every item + shipping), so it only gives
+ * an item's unit price when the order has one item.
+ */
+function computeShopeePhp(order: CapturedPddOrder, orderItemCount: number) {
   const qty = Math.max(1, Math.round(Number(order.qty || 1)));
   let unitPhp = Number(order.unitPricePhp || 0);
   const totalPhp = Number(order.totalAmountPhp || 0);
-  if (!(unitPhp > 0) && totalPhp > 0) {
+  if (!(unitPhp > 0) && totalPhp > 0 && orderItemCount <= 1) {
     unitPhp = Math.round((totalPhp / qty) * 100) / 100;
   }
   return {
@@ -59,12 +63,14 @@ export async function checkShopeeOrderPricing(
     skipPricing: boolean;
     isCancelled: boolean;
     phNos: string[];
+    /** Item rows of this Shopee order in the batch (one cart can hold several items). */
+    orderItemCount: number;
   }
 ) {
-  const { order, matchedPos, shopeeSupplier, actorName, skipPricing, isCancelled, phNos } = params;
+  const { order, matchedPos, shopeeSupplier, actorName, skipPricing, isCancelled, phNos, orderItemCount } = params;
   const goodsId = String(order.goodsId || '').trim() || null;
   const skuId = String(order.skuId || '').trim();
-  const { qty, unitPhp: rawUnitPhp } = computeShopeePhp(order);
+  const { qty, unitPhp: rawUnitPhp } = computeShopeePhp(order, orderItemCount);
   const unitPhp = skipPricing ? null : rawUnitPhp;
   const nowIso = new Date().toISOString();
 
@@ -75,6 +81,8 @@ export async function checkShopeeOrderPricing(
   let newlyMissingOrdersCount = 0;
 
   if (matchedPos.length > 0) {
+    // A remembered link (owner match or earlier sync) always wins over guessing.
+    const learnedId = await resolveLearnedProduct(supabase, goodsId, skuId);
     for (const po of matchedPos) {
       const { data: poItems } = await supabase
         .from('purchase_order_items')
@@ -85,16 +93,21 @@ export async function checkShopeeOrderPricing(
       const distinctProducts = Array.from(new Set(validItems.map((i: any) => i.product_id)));
 
       let targetItem: any = null;
-      if (distinctProducts.length === 1) {
-        targetItem = validItems[0];
-        if (goodsId) {
-          const { data: existingLink } = await supabase
+      if (learnedId) {
+        targetItem = validItems.find((i: any) => i.product_id === learnedId) || null;
+        if (targetItem && goodsId && unitPhp) {
+          await supabase
             .from('pdd_product_links')
-            .select('id')
+            .update({ last_unit_price_php: unitPhp, last_fx_rate: 1, updated_at: nowIso })
             .eq('platform', 'Shopee')
             .eq('pdd_goods_id', goodsId)
-            .eq('pdd_sku_id', skuId)
-            .maybeSingle();
+            .eq('pdd_sku_id', skuId);
+        }
+      } else if (distinctProducts.length === 1 && orderItemCount <= 1) {
+        // One Shopee item and one product on the PO: they are the same thing. With
+        // several items in the cart, the PO's one product could be any of them.
+        targetItem = validItems[0];
+        if (goodsId) {
           await supabase.from('pdd_product_links').upsert(
             {
               platform: 'Shopee',
@@ -111,12 +124,10 @@ export async function checkShopeeOrderPricing(
             },
             { onConflict: 'platform,pdd_goods_id,pdd_sku_id' }
           );
-          if (!existingLink) autoLearnedLinksCount += 1;
+          autoLearnedLinksCount += 1;
         }
-      } else if (distinctProducts.length > 1) {
-        const learnedId = await resolveLearnedProduct(supabase, goodsId, skuId);
-        targetItem = learnedId ? validItems.find((i: any) => i.product_id === learnedId) || null : null;
-        if (!learnedId && !skipPricing && (goodsId || order.itemTitle)) {
+      } else if (distinctProducts.length > 0) {
+        if (!skipPricing && (goodsId || order.itemTitle)) {
           const queued = await queuePriceReview(supabase, {
             platform: 'Shopee',
             platform_order_no: order.platformOrderNo,
