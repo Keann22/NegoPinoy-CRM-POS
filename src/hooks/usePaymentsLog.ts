@@ -339,8 +339,8 @@ export function usePaymentsLog(enabled: boolean) {
   );
 
   const confirmStatementMatches = useCallback(
-    async (candidates: StatementDateAmountCandidate[]) => {
-      if (candidates.length === 0) return false;
+    async (candidates: StatementDateAmountCandidate[]): Promise<string[] | null> => {
+      if (candidates.length === 0) return null;
       setIsMutating(true);
       try {
         const res = await fetch('/api/payments/manage', {
@@ -353,24 +353,31 @@ export function usePaymentsLog(enabled: boolean) {
               statementRef: c.statementRef,
               statementDate: c.statementDate,
               statementDesc: c.statementDesc,
+              statementTime: c.statementTime,
+              statementAmount: c.statementAmount,
             })),
           }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed to confirm matches.');
+        const skipped = (data.skipped || []) as { paymentId: string; reason: string }[];
+        const shortId = (id: string) => candidates.find((x) => x.paymentId === id)?.orderShortId || '?';
         toast({
-          title: 'Matches Verified',
-          description: `Verified ${data.updatedCount} matched payment${data.updatedCount === 1 ? '' : 's'}.`,
+          variant: skipped.length > 0 ? 'destructive' : undefined,
+          title: skipped.length > 0 ? `Verified ${data.updatedCount}, skipped ${skipped.length}` : 'Matches Verified',
+          description: skipped.length > 0
+            ? skipped.slice(0, 3).map((s) => `#${shortId(s.paymentId)}: ${s.reason}`).join(' ')
+            : `Verified ${data.updatedCount} matched payment${data.updatedCount === 1 ? '' : 's'}.`,
         });
         await fetchPayments();
-        return true;
+        return (data.updatedIds || []) as string[];
       } catch (err: unknown) {
         toast({
           variant: 'destructive',
           title: 'Could Not Verify Matches',
           description: err instanceof Error ? err.message : String(err),
         });
-        return false;
+        return null;
       } finally {
         setIsMutating(false);
       }

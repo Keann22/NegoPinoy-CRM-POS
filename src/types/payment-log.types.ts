@@ -76,6 +76,8 @@ export interface StatementDateAmountCandidate {
   ocrAmount: number | null;
   proofUrl: string | null;
   notes: string | null;
+  /** Row of the uploaded statement; one row can be confirmed for one payment only. */
+  statementTxIndex: number;
   statementDate: string;
   statementTime: string | null;
   statementRef: string | null;

@@ -73,3 +73,4 @@ scripts/reports/*-chatbot-replay*.md
 scripts/reports/*-chatbot-backtest*.json
 scripts/reports/*-chatbot-backtest*.md
 scripts/reports/1-week-buy-list.html
+scripts/reports/*-payment-scan*

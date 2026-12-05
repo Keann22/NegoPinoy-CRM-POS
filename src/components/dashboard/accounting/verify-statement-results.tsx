@@ -34,6 +34,9 @@ function confidenceBadgeClass(score: number, isAmbiguous: boolean): string {
   return 'bg-muted text-muted-foreground hover:bg-muted';
 }
 
+const candidateKey = (c: StatementDateAmountCandidate) => `${c.paymentId}|${c.statementTxIndex}`;
+const isHigh = (c: StatementDateAmountCandidate) => (c.confidenceScore ?? 0) >= 85 && !c.isAmbiguous;
+
 export function VerifyStatementResults({
   result,
   onResetResult,
@@ -43,30 +46,34 @@ export function VerifyStatementResults({
 }: {
   result: VerifyPdfResponse;
   onResetResult: () => void;
-  onConfirmMatches: (candidates: StatementDateAmountCandidate[]) => Promise<boolean>;
+  onConfirmMatches: (candidates: StatementDateAmountCandidate[]) => Promise<string[] | null>;
   onVerifyMismatchPayments: (paymentIds: string[], status: PaymentStatus) => Promise<void>;
   isMutating: boolean;
 }) {
-  const [selectedCandidateIds, setSelectedCandidateIds] = useState<Set<string>>(new Set());
+  // Selection is per pair (payment + statement line). One statement line pays one
+  // payment, and one payment takes one line: picking a pair unpicks the others that
+  // share its payment or its line (found 2026-12-05: one ₱1,000 line had verified
+  // 2-4 customers' payments).
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [confirmedIds, setConfirmedIds] = useState<Set<string>>(new Set());
+  const [usedLines, setUsedLines] = useState<Set<number>>(new Set());
   const [resolvedMismatchRefs, setResolvedMismatchRefs] = useState<Set<string>>(new Set());
   const [confFilter, setConfFilter] = useState<ConfidenceFilter>('all');
 
   useEffect(() => {
-    const autoChecked = new Set(
-      result.suggestedMatches
-        .filter((c) => (c.confidenceScore ?? 0) >= 85 && !c.isAmbiguous)
-        .map((c) => c.paymentId),
-    );
-    setSelectedCandidateIds(autoChecked);
+    setSelectedKeys(new Set(result.suggestedMatches.filter(isHigh).map(candidateKey)));
     setConfirmedIds(new Set());
+    setUsedLines(new Set());
     setResolvedMismatchRefs(new Set());
     setConfFilter('all');
   }, [result]);
 
   const visibleCandidates = useMemo(
-    () => result.suggestedMatches.filter((c) => !confirmedIds.has(c.paymentId)),
-    [result, confirmedIds],
+    () =>
+      result.suggestedMatches.filter(
+        (c) => !confirmedIds.has(c.paymentId) && !usedLines.has(c.statementTxIndex),
+      ),
+    [result, confirmedIds, usedLines],
   );
 
   const highCount = useMemo(
@@ -89,38 +96,45 @@ export function VerifyStatementResults({
     [result, resolvedMismatchRefs],
   );
 
-  const toggleCandidate = (id: string) => {
-    setSelectedCandidateIds((prev) => {
+  const toggleCandidate = (c: StatementDateAmountCandidate) => {
+    const key = candidateKey(c);
+    setSelectedKeys((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (next.has(key)) {
+        next.delete(key);
+        return next;
+      }
+      for (const other of visibleCandidates) {
+        if (other.paymentId === c.paymentId || other.statementTxIndex === c.statementTxIndex) {
+          next.delete(candidateKey(other));
+        }
+      }
+      next.add(key);
       return next;
     });
   };
 
   const selectAllHigh = () => {
-    setSelectedCandidateIds(
-      new Set(
-        visibleCandidates
-          .filter((c) => (c.confidenceScore ?? 0) >= 85 && !c.isAmbiguous)
-          .map((c) => c.paymentId),
-      ),
-    );
+    setSelectedKeys(new Set(visibleCandidates.filter(isHigh).map(candidateKey)));
   };
 
   const handleConfirmSelected = async () => {
-    const chosen = visibleCandidates.filter((c) => selectedCandidateIds.has(c.paymentId));
+    const chosen = visibleCandidates.filter((c) => selectedKeys.has(candidateKey(c)));
     if (chosen.length === 0) return;
-    const ok = await onConfirmMatches(chosen);
-    if (ok) {
-      setConfirmedIds((prev) => {
+    const updatedIds = await onConfirmMatches(chosen);
+    if (updatedIds) {
+      const done = new Set(updatedIds);
+      setConfirmedIds((prev) => new Set([...prev, ...done]));
+      setUsedLines((prev) => {
         const next = new Set(prev);
-        for (const c of chosen) next.add(c.paymentId);
+        for (const c of chosen) if (done.has(c.paymentId)) next.add(c.statementTxIndex);
         return next;
       });
-      setSelectedCandidateIds(new Set());
+      setSelectedKeys(new Set());
     }
   };
+
+  const selectedCount = visibleCandidates.filter((c) => selectedKeys.has(candidateKey(c))).length;
 
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-3">
@@ -161,10 +175,10 @@ export function VerifyStatementResults({
                 <Button
                   type="button"
                   size="sm"
-                  disabled={isMutating || selectedCandidateIds.size === 0}
+                  disabled={isMutating || selectedCount === 0}
                   onClick={handleConfirmSelected}
                 >
-                  Verify Selected ({selectedCandidateIds.size})
+                  Verify Selected ({selectedCount})
                 </Button>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -204,7 +218,7 @@ export function VerifyStatementResults({
                   variant="link"
                   size="sm"
                   className="h-6 p-0 text-xs text-muted-foreground"
-                  onClick={() => setSelectedCandidateIds(new Set())}
+                  onClick={() => setSelectedKeys(new Set())}
                 >
                   Clear
                 </Button>
@@ -213,17 +227,17 @@ export function VerifyStatementResults({
 
             <div className="space-y-2">
               {filteredCandidates.map((c) => {
-                const checked = selectedCandidateIds.has(c.paymentId);
+                const checked = selectedKeys.has(candidateKey(c));
                 const payD = new Date(c.paymentDate);
                 const score = c.confidenceScore ?? (c.confidence === 'high' ? 90 : 60);
                 return (
                   <div
-                    key={`${c.paymentId}-${c.statementDate}-${c.statementRef || c.statementDesc}`}
+                    key={candidateKey(c)}
                     className="flex items-start gap-3 rounded-md border p-2.5 text-xs"
                   >
                     <Checkbox
                       checked={checked}
-                      onCheckedChange={() => toggleCandidate(c.paymentId)}
+                      onCheckedChange={() => toggleCandidate(c)}
                       className="mt-0.5"
                     />
                     <div className="flex-1 space-y-1">

@@ -36,7 +36,7 @@ export function VerifyStatementDialog({
   onSubmit: (e: React.FormEvent) => void;
   result: VerifyPdfResponse | null;
   onResetResult: () => void;
-  onConfirmMatches: (candidates: StatementDateAmountCandidate[]) => Promise<boolean>;
+  onConfirmMatches: (candidates: StatementDateAmountCandidate[]) => Promise<string[] | null>;
   onVerifyMismatchPayments: (paymentIds: string[], status: PaymentStatus) => Promise<void>;
   isMutating: boolean;
 }) {

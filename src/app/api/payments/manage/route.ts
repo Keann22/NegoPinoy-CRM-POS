@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { getTaskCaller } from '@/lib/services/staff-tasks/task-caller';
 import { fetchAllProofPayments } from '@/lib/services/payments/payment-log-queries';
-import { isOwnPhoneNumberRef } from '@/lib/services/payments/payment-ref-utils';
+import { cleanNumericRef, isOwnPhoneNumberRef } from '@/lib/services/payments/payment-ref-utils';
+import { statementRefHolders } from '@/lib/services/payments/statement-line-claims';
 import { changePaymentMethod, FIXABLE_METHODS } from '@/lib/services/payments/payment-method-fix';
 import { acceptPaymentReceiver } from '@/lib/services/payments/payment-receiver-accept';
 import { applyPaymentRejectionMoney, type PaymentBefore } from '@/lib/services/payments/payment-reject-money';
@@ -80,6 +81,8 @@ type ManageBody =
         statementRef: string | null;
         statementDate: string;
         statementDesc: string;
+        statementTime?: string | null;
+        statementAmount?: number | null;
       }[];
     };
 
@@ -200,10 +203,39 @@ export async function POST(request: Request) {
         }
       }
 
+      // One statement line pays one payment: refuse a line another payment already holds,
+      // and a second payment for the same line in this request (found 2026-12-05).
+      const holders = await statementRefHolders(
+        supabase,
+        matches.map((m) => cleanNumericRef(m.statementRef)).filter((r): r is string => Boolean(r)),
+      );
+      const usedLines = new Set<string>();
+      const donePayments = new Set<string>();
+      const skipped: { paymentId: string; reason: string }[] = [];
+      const updatedIds: string[] = [];
+
       let updatedCount = 0;
       for (const m of matches) {
         const current = existingMap.get(m.paymentId);
         if (!current) continue;
+        if (donePayments.has(m.paymentId)) continue;
+
+        const ref = cleanNumericRef(m.statementRef);
+        const lineKey = ref || `${m.statementDate}|${m.statementTime || ''}|${m.statementAmount ?? ''}|${m.statementDesc}`;
+        if (usedLines.has(lineKey)) {
+          skipped.push({ paymentId: m.paymentId, reason: 'That statement line was already picked for another payment.' });
+          continue;
+        }
+        const holder = ref ? (holders.get(ref) || []).find((h) => h.id !== m.paymentId) : undefined;
+        if (holder) {
+          skipped.push({
+            paymentId: m.paymentId,
+            reason: `Statement Ref ${ref} already belongs to #${holder.orderShortId}.`,
+          });
+          continue;
+        }
+        usedLines.add(lineKey);
+        donePayments.add(m.paymentId);
 
         const descSnippet = m.statementDesc ? `: ${m.statementDesc.slice(0, 60).trim()}` : '';
         const refPart = m.statementRef ? `, Ref ${m.statementRef}` : '';
@@ -231,9 +263,10 @@ export async function POST(request: Request) {
           .eq('id', m.paymentId);
         if (updErr) throw updErr;
         updatedCount++;
+        updatedIds.push(m.paymentId);
       }
 
-      return NextResponse.json({ success: true, updatedCount });
+      return NextResponse.json({ success: true, updatedCount, updatedIds, skipped });
     }
 
     return NextResponse.json({ error: 'Unsupported action.' }, { status: 400 });

@@ -13,6 +13,7 @@ import {
   toPhDateString,
 } from './payment-date-ocr';
 import type { StatementTransaction } from './gcash-statement-parser';
+import { buildClaimedRefs, statementLineHolder } from './statement-line-claims';
 import type {
   PaymentLogItem,
   StatementAmountMismatch,
@@ -139,6 +140,11 @@ export function matchStatementPayments(params: {
   }
 
   // Pass 2: Receipt Date/Time + Amount Candidate Matching
+  // A statement line another payment already holds (its ref is on that payment, from
+  // the screenshot or an earlier statement upload) is never offered again: one
+  // transfer can't pay a second customer's order (found 2026-12-05, 44 transfers).
+  // Payments on cancelled orders count too: their money is still that transfer.
+  const claimedRefs = buildClaimedRefs(allPayments);
   const remainingTxs = transactions.filter(
     (tx) =>
       !consumedTxIndices.has(tx.index) &&
@@ -187,6 +193,7 @@ export function matchStatementPayments(params: {
     for (const tx of remainingTxs) {
       if (!tx.date || tx.amount === null) continue;
       if (Math.abs(tx.amount - payAmount) > 1) continue;
+      if (statementLineHolder(tx, claimedRefs, payment.id)) continue;
       const diff = calendarDaysBetween(tx.date, effDate);
       const inWindow =
         dateSource === 'receipt'
@@ -292,6 +299,7 @@ export function matchStatementPayments(params: {
         ocrAmount: payment.ocr_amount,
         proofUrl: payment.proof_url,
         notes: payment.notes,
+        statementTxIndex: tx.index,
         statementDate: tx.date!,
         statementTime: tx.time,
         statementRef: tx.refNo,
