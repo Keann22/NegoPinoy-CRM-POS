@@ -120,3 +120,32 @@ export function detectPddTrackingStage(
     reason: order.latestEvent || statusText || null,
   };
 }
+
+/**
+ * PDD order numbers start with the order date (YYMMDD-…). The extension sends no
+ * order or delivery date, so this is the only age we have for a captured order.
+ */
+export function pddOrderPlacedAt(platformOrderNo: string | null | undefined): Date | null {
+  const m = String(platformOrderNo || '').trim().match(/^(\d{2})(\d{2})(\d{2})-/);
+  if (!m) return null;
+  const year = 2000 + Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const at = new Date(Date.UTC(year, month - 1, day));
+  return at.getUTCMonth() === month - 1 ? at : null;
+}
+
+/**
+ * Missed-order alerts skip orders placed more than this many days ago (owner,
+ * 2026-12-05: "skip orders delivered more than 7 days ago"; shipments take about
+ * 2-3 weeks and there is no delivery date, so ~30 days after ordering). Older
+ * orders were encoded before PDD Sync existed, usually without the order #.
+ */
+export const MISSING_ORDER_MAX_AGE_DAYS = 30;
+
+export function isTooOldForMissingAlert(platformOrderNo: string, now = Date.now()): boolean {
+  const placed = pddOrderPlacedAt(platformOrderNo);
+  if (!placed) return false;
+  return now - placed.getTime() > MISSING_ORDER_MAX_AGE_DAYS * 86_400_000;
+}

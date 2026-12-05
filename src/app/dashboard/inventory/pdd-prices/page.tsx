@@ -107,6 +107,7 @@ export default function PddPricesPage() {
     applyPrice,
     linkProduct,
     encodeMissingOrder,
+    linkMissingOrderToPo,
     dismissReview,
     searchProducts,
   } = usePddPriceReviews();
@@ -222,6 +223,7 @@ export default function PddPricesPage() {
                 busy={busyId === row.id}
                 onSearchProducts={searchProducts}
                 onEncodeOrder={encodeMissingOrder}
+                onLinkToPo={linkMissingOrderToPo}
                 onDismiss={dismissReview}
               />
             ))

@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
-import { CheckCircle2, Loader2, Package, PlusCircle, Search, X } from 'lucide-react';
+import { CheckCircle2, Link2, Loader2, Package, PlusCircle, Search, X } from 'lucide-react';
 import type { PddPriceReviewRow, UnboxSearchProduct } from '@/types';
 
 interface PddMissingOrderCardProps {
@@ -20,6 +20,8 @@ interface PddMissingOrderCardProps {
     unitCostPhp: number;
     updateSupplierPrice?: boolean;
   }) => Promise<unknown>;
+  /** The order is an open PO already encoded without the PDD order #: link, don't duplicate. */
+  onLinkToPo: (input: { reviewId: string; poId: string; productId: string }) => Promise<unknown>;
   onDismiss: (reviewId: string) => Promise<unknown>;
 }
 
@@ -28,6 +30,7 @@ export function PddMissingOrderCard({
   busy,
   onSearchProducts,
   onEncodeOrder,
+  onLinkToPo,
   onDismiss,
 }: PddMissingOrderCardProps) {
   const [query, setQuery] = useState('');
@@ -122,30 +125,44 @@ export function PddMissingOrderCard({
           </Button>
         </div>
 
-        {row.candidates && row.candidates.length > 0 && !selected && (
-          <div className="space-y-1">
-            <p className="text-[11px] font-medium text-indigo-700">Suggested CRM products:</p>
-            <div className="flex flex-wrap gap-1.5">
+        {row.candidates && row.candidates.length > 0 && (
+          <div className="space-y-1.5 rounded-lg border border-indigo-200 bg-white p-2.5">
+            <p className="text-[11px] font-medium text-indigo-800">
+              Already encoded? These open Pinduoduo POs have no PDD order # yet. If one of them is this
+              order, link it instead of encoding a second PO.
+            </p>
+            <div className="space-y-1">
               {row.candidates.map((c) => (
-                <button
+                <div
                   key={`${c.poId}-${c.productId}`}
-                  type="button"
-                  onClick={() =>
-                    setSelected({
-                      id: c.productId,
-                      name: c.productName,
-                      variantName: c.variantName,
-                      sku: null,
-                      imageUrl: null,
-                    })
-                  }
-                  className="text-left text-[11px] px-2.5 py-1 rounded-md border border-indigo-200 bg-white hover:bg-indigo-50"
+                  className="flex items-center justify-between gap-2 text-[11px] px-2 py-1.5 rounded-md border border-slate-200"
                 >
-                  {c.productName}
-                  {c.variantName ? ` [${c.variantName}]` : ''}
-                </button>
+                  <span className="min-w-0 truncate">
+                    <span className="font-medium">
+                      {c.productName}
+                      {c.variantName ? ` [${c.variantName}]` : ''}
+                    </span>
+                    <span className="text-muted-foreground">
+                      {' '}· PO #{c.poId.slice(0, 8).toUpperCase()} · {c.expectedQty} pcs
+                      {c.unitCostPhp > 0 ? ` · ₱${c.unitCostPhp}` : ''}
+                    </span>
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    className="h-7 text-[11px] shrink-0 border-indigo-300 text-indigo-800"
+                    onClick={() => onLinkToPo({ reviewId: row.id, poId: c.poId, productId: c.productId })}
+                  >
+                    <Link2 className="w-3.5 h-3.5 mr-1" /> Link to this PO
+                  </Button>
+                </div>
               ))}
             </div>
+            <p className="text-[10px] text-muted-foreground">
+              Not one of these? Search the product below and encode a new PO.
+            </p>
           </div>
         )}
 

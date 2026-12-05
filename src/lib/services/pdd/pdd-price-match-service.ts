@@ -1,5 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { CapturedPddOrder } from '@/types';
+import {
+  closeCancelledMissingPddOrder,
+  closeMissingPddOrderCoveredByPo,
+  queueMissingPddOrder,
+} from './pdd-missing-order-queue';
 
 const DEFAULT_FX_RATE = 8.2;
 
@@ -140,6 +145,8 @@ export async function learnAndCheckPddPrice(
     actorName: string;
     /** Cancelled or refunded on PDD: still learn the product link, but don't touch prices. */
     skipPricing?: boolean;
+    /** Cancelled / closed on PDD (a refund isn't): closes its missed-order alert. */
+    isCancelled?: boolean;
     chinaNos?: string[];
     phNos?: string[];
   }
@@ -157,6 +164,7 @@ export async function learnAndCheckPddPrice(
     pddSupplier,
     actorName,
     skipPricing = false,
+    isCancelled = false,
     chinaNos = [],
     phNos = [],
   } = params;
@@ -174,18 +182,6 @@ export async function learnAndCheckPddPrice(
   const nowIso = new Date().toISOString();
 
   if (matchedPos.length > 0) {
-    await supabase
-      .from('pdd_sync_price_reviews')
-      .update({
-        status: 'applied',
-        resolved_by_name: 'Auto-matched on sync',
-        resolved_at: nowIso,
-        updated_at: nowIso,
-      })
-      .eq('platform_order_no', order.platformOrderNo)
-      .eq('kind', 'missing_order')
-      .eq('status', 'pending');
-
     for (const po of matchedPos) {
       const { data: poItems } = await supabase
         .from('purchase_order_items')
@@ -268,6 +264,12 @@ export async function learnAndCheckPddPrice(
         }
       }
     }
+    // After the loop: a single-product PO has just taught the goods -> product link.
+    await closeMissingPddOrderCoveredByPo(
+      supabase,
+      { platformOrderNo: order.platformOrderNo, goodsId, skuId, poIds: matchedPos.map((p) => p.id) },
+      nowIso
+    );
     return {
       autoLearnedLinksCount,
       autoFilledPricesCount,
@@ -338,47 +340,32 @@ export async function learnAndCheckPddPrice(
     }
   }
 
-  // Queue missed / unencoded PDD order alert (never reopens dismissed/encoded rows)
-  if (!skipPricing) {
-    const { data: existingMissing } = await supabase
-      .from('pdd_sync_price_reviews')
-      .select('id, status')
-      .eq('platform_order_no', order.platformOrderNo)
-      .eq('pdd_sku_id', skuId)
-      .eq('kind', 'missing_order')
-      .maybeSingle();
-
-    const missingRow = {
-      platform_order_no: order.platformOrderNo,
-      pdd_goods_id: goodsId,
-      pdd_sku_id: skuId,
-      pdd_goods_name: order.itemTitle || null,
-      pdd_spec: order.spec || null,
-      pdd_thumb_url: order.thumbUrl || null,
-      qty,
-      unit_price_cny: unitCny,
-      total_amount_cny: totalCny,
-      fx_rate: fxRate,
-      unit_price_php: unitPhp,
-      product_id: linkedProductId,
-      china_tracking_nos: chinaNos,
-      ph_tracking_nos: phNos,
-      status_text: order.statusText || null,
-      kind: 'missing_order',
-      updated_at: nowIso,
-    };
-
-    if (!existingMissing) {
-      const { error: insErr } = await supabase
-        .from('pdd_sync_price_reviews')
-        .insert({ ...missingRow, status: 'pending' });
-      if (!insErr) newlyMissingOrdersCount += 1;
-    } else if (existingMissing.status === 'pending') {
-      await supabase
-        .from('pdd_sync_price_reviews')
-        .update(missingRow)
-        .eq('id', existingMissing.id);
-    }
+  // Missed / unencoded PDD order alert (pdd-missing-order-queue.ts). A refunded
+  // order still alerts (we keep the item), with what we paid as its cost.
+  if (isCancelled) {
+    await closeCancelledMissingPddOrder(supabase, order.platformOrderNo, nowIso);
+  } else {
+    newlyMissingOrdersCount += await queueMissingPddOrder(
+      supabase,
+      {
+        platformOrderNo: order.platformOrderNo,
+        goodsId,
+        skuId,
+        itemTitle: order.itemTitle || null,
+        spec: order.spec || null,
+        thumbUrl: order.thumbUrl || null,
+        qty,
+        unitCny,
+        totalCny,
+        fxRate,
+        unitPhp: priced.unitPhp,
+        linkedProductId,
+        chinaNos,
+        phNos,
+        statusText: order.statusText || null,
+      },
+      nowIso
+    );
   }
 
   // Brand-new / unmapped PDD item

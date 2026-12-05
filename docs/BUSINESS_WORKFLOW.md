@@ -92,6 +92,19 @@ Receipts:
   can either **Encode PO into CRM** in 1 tap (auto-creating `purchase_orders`,
   `purchase_order_items`, tracking stages, and `inbound_parcels`) or dismiss personal
   orders permanently (`Personal / Ignore`).
+  **Review fixes (2026-12-05, before the first sync):**
+  - **Already encoded? Link it.** Most PDD POs were encoded without the PDD order #, so a
+    "missed" order is often an open PO already. The card lists open Pinduoduo POs with no
+    order # (for the memorized product, or near the qty / price) with **Link to this PO**:
+    it puts the order # on that PO (tracking syncs from then on) instead of making a second
+    PO for the same goods. Encode only when none of them is this order.
+  - **Only recent orders alert.** PDD Sync sends no order or delivery date, so the age comes
+    from the order # (it starts with the order date, YYMMDD). Orders placed **more than 30
+    days ago** never raise a new alert (owner: "skip orders delivered more than 7 days ago";
+    shipments take about 2-3 weeks). Without this the first sync would flag every old order.
+  - **Cancelled on PDD closes the alert**; a **refunded** order still alerts (we keep the item).
+  - **An order with a 2nd item:** encoding it adds the item to the order's PO, never a
+    second PO, and a PO for the order closes only the alerts it covers.
   **Review fixes (same day, before the first sync):**
   - **A PH waybill doesn't mean J&T has it.** The consolidator gives the J&T 91… number
     when it bags the boxes in China, so it only proves "Dispatched from warehouse"

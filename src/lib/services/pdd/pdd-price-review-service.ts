@@ -24,7 +24,7 @@ export async function getPddPriceReviewOverview(
       .limit(120),
     supabase
       .from('purchase_order_items')
-      .select('po_id, product_id, expected_qty, unit_cost, products(name, variant_name), purchase_orders!inner(tracking_route, notes)')
+      .select('po_id, product_id, expected_qty, unit_cost, products(name, variant_name), purchase_orders!inner(tracking_route, notes, platform_order_no)')
       .eq('status', 'pending_receipt')
       .eq('purchase_orders.tracking_route', 'china_import')
       .limit(120),
@@ -32,9 +32,12 @@ export async function getPddPriceReviewOverview(
 
   if (error) throw error;
 
+  // Open PDD PO lines with no PDD order # yet: the only POs a synced order can be linked to.
+  const unlinkedPoIds = new Set<string>();
   const openPoCandidates: PddPriceCandidate[] = (openPos || [])
     .filter((r: any) => r.purchase_orders?.notes !== 'STAFF_DRAFT' && r.product_id)
     .map((r: any) => {
+      if (!String(r.purchase_orders?.platform_order_no || '').trim()) unlinkedPoIds.add(r.po_id);
       const p = Array.isArray(r.products) ? r.products[0] : r.products;
       return {
         productId: r.product_id,
@@ -49,8 +52,20 @@ export async function getPddPriceReviewOverview(
   const mapped: PddPriceReviewRow[] = (rows || []).map((r: any) => {
     const prod = Array.isArray(r.products) ? r.products[0] : r.products;
     const unitPhp = r.unit_price_php !== null ? Number(r.unit_price_php) : null;
+    // A missed order: unlinked POs for its memorized product, or near its qty / price when
+    // the product isn't known, so the owner links instead of encoding a 2nd PO (2026-12-05).
     const candidates =
-      (r.kind === 'unmatched_product' || (r.kind === 'missing_order' && !r.product_id))
+      r.kind === 'missing_order'
+        ? openPoCandidates
+            .filter((c) => unlinkedPoIds.has(c.poId))
+            .filter((c) =>
+              r.product_id
+                ? c.productId === r.product_id
+                : c.expectedQty === Number(r.qty || 1) ||
+                  (unitPhp && c.unitCostPhp > 0 && Math.abs(c.unitCostPhp - unitPhp) <= Math.max(30, unitPhp * 0.2))
+            )
+            .slice(0, 4)
+        : r.kind === 'unmatched_product'
         ? openPoCandidates
             .filter(
               (c) =>
@@ -139,6 +154,42 @@ export async function applyPriceReview(
     .eq('id', rev.id);
 }
 
+/**
+ * Puts a PDD order # on an open PO the owner picked, so its tracking syncs. Refuses
+ * a PO already linked to another PDD order; a PO with the same # is left as is.
+ */
+export async function attachPddOrderNoToPo(
+  supabase: SupabaseClient,
+  poId: string,
+  platformOrderNo: string,
+  actorName: string
+): Promise<void> {
+  const { data: po } = await supabase
+    .from('purchase_orders')
+    .select('id, platform_order_no')
+    .eq('id', poId)
+    .maybeSingle();
+  if (!po) throw new Error('That PO no longer exists.');
+  const existingNo = String(po.platform_order_no || '').trim();
+  if (existingNo && existingNo.toLowerCase() !== String(platformOrderNo).toLowerCase()) {
+    throw new Error(
+      `That PO is already linked to PDD order ${existingNo}. Search for the product instead of using the suggestion.`
+    );
+  }
+  if (existingNo) return;
+  const { error: poErr } = await supabase
+    .from('purchase_orders')
+    .update({ platform_order_no: platformOrderNo })
+    .eq('id', poId);
+  if (poErr) throw poErr;
+  await supabase.from('purchase_order_tracking_events').insert({
+    po_id: poId,
+    stage: 'note',
+    note: `Linked to PDD order ${platformOrderNo} from PDD Prices & Match`,
+    created_by_name: actorName,
+  });
+}
+
 export async function linkUnmatchedPddProduct(
   supabase: SupabaseClient,
   input: {
@@ -163,31 +214,7 @@ export async function linkUnmatchedPddProduct(
 
   // Check the PO first so nothing is saved when it belongs to another PDD order.
   if (input.poId) {
-    const { data: po } = await supabase
-      .from('purchase_orders')
-      .select('id, platform_order_no')
-      .eq('id', input.poId)
-      .maybeSingle();
-    if (!po) throw new Error('That PO no longer exists.');
-    const existingNo = String(po.platform_order_no || '').trim();
-    if (existingNo && existingNo.toLowerCase() !== String(rev.platform_order_no).toLowerCase()) {
-      throw new Error(
-        `That PO is already linked to PDD order ${existingNo}. Search for the product instead of using the suggestion.`
-      );
-    }
-    if (!existingNo) {
-      const { error: poErr } = await supabase
-        .from('purchase_orders')
-        .update({ platform_order_no: rev.platform_order_no })
-        .eq('id', input.poId);
-      if (poErr) throw poErr;
-      await supabase.from('purchase_order_tracking_events').insert({
-        po_id: input.poId,
-        stage: 'note',
-        note: `Linked to PDD order ${rev.platform_order_no} from PDD Prices & Match`,
-        created_by_name: input.actorName,
-      });
-    }
+    await attachPddOrderNoToPo(supabase, input.poId, rev.platform_order_no, input.actorName);
   }
 
   if (rev.pdd_goods_id) {

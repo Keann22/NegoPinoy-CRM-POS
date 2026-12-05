@@ -126,6 +126,7 @@ export async function syncCapturedPddOrders(
       actorName,
       // A cancelled or refunded order's price isn't what we paid for the goods.
       skipPricing: detected.isCancelled || detected.isRefunded,
+      isCancelled: detected.isCancelled,
       chinaNos,
       phNos: phEntries.map(([n]) => n),
     });

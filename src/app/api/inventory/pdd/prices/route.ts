@@ -8,7 +8,7 @@ import {
   getPddPriceReviewOverview,
   linkUnmatchedPddProduct,
 } from '@/lib/services/pdd/pdd-price-review-service';
-import { encodeMissingPddOrder } from '@/lib/services/pdd/pdd-missing-order-service';
+import { encodeMissingPddOrder, linkMissingPddOrderToPo } from '@/lib/services/pdd/pdd-missing-order-service';
 
 export const dynamic = 'force-dynamic';
 
@@ -81,6 +81,19 @@ export async function POST(req: Request) {
         qty: Number(body?.qty ?? 1),
         unitCostPhp: Number(body?.unitCostPhp ?? 0),
         updateSupplierPrice: Boolean(body?.updateSupplierPrice),
+        actorName: caller.editor.name,
+      });
+      return NextResponse.json(res);
+    }
+
+    if (action === 'link_missing_order') {
+      if (!body?.reviewId || !body?.poId || !body?.productId) {
+        return NextResponse.json({ error: 'Missing reviewId, poId or productId.' }, { status: 400 });
+      }
+      const res = await linkMissingPddOrderToPo(serviceSupabase, {
+        reviewId: String(body.reviewId),
+        poId: String(body.poId),
+        productId: String(body.productId),
         actorName: caller.editor.name,
       });
       return NextResponse.json(res);

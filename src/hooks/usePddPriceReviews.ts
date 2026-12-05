@@ -86,6 +86,12 @@ export function usePddPriceReviews() {
     [postAction]
   );
 
+  const linkMissingOrderToPo = useCallback(
+    (input: { reviewId: string; poId: string; productId: string }) =>
+      postAction(input.reviewId, { action: 'link_missing_order', ...input }),
+    [postAction]
+  );
+
   const dismissReview = useCallback(
     (reviewId: string) => postAction(reviewId, { action: 'dismiss_review', reviewId }),
     [postAction]
@@ -110,6 +116,7 @@ export function usePddPriceReviews() {
     applyPrice,
     linkProduct,
     encodeMissingOrder,
+    linkMissingOrderToPo,
     dismissReview,
     searchProducts,
   };

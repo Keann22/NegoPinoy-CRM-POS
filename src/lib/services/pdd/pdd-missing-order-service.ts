@@ -5,6 +5,7 @@ import {
   resolvePindoudouSupplier,
   updateProductSupplierPrice,
 } from './pdd-price-match-service';
+import { attachPddOrderNoToPo } from './pdd-price-review-service';
 import type { OwnerTodoItem } from '@/types/owner-todo.types';
 
 async function getOwnerAdminNames(supabase: SupabaseClient): Promise<string[]> {
@@ -74,121 +75,58 @@ export async function pddMissingOrdersTodoRow(
   };
 }
 
-export async function encodeMissingPddOrder(
-  supabase: SupabaseClient,
-  input: {
-    reviewId: string;
-    productId: string;
-    qty: number;
-    unitCostPhp: number;
-    updateSupplierPrice?: boolean;
-    actorName: string;
-  }
-) {
-  const { data: rev, error: revErr } = await supabase
+type MissingReviewRow = Record<string, any> & { id: string; platform_order_no: string };
+
+async function loadPendingMissingReview(supabase: SupabaseClient, reviewId: string): Promise<MissingReviewRow> {
+  const { data: rev, error } = await supabase
     .from('pdd_sync_price_reviews')
     .select('*')
-    .eq('id', input.reviewId)
+    .eq('id', reviewId)
     .single();
-  if (revErr || !rev) throw new Error('Missed order review row not found.');
+  if (error || !rev) throw new Error('Missed order review row not found.');
+  if (rev.kind !== 'missing_order') throw new Error('That review is not a missed PDD order.');
+  if (rev.status !== 'pending') throw new Error('This missed order was already handled. Refresh the page.');
+  return rev as MissingReviewRow;
+}
 
-  const qty = Math.max(1, Math.round(Number(input.qty || rev.qty || 1)));
-  const unitCostPhp = Math.max(0, Math.round(Number(input.unitCostPhp || 0) * 100) / 100);
-  const nowIso = new Date().toISOString();
+function trackingNosOf(rev: MissingReviewRow) {
+  return {
+    cnNos: (Array.isArray(rev.china_tracking_nos) ? rev.china_tracking_nos : []) as string[],
+    phNos: (Array.isArray(rev.ph_tracking_nos) ? rev.ph_tracking_nos : []) as string[],
+  };
+}
 
-  // Check if a non-STAFF_DRAFT PO already exists for this platform_order_no
-  const { data: existingPos } = await supabase
-    .from('purchase_orders')
-    .select('id, notes')
-    .eq('platform_order_no', rev.platform_order_no);
-  const existingPo = (existingPos || []).find((p: any) => p.notes !== 'STAFF_DRAFT');
-  if (existingPo) {
-    await supabase
-      .from('pdd_sync_price_reviews')
-      .update({
-        po_id: existingPo.id,
-        status: 'applied',
-        resolved_by_name: input.actorName,
-        resolved_at: nowIso,
-        updated_at: nowIso,
-      })
-      .eq('id', rev.id);
-    return { alreadyExists: true, poId: existingPo.id };
-  }
-
-  const pddSupplier = await resolvePindoudouSupplier(supabase);
-  const cnNos: string[] = Array.isArray(rev.china_tracking_nos) ? rev.china_tracking_nos : [];
-  const phNos: string[] = Array.isArray(rev.ph_tracking_nos) ? rev.ph_tracking_nos : [];
-  const detected = detectPddTrackingStage(
+async function learnProductLink(
+  supabase: SupabaseClient,
+  rev: MissingReviewRow,
+  productId: string,
+  unitCostPhp: number,
+  actorName: string,
+  nowIso: string
+) {
+  if (!rev.pdd_goods_id) return;
+  await supabase.from('pdd_product_links').upsert(
     {
-      platformOrderNo: rev.platform_order_no,
-      chinaTrackingNos: cnNos,
-      phTrackingNos: phNos,
-      statusText: rev.status_text || null,
+      pdd_goods_id: rev.pdd_goods_id,
+      pdd_sku_id: rev.pdd_sku_id || '',
+      pdd_goods_name: rev.pdd_goods_name,
+      pdd_spec: rev.pdd_spec,
+      pdd_thumb_url: rev.pdd_thumb_url,
+      product_id: productId,
+      last_unit_price_cny: rev.unit_price_cny,
+      last_unit_price_php: unitCostPhp > 0 ? unitCostPhp : rev.unit_price_php,
+      last_fx_rate: rev.fx_rate,
+      source: 'manual_match',
+      created_by_name: actorName,
+      updated_at: nowIso,
     },
-    phNos,
-    cnNos
+    { onConflict: 'pdd_goods_id,pdd_sku_id' }
   );
+}
 
-  const primaryTrack = phNos[0] || cnNos[0] || null;
-  const stage = detected.stage || 'ordered';
-
-  const { data: createdPo, error: poErr } = await supabase
-    .from('purchase_orders')
-    .insert({
-      status: 'pending_receipt',
-      tracking_route: 'china_import',
-      platform_order_no: rev.platform_order_no,
-      tracking_no: primaryTrack,
-      tracking_stage: stage,
-      tracking_stage_at: nowIso,
-      created_by: input.actorName,
-      notes: 'Encoded from PDD Sync missed order',
-    })
-    .select('id')
-    .single();
-  if (poErr || !createdPo) throw poErr || new Error('Failed to create PO');
-
-  const { data: createdPoItem, error: itemErr } = await supabase
-    .from('purchase_order_items')
-    .insert({
-      po_id: createdPo.id,
-      product_id: input.productId,
-      supplier_id: pddSupplier?.id || null,
-      expected_qty: qty,
-      received_qty: 0,
-      unit_cost: unitCostPhp,
-      status: 'pending_receipt',
-    })
-    .select('id')
-    .single();
-  if (itemErr) throw itemErr;
-
-  if (rev.pdd_goods_id) {
-    await supabase.from('pdd_product_links').upsert(
-      {
-        pdd_goods_id: rev.pdd_goods_id,
-        pdd_sku_id: rev.pdd_sku_id || '',
-        pdd_goods_name: rev.pdd_goods_name,
-        pdd_spec: rev.pdd_spec,
-        pdd_thumb_url: rev.pdd_thumb_url,
-        product_id: input.productId,
-        last_unit_price_cny: rev.unit_price_cny,
-        last_unit_price_php: unitCostPhp > 0 ? unitCostPhp : rev.unit_price_php,
-        last_fx_rate: rev.fx_rate,
-        source: 'manual_match',
-        created_by_name: input.actorName,
-        updated_at: nowIso,
-      },
-      { onConflict: 'pdd_goods_id,pdd_sku_id' }
-    );
-  }
-
-  if (input.updateSupplierPrice && unitCostPhp > 0 && pddSupplier) {
-    await updateProductSupplierPrice(supabase, input.productId, pddSupplier.id, pddSupplier.name, unitCostPhp);
-  }
-
-  // Hydrate inbound_packages / inbound_parcels / inbound_parcel_items for Scan-to-Unbox
+/** Same order through PDD Sync again: tracking stage + inbound_packages / parcels for Scan-to-Unbox. */
+async function syncReviewOrder(supabase: SupabaseClient, rev: MissingReviewRow, qty: number, actorName: string) {
+  const { cnNos, phNos } = trackingNosOf(rev);
   const { syncCapturedPddOrders } = await import('./pdd-extension-sync-service');
   await syncCapturedPddOrders(
     supabase,
@@ -205,14 +143,21 @@ export async function encodeMissingPddOrder(
         unitPriceCny: rev.unit_price_cny ? Number(rev.unit_price_cny) : null,
       },
     ],
-    input.actorName
+    actorName
   );
+}
 
+async function markMissingReviewDone(
+  supabase: SupabaseClient,
+  rev: MissingReviewRow,
+  input: { poId: string; poItemId: string | null; productId: string; actorName: string },
+  nowIso: string
+) {
   await supabase
     .from('pdd_sync_price_reviews')
     .update({
-      po_id: createdPo.id,
-      po_item_id: createdPoItem?.id || null,
+      po_id: input.poId,
+      po_item_id: input.poItemId,
       product_id: input.productId,
       status: 'applied',
       resolved_by_name: input.actorName,
@@ -236,6 +181,158 @@ export async function encodeMissingPddOrder(
       .eq('kind', 'unmatched_product')
       .eq('status', 'pending');
   }
+}
+
+/**
+ * The missed order is an open PO the owner already encoded without the PDD order #
+ * (a suggestion on the card). Puts the order # on that PO instead of making a
+ * second PO for the same goods (review fix 2026-12-05).
+ */
+export async function linkMissingPddOrderToPo(
+  supabase: SupabaseClient,
+  input: { reviewId: string; poId: string; productId: string; actorName: string }
+) {
+  const rev = await loadPendingMissingReview(supabase, input.reviewId);
+  const nowIso = new Date().toISOString();
+
+  const { data: poItem } = await supabase
+    .from('purchase_order_items')
+    .select('id, expected_qty, unit_cost')
+    .eq('po_id', input.poId)
+    .eq('product_id', input.productId)
+    .limit(1)
+    .maybeSingle();
+  if (!poItem) throw new Error('That PO no longer has this product. Search for the product instead.');
+
+  await attachPddOrderNoToPo(supabase, input.poId, rev.platform_order_no, input.actorName);
+  await learnProductLink(supabase, rev, input.productId, Number(poItem.unit_cost || 0), input.actorName, nowIso);
+  await markMissingReviewDone(
+    supabase,
+    rev,
+    { poId: input.poId, poItemId: poItem.id, productId: input.productId, actorName: input.actorName },
+    nowIso
+  );
+  await syncReviewOrder(supabase, rev, Math.max(1, Math.round(Number(poItem.expected_qty || rev.qty || 1))), input.actorName);
+  return { poId: input.poId };
+}
+
+export async function encodeMissingPddOrder(
+  supabase: SupabaseClient,
+  input: {
+    reviewId: string;
+    productId: string;
+    qty: number;
+    unitCostPhp: number;
+    updateSupplierPrice?: boolean;
+    actorName: string;
+  }
+) {
+  const rev = await loadPendingMissingReview(supabase, input.reviewId);
+  const qty = Math.max(1, Math.round(Number(input.qty || rev.qty || 1)));
+  const unitCostPhp = Math.max(0, Math.round(Number(input.unitCostPhp || 0) * 100) / 100);
+  const nowIso = new Date().toISOString();
+  const pddSupplier = await resolvePindoudouSupplier(supabase);
+
+  // A PO with this order # already exists (e.g. its other item was encoded first):
+  // add this item to it when it isn't on it yet, never a second PO.
+  const { data: existingPos } = await supabase
+    .from('purchase_orders')
+    .select('id, notes')
+    .eq('platform_order_no', rev.platform_order_no);
+  const existingPo = (existingPos || []).find((p: any) => p.notes !== 'STAFF_DRAFT');
+  if (existingPo) {
+    const { data: onPo } = await supabase
+      .from('purchase_order_items')
+      .select('id')
+      .eq('po_id', existingPo.id)
+      .eq('product_id', input.productId)
+      .limit(1)
+      .maybeSingle();
+    let poItemId: string | null = onPo?.id || null;
+    if (!poItemId) {
+      const { data: added, error: addErr } = await supabase
+        .from('purchase_order_items')
+        .insert({
+          po_id: existingPo.id,
+          product_id: input.productId,
+          supplier_id: pddSupplier?.id || null,
+          expected_qty: qty,
+          received_qty: 0,
+          unit_cost: unitCostPhp,
+          status: 'pending_receipt',
+        })
+        .select('id')
+        .single();
+      if (addErr) throw addErr;
+      poItemId = added?.id || null;
+    }
+    await learnProductLink(supabase, rev, input.productId, unitCostPhp, input.actorName, nowIso);
+    if (input.updateSupplierPrice && unitCostPhp > 0 && pddSupplier) {
+      await updateProductSupplierPrice(supabase, input.productId, pddSupplier.id, pddSupplier.name, unitCostPhp);
+    }
+    await markMissingReviewDone(
+      supabase,
+      rev,
+      { poId: existingPo.id, poItemId, productId: input.productId, actorName: input.actorName },
+      nowIso
+    );
+    return { alreadyExists: true, itemAdded: !onPo, poId: existingPo.id };
+  }
+
+  const { cnNos, phNos } = trackingNosOf(rev);
+  const detected = detectPddTrackingStage(
+    {
+      platformOrderNo: rev.platform_order_no,
+      chinaTrackingNos: cnNos,
+      phTrackingNos: phNos,
+      statusText: rev.status_text || null,
+    },
+    phNos,
+    cnNos
+  );
+
+  const { data: createdPo, error: poErr } = await supabase
+    .from('purchase_orders')
+    .insert({
+      status: 'pending_receipt',
+      tracking_route: 'china_import',
+      platform_order_no: rev.platform_order_no,
+      tracking_no: phNos[0] || cnNos[0] || null,
+      tracking_stage: detected.stage || 'ordered',
+      tracking_stage_at: nowIso,
+      created_by: input.actorName,
+      notes: 'Encoded from PDD Sync missed order',
+    })
+    .select('id')
+    .single();
+  if (poErr || !createdPo) throw poErr || new Error('Failed to create PO');
+
+  const { data: createdPoItem, error: itemErr } = await supabase
+    .from('purchase_order_items')
+    .insert({
+      po_id: createdPo.id,
+      product_id: input.productId,
+      supplier_id: pddSupplier?.id || null,
+      expected_qty: qty,
+      received_qty: 0,
+      unit_cost: unitCostPhp,
+      status: 'pending_receipt',
+    })
+    .select('id')
+    .single();
+  if (itemErr) throw itemErr;
+
+  await learnProductLink(supabase, rev, input.productId, unitCostPhp, input.actorName, nowIso);
+  if (input.updateSupplierPrice && unitCostPhp > 0 && pddSupplier) {
+    await updateProductSupplierPrice(supabase, input.productId, pddSupplier.id, pddSupplier.name, unitCostPhp);
+  }
+  await markMissingReviewDone(
+    supabase,
+    rev,
+    { poId: createdPo.id, poItemId: createdPoItem?.id || null, productId: input.productId, actorName: input.actorName },
+    nowIso
+  );
+  await syncReviewOrder(supabase, rev, qty, input.actorName);
 
   return { alreadyExists: false, poId: createdPo.id };
 }
