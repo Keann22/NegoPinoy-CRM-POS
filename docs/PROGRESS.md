@@ -96,6 +96,8 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **2026-12-05** PDD Sync v2 review fixes (Claude, 7343116): PH waybill = "Dispatched from warehouse" (not J&T), China-side 签收/派送 no longer mark Delivered, refunds keep tracking, warning notes once per PO, extension can't undo the CRM exchange rate (reload the extension), dismissed/applied price reviews stay closed, suggested PO gets the PDD order #. Rules in BUSINESS_WORKFLOW.md (PDD Sync v2).
+
 - **2026-12-05** Shelf counts no longer fill waiting orders' cost (Claude, review of 0e39947): removed the `backfillOrderItemCosts` call from `applyPhysicalShelfCount`. Extra pieces on a count usually belong to a purchase not recorded yet, and the backfill only fills lines at 0, so the guessed last-purchase cost blocked the real purchase / Encode Costs cost from reaching those orders (and a typo count could fill every waiting line). Still kept: the product's missing `initial_unit_cost` autofill and the cost on the count's movement row.
 
 - **2026-12-05** Autofill cost on physical shelf counts (Antigravity, 0e39947): updated `applyPhysicalShelfCount` in `src/lib/services/inventory/inventory-guardian-action-service.ts` to resolve missing `initial_unit_cost` via `suggestSupplierAndCost` + `applyProductCost`, stamp the resolved `unit_cost` on the `inventory_movements` adjustment row, and backfill waiting `order_items.cost_price_at_sale` via `backfillOrderItemCosts` when `discrepancy > 0` (without exposing supplier/cost to staff). Verified `npm run typecheck` and `npm run check:lines` (0 offenders).
