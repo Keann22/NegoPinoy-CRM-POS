@@ -8,7 +8,6 @@ import { recordGuardianMemory } from './inventory-guardian-memory-service';
 import { getUnpickedQtyForProduct, stockLevelForUnallocated } from './shelf-stock-service';
 import { setShelfStock } from './shelf-stock-ledger';
 import { suggestSupplierAndCost, applyProductCost } from '../purchase-repair-service';
-import { backfillOrderItemCosts } from '../cost-backfill-service';
 
 /**
  * Corrects physical shelf stock using an audited physical count.
@@ -79,14 +78,10 @@ export async function applyPhysicalShelfCount(
     unit_cost: resolvedUnitCost
   });
 
-  // 5a. If extra stock was found and we have a unit cost, backfill any waiting orders still at cost 0.
-  if (discrepancy > 0 && resolvedUnitCost > 0) {
-    try {
-      await backfillOrderItemCosts(supabase, productId, discrepancy, resolvedUnitCost);
-    } catch (e) {
-      console.error('Failed to backfill order item costs on physical shelf count:', e);
-    }
-  }
+  // Waiting order lines at cost 0 are deliberately NOT backfilled here. Extra pieces
+  // found on a count usually belong to a purchase not recorded yet, and the backfill
+  // only fills lines still at 0: a guessed cost now would block the real purchase /
+  // Encode Costs cost from ever reaching those orders (review 2026-12-05).
 
   // 5b. The count is what is on the shelf: set the stored shelf stock to it.
   try {
