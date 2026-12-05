@@ -19,6 +19,7 @@ import type { UnboxManifest } from '@/types';
 import type { InnerScanBanner } from '@/hooks/usePddUnbox';
 import { PddPhotoCaptureButton } from './PddPhotoCaptureButton';
 import { PddUnboxItemCard } from './PddUnboxItemCard';
+import { PlatformBadge } from './PlatformFilterPills';
 
 interface PddBagManifestViewProps {
   manifest: UnboxManifest;
@@ -73,6 +74,7 @@ export function PddBagManifestView({
     await onSubmitInnerCode(clean);
   };
 
+  const isShopee = manifest.package.platform === 'Shopee';
   const isClosed = manifest.package.status === 'completed' || manifest.package.status === 'discrepancy';
   const pendingParcelsCount = manifest.parcels.filter((p) =>
     p.items.some((i) => i.condition === 'pending')
@@ -82,26 +84,34 @@ export function PddBagManifestView({
 
   return (
     <div className="space-y-4">
-      <Card className="border-indigo-200 bg-indigo-50/40">
+      <Card className={isShopee ? 'border-orange-200 bg-orange-50/40' : 'border-indigo-200 bg-indigo-50/40'}>
         <CardContent className="p-3 sm:p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <div className="flex items-center gap-2">
-                <PackageOpen className="w-5 h-5 text-indigo-600" />
+              <div className="flex flex-wrap items-center gap-2">
+                <PackageOpen className={`w-5 h-5 ${isShopee ? 'text-orange-600' : 'text-indigo-600'}`} />
+                <PlatformBadge platform={manifest.package.platform} />
                 <span className="font-bold text-base">{manifest.package.phTrackingNo}</span>
                 <Badge variant="outline">{manifest.package.courier}</Badge>
+                {isShopee && (
+                  <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 text-[10px]">
+                    Direct to 3C
+                  </Badge>
+                )}
               </div>
               <p className="text-xs text-muted-foreground mt-0.5">
-                {totalBoxes} China box{totalBoxes === 1 ? '' : 'es'} linked · {scannedCount}/{totalBoxes} scanned
+                {isShopee
+                  ? `Receiving straight into 3C stock · ${totalBoxes} parcel${totalBoxes === 1 ? '' : 's'}`
+                  : `${totalBoxes} China box${totalBoxes === 1 ? '' : 'es'} linked · ${scannedCount}/${totalBoxes} scanned`}
                 {manifest.package.unboxedByName ? ` · Unboxed by ${manifest.package.unboxedByName}` : ''}
               </p>
             </div>
             <div className="flex gap-2">
               <Button type="button" variant="outline" size="sm" onClick={onOpenBind} className="h-10">
-                <Link2 className="w-4 h-4 mr-1" /> Link Box / PO
+                <Link2 className="w-4 h-4 mr-1" /> {isShopee ? 'Link PO / Product' : 'Link Box / PO'}
               </Button>
               <Button type="button" variant="ghost" size="sm" onClick={onSwitchBag} className="h-10">
-                Switch Bag
+                Switch
               </Button>
             </div>
           </div>
@@ -142,6 +152,7 @@ export function PddBagManifestView({
         </div>
       )}
 
+      {!isShopee && (
       <Card className="border-slate-200">
         <CardContent className="p-3">
           <form onSubmit={handleInnerFormSubmit} className="flex gap-2">
@@ -170,6 +181,7 @@ export function PddBagManifestView({
           </form>
         </CardContent>
       </Card>
+      )}
 
       {manifest.parcels.length === 0 ? (
         <Card>
@@ -309,7 +321,11 @@ export function PddBagManifestView({
                 }
               >
                 <PackageCheck className="w-5 h-5 mr-2" />
-                {isClosed ? 'Update Bag Status (after changes)' : 'Complete Bag Unbox'}
+                {isClosed
+                  ? 'Update Status (after changes)'
+                  : isShopee
+                    ? 'Complete Shopee Unbox (Receive into 3C)'
+                    : 'Complete Bag Unbox'}
               </Button>
             )}
             {manifest.package.handoffStatus === 'ready_for_3c' && (
@@ -332,7 +348,7 @@ export function PddBagManifestView({
         </Card>
       )}
 
-      {manifest.package.status !== 'completed' && (
+      {!isShopee && manifest.package.status !== 'completed' && (
         <div className="sticky bottom-2 z-20 bg-white/95 backdrop-blur border border-slate-200 shadow-lg rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs font-semibold text-slate-700 px-1">
             Scanned {scannedCount} / {totalBoxes} box{totalBoxes === 1 ? '' : 'es'}

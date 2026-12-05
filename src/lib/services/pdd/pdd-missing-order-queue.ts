@@ -1,5 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isTooOldForMissingAlert } from '@/lib/pdd-status-mapper';
+import { isTooOldForMissingShopeeAlert } from '@/lib/shopee-status-mapper';
+import type { OnlinePlatform } from '@/types';
 
 /**
  * Missed / unencoded PDD order rows (pdd_sync_price_reviews, kind 'missing_order').
@@ -11,6 +13,7 @@ import { isTooOldForMissingAlert } from '@/lib/pdd-status-mapper';
  */
 
 type MissingRowInput = {
+  platform?: OnlinePlatform;
   platformOrderNo: string;
   goodsId: string | null;
   skuId: string;
@@ -26,6 +29,7 @@ type MissingRowInput = {
   chinaNos: string[];
   phNos: string[];
   statusText: string | null;
+  orderPlacedAt?: string | null;
 };
 
 /** Queues (or refreshes) the alert. Returns 1 when a new alert was created. */
@@ -34,9 +38,11 @@ export async function queueMissingPddOrder(
   input: MissingRowInput,
   nowIso: string
 ): Promise<number> {
+  const platform: OnlinePlatform = input.platform || 'Pinduoduo';
   const { data: existing } = await supabase
     .from('pdd_sync_price_reviews')
     .select('id, status')
+    .eq('platform', platform)
     .eq('platform_order_no', input.platformOrderNo)
     .eq('pdd_sku_id', input.skuId)
     .eq('kind', 'missing_order')
@@ -45,9 +51,14 @@ export async function queueMissingPddOrder(
   // Never reopens a dismissed / encoded / linked row.
   if (existing && existing.status !== 'pending') return 0;
   // A brand-new alert only for recent orders; an open one keeps updating.
-  if (!existing && isTooOldForMissingAlert(input.platformOrderNo)) return 0;
+  const tooOld =
+    platform === 'Shopee'
+      ? isTooOldForMissingShopeeAlert(input.platformOrderNo, input.orderPlacedAt)
+      : isTooOldForMissingAlert(input.platformOrderNo);
+  if (!existing && tooOld) return 0;
 
   const row = {
+    platform,
     platform_order_no: input.platformOrderNo,
     pdd_goods_id: input.goodsId,
     pdd_sku_id: input.skuId,
@@ -63,6 +74,7 @@ export async function queueMissingPddOrder(
     china_tracking_nos: input.chinaNos,
     ph_tracking_nos: input.phNos,
     status_text: input.statusText,
+    order_placed_at: input.orderPlacedAt || null,
     kind: 'missing_order',
     updated_at: nowIso,
   };
@@ -75,20 +87,22 @@ export async function queueMissingPddOrder(
   return error ? 0 : 1;
 }
 
-/** The order was cancelled on PDD: nothing to encode, so its open alerts close. */
+/** The order was cancelled on the platform: nothing to encode, so its open alerts close. */
 export async function closeCancelledMissingPddOrder(
   supabase: SupabaseClient,
   platformOrderNo: string,
-  nowIso: string
+  nowIso: string,
+  platform: OnlinePlatform = 'Pinduoduo'
 ): Promise<void> {
   await supabase
     .from('pdd_sync_price_reviews')
     .update({
       status: 'dismissed',
-      resolved_by_name: 'Cancelled on PDD',
+      resolved_by_name: `Cancelled on ${platform === 'Shopee' ? 'Shopee' : 'PDD'}`,
       resolved_at: nowIso,
       updated_at: nowIso,
     })
+    .eq('platform', platform)
     .eq('platform_order_no', platformOrderNo)
     .eq('kind', 'missing_order')
     .eq('status', 'pending');
@@ -103,12 +117,20 @@ export async function closeCancelledMissingPddOrder(
  */
 export async function closeMissingPddOrderCoveredByPo(
   supabase: SupabaseClient,
-  input: { platformOrderNo: string; goodsId: string | null; skuId: string; poIds: string[] },
+  input: {
+    platform?: OnlinePlatform;
+    platformOrderNo: string;
+    goodsId: string | null;
+    skuId: string;
+    poIds: string[];
+  },
   nowIso: string
 ): Promise<void> {
+  const platform: OnlinePlatform = input.platform || 'Pinduoduo';
   const { data: openRows } = await supabase
     .from('pdd_sync_price_reviews')
     .select('id, pdd_sku_id, product_id')
+    .eq('platform', platform)
     .eq('platform_order_no', input.platformOrderNo)
     .eq('kind', 'missing_order')
     .eq('status', 'pending');
@@ -121,6 +143,7 @@ export async function closeMissingPddOrderCoveredByPo(
     const { data: link } = await supabase
       .from('pdd_product_links')
       .select('product_id')
+      .eq('platform', platform)
       .eq('pdd_goods_id', input.goodsId)
       .eq('pdd_sku_id', input.skuId)
       .maybeSingle();

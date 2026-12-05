@@ -64,6 +64,7 @@ export async function listPddDisputes(supabase: SupabaseClient): Promise<{
 
     return {
       id: row.id,
+      platform: row.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo',
       orderIssueId: row.order_issue_id || null,
       poId: row.po_id || null,
       poItemId: row.po_item_id || null,
@@ -163,25 +164,31 @@ export async function pddDisputesTodoRow(
 ): Promise<OwnerTodoItem | null> {
   const { data, error } = await supabase
     .from('pdd_dispute_claims')
-    .select('id, estimated_loss_php, dispute_deadline_at')
+    .select('id, platform, estimated_loss_php, dispute_deadline_at')
     .in('status', OPEN_STATUSES);
 
   if (error) throw error;
-  const rows = (data || []) as { id: string; estimated_loss_php: number; dispute_deadline_at: string }[];
+  const rows = (data || []) as {
+    id: string;
+    platform: string | null;
+    estimated_loss_php: number;
+    dispute_deadline_at: string;
+  }[];
   if (rows.length === 0) return null;
 
   const urgent = rows.filter((r) => (new Date(r.dispute_deadline_at).getTime() - now) / 3600000 < 48).length;
   const amount = rows.reduce((s, r) => s + Number(r.estimated_loss_php || 0), 0);
   const peso = `₱${Math.round(amount).toLocaleString('en-PH')}`;
+  const hasShopee = rows.some((r) => r.platform === 'Shopee');
 
   return {
     key: 'pdd_disputes',
-    title: 'File Pinduoduo refund claims',
+    title: hasShopee ? 'File online refund claims' : 'File Pinduoduo refund claims',
     detail: `${rows.length} open claim${rows.length === 1 ? '' : 's'} (${peso} at risk)${urgent > 0 ? ` — ${urgent} urgent (< 48h to 7-day deadline)` : ''}.`,
     count: rows.length,
     amount,
     level: urgent > 0 ? 'red' : 'amber',
     href: '/dashboard/inventory/pdd-disputes',
-    actionLabel: 'Open PDD Refund Guard',
+    actionLabel: hasShopee ? 'Open Refund Guard' : 'Open PDD Refund Guard',
   };
 }

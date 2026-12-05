@@ -57,9 +57,9 @@ export async function searchBindablePos(
       purchase_orders!inner(id, created_at, notes, tracking_route, tracking_no, platform_order_no)
     `)
     .eq('status', 'pending_receipt')
-    .eq('purchase_orders.tracking_route', 'china_import')
+    .in('purchase_orders.tracking_route', ['china_import', 'local'])
     .order('created_at', { ascending: false })
-    .limit(200);
+    .limit(250);
 
   if (error) throw error;
 
@@ -81,6 +81,7 @@ export async function searchBindablePos(
     const cur: UnboxBindablePo & { names: string[] } = byPo.get(po.id) || {
       poId: po.id,
       createdAt: po.created_at,
+      platform: po.tracking_route === 'local' ? 'Shopee' : 'Pinduoduo',
       trackingNo: po.tracking_no || null,
       platformOrderNo: isManagement ? (po.platform_order_no || null) : null,
       supplierName: isManagement ? (sup?.name || null) : null,
@@ -97,6 +98,7 @@ export async function searchBindablePos(
     .map((p) => ({
       poId: p.poId,
       createdAt: p.createdAt,
+      platform: p.platform,
       trackingNo: p.trackingNo,
       platformOrderNo: p.platformOrderNo,
       supplierName: p.supplierName,
@@ -285,7 +287,7 @@ export async function findOpenPoMatchesForProduct(
     `)
     .eq('status', 'pending_receipt')
     .eq('product_id', productId)
-    .eq('purchase_orders.tracking_route', 'china_import')
+    .in('purchase_orders.tracking_route', ['china_import', 'local'])
     .order('created_at', { ascending: true })
     .limit(20);
 

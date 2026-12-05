@@ -1,12 +1,20 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { CapturedPddOrder } from '@/types';
 import {
+  getSupplierUnitCostFromJson,
+  queuePriceReview,
+  resolvePlatformSupplier,
+  updateProductSupplierPrice,
+} from './platform-sync-helpers';
+import {
   closeCancelledMissingPddOrder,
   closeMissingPddOrderCoveredByPo,
   queueMissingPddOrder,
 } from './pdd-missing-order-queue';
 
 const DEFAULT_FX_RATE = 8.2;
+
+export { updateProductSupplierPrice };
 
 export async function getPddFxRate(supabase: SupabaseClient): Promise<number> {
   const { data } = await supabase
@@ -43,53 +51,7 @@ export async function setPddFxRate(
 export async function resolvePindoudouSupplier(
   supabase: SupabaseClient
 ): Promise<{ id: string; name: string } | null> {
-  const { data } = await supabase
-    .from('suppliers')
-    .select('id, name')
-    .or('name.ilike.%pindou%,name.ilike.%pinduoduo%')
-    .limit(1)
-    .maybeSingle();
-  return data ? { id: data.id, name: data.name } : null;
-}
-
-function getSupplierUnitCostFromJson(
-  supplierPricing: unknown,
-  supplierId: string | null
-): number | null {
-  if (!Array.isArray(supplierPricing)) return null;
-  const entry = supplierPricing.find((sp: any) =>
-    supplierId ? sp?.supplierId === supplierId : /pindou/i.test(String(sp?.supplierName || ''))
-  );
-  if (!entry) return null;
-  const n = Number(entry.unitCost);
-  return Number.isFinite(n) && n > 0 ? n : 0;
-}
-
-export async function updateProductSupplierPrice(
-  supabase: SupabaseClient,
-  productId: string,
-  supplierId: string | null,
-  supplierName: string,
-  unitCostPhp: number
-) {
-  if (!supplierId || !(unitCostPhp > 0)) return;
-  const { data: prod } = await supabase
-    .from('products')
-    .select('supplier_pricing')
-    .eq('id', productId)
-    .maybeSingle();
-  const pricing: any[] = Array.isArray(prod?.supplier_pricing) ? [...prod.supplier_pricing] : [];
-  const idx = pricing.findIndex((sp) => sp?.supplierId === supplierId);
-  if (idx >= 0) {
-    pricing[idx] = { ...pricing[idx], supplierName, unitCost: unitCostPhp };
-  } else {
-    pricing.push({ supplierId, supplierName, unitCost: unitCostPhp });
-  }
-  const { error } = await supabase
-    .from('products')
-    .update({ supplier_pricing: pricing })
-    .eq('id', productId);
-  if (error) throw error;
+  return resolvePlatformSupplier(supabase, 'Pinduoduo');
 }
 
 function computeOrderCnyAndPhp(order: CapturedPddOrder, fxRate: number) {
@@ -107,32 +69,6 @@ function computeOrderCnyAndPhp(order: CapturedPddOrder, fxRate: number) {
     totalCny: totalCny > 0 ? Math.round(totalCny * 100) / 100 : null,
     unitPhp,
   };
-}
-
-/**
- * Add or refresh a review row without reopening one the owner already closed.
- * The sync runs on every PDD page view, so a plain upsert with status 'pending'
- * brought back reviews the owner had dismissed ("keep CRM price"), applied with
- * their own ₱ amount, or matched. Returns true when the row is (still) pending.
- */
-async function queuePriceReview(
-  supabase: SupabaseClient,
-  row: Record<string, unknown> & { platform_order_no: string; pdd_sku_id: string; kind: string }
-): Promise<boolean> {
-  const { data: existing } = await supabase
-    .from('pdd_sync_price_reviews')
-    .select('id, status')
-    .eq('platform_order_no', row.platform_order_no)
-    .eq('pdd_sku_id', row.pdd_sku_id)
-    .eq('kind', row.kind)
-    .maybeSingle();
-  if (existing && existing.status !== 'pending') return false;
-  if (existing) {
-    await supabase.from('pdd_sync_price_reviews').update(row).eq('id', existing.id);
-    return true;
-  }
-  const { error } = await supabase.from('pdd_sync_price_reviews').insert({ ...row, status: 'pending' });
-  return !error;
 }
 
 export async function learnAndCheckPddPrice(
@@ -200,12 +136,14 @@ export async function learnAndCheckPddPrice(
         const { data: existingLink } = await supabase
           .from('pdd_product_links')
           .select('id')
+          .eq('platform', 'Pinduoduo')
           .eq('pdd_goods_id', goodsId)
           .eq('pdd_sku_id', skuId)
           .maybeSingle();
 
         await supabase.from('pdd_product_links').upsert(
           {
+            platform: 'Pinduoduo',
             pdd_goods_id: goodsId,
             pdd_sku_id: skuId,
             pdd_goods_name: order.itemTitle || null,
@@ -218,7 +156,7 @@ export async function learnAndCheckPddPrice(
             created_by_name: actorName,
             updated_at: nowIso,
           },
-          { onConflict: 'pdd_goods_id,pdd_sku_id' }
+          { onConflict: 'platform,pdd_goods_id,pdd_sku_id' }
         );
         if (!existingLink) autoLearnedLinksCount += 1;
       }
@@ -285,6 +223,7 @@ export async function learnAndCheckPddPrice(
     const { data: exactLink } = await supabase
       .from('pdd_product_links')
       .select('product_id')
+      .eq('platform', 'Pinduoduo')
       .eq('pdd_goods_id', goodsId)
       .eq('pdd_sku_id', skuId)
       .maybeSingle();
@@ -294,6 +233,7 @@ export async function learnAndCheckPddPrice(
       const { data: fallbackLink } = await supabase
         .from('pdd_product_links')
         .select('product_id')
+        .eq('platform', 'Pinduoduo')
         .eq('pdd_goods_id', goodsId)
         .eq('pdd_sku_id', '')
         .maybeSingle();

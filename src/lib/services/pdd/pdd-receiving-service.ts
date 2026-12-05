@@ -3,8 +3,8 @@ import type { Editor } from '@/lib/services/receipt-correction-service';
 import { getRecentPickerCounts } from '@/lib/services/inventory/picker-shelf-guard-service';
 import { getReservations } from '@/lib/services/inventory/reservation-service';
 import { leafVariantsOf, splitLineOntoVariants, type VariantCount } from '@/lib/services/variant-receive-service';
-import { getAdminAndInventoryLeadNames, resolveRecipientNames, fanOutStaffNotifications } from '@/lib/services/staff-message-service';
 import { warehouseLabel } from '@/lib/warehouse-labels';
+import { completePackageUnbox, transferPackage4aTo3c } from './pdd-package-completion-service';
 import {
   addUnlinkedProductToPackage,
   findOpenPoMatchesForProduct,
@@ -27,9 +27,10 @@ import type {
 } from '@/types';
 
 export {
-  addUnlinkedProductToPackage, findOpenPoMatchesForProduct, logExtraUnlinkedParcel,
-  receiveProductOntoOpenPo, receiveSplitBoxOntoBagItem, scanInnerParcelInPackage,
-  searchBindablePos, searchReceivableProducts, signUnboxPaths, uploadUnboxPhoto,
+  addUnlinkedProductToPackage, completePackageUnbox, findOpenPoMatchesForProduct,
+  logExtraUnlinkedParcel, receiveProductOntoOpenPo, receiveSplitBoxOntoBagItem,
+  scanInnerParcelInPackage, searchBindablePos, searchReceivableProducts,
+  signUnboxPaths, transferPackage4aTo3c, uploadUnboxPhoto,
 };
 
 export async function getUnboxOverview(
@@ -41,7 +42,7 @@ export async function getUnboxOverview(
   bindablePos: UnboxBindablePo[];
 }> {
   const pkgCols =
-    'id, ph_tracking_no, courier, status, warehouse_id, handoff_status, transferred_to_3c_at, transferred_to_3c_by_name, delivered_at, unboxed_at, unboxed_by_name, completed_at';
+    'id, ph_tracking_no, courier, platform, status, warehouse_id, handoff_status, transferred_to_3c_at, transferred_to_3c_by_name, delivered_at, unboxed_at, unboxed_by_name, completed_at';
   const [
     { data: readyPkgs, error: readyErr },
     { data: recentPkgs, error: recentErr },
@@ -136,6 +137,7 @@ export async function getUnboxOverview(
       id: pkg.id,
       phTrackingNo: pkg.ph_tracking_no,
       courier: pkg.courier,
+      platform: pkg.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo',
       status: pkg.status,
       warehouseId: pkg.warehouse_id,
       warehouseCode: pkg.warehouse_id ? whCodeById.get(pkg.warehouse_id) || null : null,
@@ -252,6 +254,7 @@ export async function lookupOrStartPackageUnbox(
       id: raw.package.id,
       phTrackingNo: raw.package.ph_tracking_no,
       courier: raw.package.courier,
+      platform: raw.package.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo',
       status: raw.package.status,
       warehouseId: raw.package.warehouse_id || null,
       warehouseCode: whRes?.data?.code || null,
@@ -376,54 +379,4 @@ export async function reconcileParcelItem(
   });
   if (error) throw error;
   return data;
-}
-
-export async function completePackageUnbox(
-  supabase: SupabaseClient,
-  input: { packageId: string; notes?: string | null },
-  editor: Editor
-) {
-  const { data, error } = await supabase.rpc('complete_package_unbox', {
-    p_package_id: input.packageId,
-    p_staff_name: editor.name,
-    p_notes: input.notes || null,
-  });
-  if (error) throw error;
-
-  const result = data as {
-    package_id: string;
-    status: string;
-    missing_parcels_count: number;
-    short_lines_count?: number;
-    created_claim_ids: string[];
-  };
-  // Only when this Complete opened new claims: tapping Complete again on a bag that
-  // already has claims must not ring the owners' bell again.
-  if ((result.created_claim_ids || []).length > 0) {
-    const recipients = resolveRecipientNames(await getAdminAndInventoryLeadNames(supabase), editor.name);
-    if (recipients.length > 0) {
-      await fanOutStaffNotifications(supabase, recipients, {
-        senderName: editor.name,
-        title: 'PDD Unbox Discrepancy Flagged',
-        message: result.missing_parcels_count > 0
-          ? `${result.missing_parcels_count} parcel(s) missing from PH bag — 7-day Refund Guard claim opened.`
-          : 'Unbox completed with shortage/damage — check PDD Refund Guard.',
-        link: '/dashboard/inventory/pdd-disputes',
-      }).catch((e) => console.error('PDD unbox notification failed:', e));
-    }
-  }
-  return result;
-}
-
-export async function transferPackage4aTo3c(
-  supabase: SupabaseClient,
-  packageId: string,
-  editor: Editor
-) {
-  const { data, error } = await supabase.rpc('transfer_package_4a_to_3c', {
-    p_package_id: packageId,
-    p_staff_name: editor.name,
-  });
-  if (error) throw error;
-  return data as { package_id: string; transfer_id: string | null; total_pieces: number; item_count: number };
 }

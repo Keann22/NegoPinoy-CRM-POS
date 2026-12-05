@@ -135,7 +135,7 @@ export function buildDashboardNavLinks(opts: {
       { href: '/dashboard/inventory/audit', label: 'Out of Stock Audit', icon: ListChecks },
       { href: '/dashboard/inventory/transfers', label: '3C ⇄ 4A Transfers', icon: ArrowRightLeft },
       { href: '/dashboard/inventory/receive', label: 'Receiving', icon: Truck },
-      { href: '/dashboard/inventory/pdd-unbox', label: 'PDD Scan-to-Unbox', icon: Package },
+      { href: '/dashboard/inventory/pdd-unbox', label: 'Scan-to-Unbox (PDD/Shopee)', icon: Package },
       { href: '/dashboard/inventory/restock', label: 'Restock / Purchase', icon: ArrowDownUp },
       { href: '/dashboard/inventory/batches', label: 'Stock Batch List', icon: ListChecks },
       { href: '/dashboard/inventory/movements', label: 'Inventory History', icon: History },
@@ -151,9 +151,9 @@ export function buildDashboardNavLinks(opts: {
         { href: '/dashboard/inventory/purchases-receipts', label: 'Purchases & Receipts', icon: Receipt }
       );
       inventorySubItems.push(
-        { href: '/dashboard/inventory/pdd-disputes', label: 'PDD Refund Guard', icon: ShieldAlert },
-        { href: '/dashboard/inventory/pdd-aging', label: 'PDD Aging Radar', icon: Clock },
-        { href: '/dashboard/inventory/pdd-prices', label: 'PDD Prices & Match', icon: Tag },
+        { href: '/dashboard/inventory/pdd-disputes', label: 'Refund Guard (PDD/Shopee)', icon: ShieldAlert },
+        { href: '/dashboard/inventory/pdd-aging', label: 'Aging Radar (PDD/Shopee)', icon: Clock },
+        { href: '/dashboard/inventory/pdd-prices', label: 'Prices & Match (PDD/Shopee)', icon: Tag },
         { href: '/dashboard/inventory/pending-costs', label: 'Encode Costs', icon: PhilippinePeso }
       );
     }

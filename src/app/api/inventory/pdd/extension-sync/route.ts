@@ -42,6 +42,7 @@ export async function POST(req: Request) {
     }
 
     const orders: CapturedPddOrder[] = rawOrders.map((o: any) => ({
+      platform: o?.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo',
       platformOrderNo: String(o?.platformOrderNo || '').trim(),
       chinaTrackingNos: Array.isArray(o?.chinaTrackingNos) ? o.chinaTrackingNos.map(String) : [],
       phTrackingNos: Array.isArray(o?.phTrackingNos) ? o.phTrackingNos.map(String) : [],
@@ -50,6 +51,7 @@ export async function POST(req: Request) {
       itemTitle: o?.itemTitle ? String(o.itemTitle) : null,
       isDelivered: Boolean(o?.isDelivered),
       deliveredAt: o?.deliveredAt ? String(o.deliveredAt) : null,
+      orderPlacedAt: o?.orderPlacedAt ? String(o.orderPlacedAt) : null,
       latestEvent: o?.latestEvent ? String(o.latestEvent) : null,
       goodsId: o?.goodsId ? String(o.goodsId) : null,
       skuId: o?.skuId ? String(o.skuId) : null,
@@ -58,6 +60,8 @@ export async function POST(req: Request) {
       qty: o?.qty !== undefined && o?.qty !== null ? Number(o.qty) : null,
       unitPriceCny: o?.unitPriceCny !== undefined && o?.unitPriceCny !== null ? Number(o.unitPriceCny) : null,
       totalAmountCny: o?.totalAmountCny !== undefined && o?.totalAmountCny !== null ? Number(o.totalAmountCny) : null,
+      unitPricePhp: o?.unitPricePhp !== undefined && o?.unitPricePhp !== null ? Number(o.unitPricePhp) : null,
+      totalAmountPhp: o?.totalAmountPhp !== undefined && o?.totalAmountPhp !== null ? Number(o.totalAmountPhp) : null,
       traceEvents: Array.isArray(o?.traceEvents) ? o.traceEvents.map(String) : [],
       isCancelledOrRefunded: Boolean(o?.isCancelledOrRefunded),
     }));

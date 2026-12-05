@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { CheckCircle2, Link2, Loader2, Package, PlusCircle, Search, X } from 'lucide-react';
+import { PlatformBadge } from './PlatformFilterPills';
 import type { PddPriceReviewRow, UnboxSearchProduct } from '@/types';
 
 interface PddMissingOrderCardProps {
@@ -92,17 +93,22 @@ export function PddMissingOrderCard({
             )}
             <div className="min-w-0 space-y-1">
               <p className="text-sm font-bold text-slate-900 line-clamp-2">
-                {row.pddGoodsName || 'Missed PDD Order'}
+                {row.pddGoodsName || (row.platform === 'Shopee' ? 'Missed Shopee Order' : 'Missed PDD Order')}
               </p>
               <div className="flex flex-wrap gap-1.5 text-[11px]">
+                <PlatformBadge platform={row.platform} />
                 <Badge variant="outline" className="bg-white">Order: {row.platformOrderNo}</Badge>
                 {row.statusText && <Badge variant="secondary">{row.statusText}</Badge>}
                 {row.pddSpec && <Badge variant="outline">{row.pddSpec}</Badge>}
-                {row.unitPriceCny && (
+                {row.unitPriceCny ? (
                   <Badge className="bg-indigo-50 text-indigo-800 border-indigo-200">
                     ¥{row.unitPriceCny} → ₱{row.unitPricePhp}
                   </Badge>
-                )}
+                ) : row.unitPricePhp ? (
+                  <Badge className="bg-orange-50 text-orange-800 border-orange-200">
+                    ₱{row.unitPricePhp}
+                  </Badge>
+                ) : null}
               </div>
               {(row.chinaTrackingNos?.length || row.phTrackingNos?.length) ? (
                 <p className="text-[11px] text-muted-foreground">
@@ -128,7 +134,7 @@ export function PddMissingOrderCard({
         {row.candidates && row.candidates.length > 0 && (
           <div className="space-y-1.5 rounded-lg border border-indigo-200 bg-white p-2.5">
             <p className="text-[11px] font-medium text-indigo-800">
-              Already encoded? These open Pinduoduo POs have no PDD order # yet. If one of them is this
+              Already encoded? These open {row.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo'} POs have no order # yet. If one of them is this
               order, link it instead of encoding a second PO.
             </p>
             <div className="space-y-1">
@@ -211,7 +217,7 @@ export function PddMissingOrderCard({
                   checked={updateSupplierPrice}
                   onCheckedChange={(v) => setUpdateSupplierPrice(Boolean(v))}
                 />
-                <span>Update Pindoudou price in Sheet</span>
+                <span>Update {row.platform === 'Shopee' ? 'Shopee' : 'Pindoudou'} price in Sheet</span>
               </label>
             </div>
 

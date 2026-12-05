@@ -1,12 +1,14 @@
 {
   "manifest_version": 3,
-  "name": "NegoPinoy PDD Order Sync",
-  "version": "1.0.0",
-  "description": "Passively captures Pinduoduo Order #s, split China tracking numbers, and merged PH waybills while you browse and syncs them to NegoPinoy CRM.",
+  "name": "NegoPinoy PDD & Shopee Sync",
+  "version": "2.0.0",
+  "description": "Passively captures Pinduoduo and Shopee PH Order #s, tracking numbers, status, and prices while you browse and syncs them to NegoPinoy CRM.",
   "permissions": ["storage", "tabs", "scripting"],
   "host_permissions": [
     "https://*.yangkeduo.com/*",
     "https://*.pinduoduo.com/*",
+    "https://shopee.ph/*",
+    "https://*.shopee.ph/*",
     "http://localhost:9002/*",
     "https://*.vercel.app/*",
     "https://*/*"
@@ -16,7 +18,7 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "NegoPinoy PDD Order Sync"
+    "default_title": "NegoPinoy PDD & Shopee Sync"
   },
   "content_scripts": [
     {
@@ -26,7 +28,18 @@
       "world": "MAIN"
     },
     {
-      "matches": ["https://*.yangkeduo.com/*", "https://*.pinduoduo.com/*"],
+      "matches": ["https://shopee.ph/*", "https://*.shopee.ph/*"],
+      "js": ["shopee-page-hook.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://*.yangkeduo.com/*",
+        "https://*.pinduoduo.com/*",
+        "https://shopee.ph/*",
+        "https://*.shopee.ph/*"
+      ],
       "js": ["pdd-content.js"],
       "run_at": "document_start"
     }

@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Link2, Loader2, Package, Search, X } from 'lucide-react';
+import { PlatformBadge } from './PlatformFilterPills';
 import type { PddPriceReviewRow, UnboxSearchProduct } from '@/types';
 
 interface PddUnmatchedProductCardProps {
@@ -78,19 +79,24 @@ export function PddUnmatchedProductCard({
             )}
             <div className="min-w-0 space-y-1">
               <p className="text-sm font-semibold text-slate-900 line-clamp-2">
-                {row.pddGoodsName || 'Untitled PDD Item'}
+                {row.pddGoodsName || (row.platform === 'Shopee' ? 'Untitled Shopee Item' : 'Untitled PDD Item')}
               </p>
               <div className="flex flex-wrap gap-1.5 text-[11px] text-muted-foreground">
+                <PlatformBadge platform={row.platform} />
                 <Badge variant="outline" className="text-[10px]">
                   Order: {row.platformOrderNo}
                 </Badge>
                 {row.pddSpec && <Badge variant="secondary" className="text-[10px]">{row.pddSpec}</Badge>}
                 <Badge variant="outline" className="text-[10px]">Qty ×{row.qty}</Badge>
-                {row.unitPriceCny && (
+                {row.unitPriceCny ? (
                   <Badge className="bg-indigo-50 text-indigo-800 border-indigo-200 text-[10px]">
                     ¥{row.unitPriceCny} → ₱{row.unitPricePhp}
                   </Badge>
-                )}
+                ) : row.unitPricePhp ? (
+                  <Badge className="bg-orange-50 text-orange-800 border-orange-200 text-[10px]">
+                    ₱{row.unitPricePhp}
+                  </Badge>
+                ) : null}
               </div>
             </div>
           </div>
@@ -109,7 +115,9 @@ export function PddUnmatchedProductCard({
 
         {row.candidates && row.candidates.length > 0 && !selected && (
           <div className="space-y-1">
-            <p className="text-[11px] font-medium text-indigo-700">Suggested open PDD POs (same qty / close price):</p>
+            <p className="text-[11px] font-medium text-indigo-700">
+              Suggested open {row.platform === 'Shopee' ? 'Shopee' : 'PDD'} POs (same qty / close price):
+            </p>
             <div className="flex flex-wrap gap-1.5">
               {row.candidates.map((c) => (
                 <button
@@ -165,7 +173,7 @@ export function PddUnmatchedProductCard({
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <Checkbox checked={applyPrice} onCheckedChange={(v) => setApplyPrice(Boolean(v))} />
-                  <span>Also save Pindoudou price in Procurement Sheet: ₱</span>
+                  <span>Also save {row.platform === 'Shopee' ? 'Shopee' : 'Pindoudou'} price in Procurement Sheet: ₱</span>
                 </label>
                 <Input
                   type="number"

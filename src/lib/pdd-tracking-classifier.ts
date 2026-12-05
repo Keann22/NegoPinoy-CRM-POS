@@ -1,9 +1,12 @@
 import type { PddDisputeClaim, TrackingClassification } from '@/types';
 
 const PDD_ORDER_RE = /^\d{6}-\d{12,18}$/;
+const SHOPEE_ORDER_RE = /^\d{6}[A-Z0-9]{8}$/;
 const PH_JNT_12_RE = /^91\d{10}$/;
 const PH_OTHER_11_13_RE = /^(11|75|78|82|98)\d{9,11}$/;
 const PH_SPX_RE = /^(SPEPH|PH)[A-Z0-9]{8,}$/;
+const PH_FLASH_RE = /^(FE[A-Z0-9]{8,}|P\d{11,14})$/;
+const PH_NINJA_RE = /^NV[A-Z0-9]{8,}$/;
 const CHINA_PREFIX_RE = /^(JT|YT|SF|ZT|ST|YD|JD|EMS|DPK|JDVA)[A-Z0-9]{9,18}$/;
 const CHINA_DIGITS_RE = /^\d{14,15}$/;
 
@@ -17,11 +20,20 @@ export function classifyTrackingCode(raw: string): TrackingClassification {
   if (PDD_ORDER_RE.test(normalized)) {
     return { kind: 'pdd_order', normalized, courier: 'Pinduoduo', label: 'PDD Order #' };
   }
+  if (SHOPEE_ORDER_RE.test(upper)) {
+    return { kind: 'shopee_order', normalized: upper, courier: 'Shopee', label: 'Shopee Order #' };
+  }
   if (PH_SPX_RE.test(upper)) {
     return { kind: 'ph_waybill', normalized: upper, courier: 'Shopee Xpress', label: 'PH Waybill (SPX)' };
   }
   if (PH_JNT_12_RE.test(normalized)) {
     return { kind: 'ph_waybill', normalized, courier: 'J&T Express', label: 'PH Waybill (J&T)' };
+  }
+  if (PH_FLASH_RE.test(upper)) {
+    return { kind: 'ph_waybill', normalized: upper, courier: 'Flash Express', label: 'PH Waybill (Flash)' };
+  }
+  if (PH_NINJA_RE.test(upper)) {
+    return { kind: 'ph_waybill', normalized: upper, courier: 'NinjaVan', label: 'PH Waybill (NinjaVan)' };
   }
   if (PH_OTHER_11_13_RE.test(normalized)) {
     return { kind: 'ph_waybill', normalized, courier: 'J&T / PH Courier', label: 'PH Waybill' };
@@ -95,6 +107,21 @@ export function buildBilingualDisputePacket(claim: PddDisputeClaim): string {
   const itemLabel = claim.variantName
     ? `${claim.productName} [${claim.variantName}]`
     : claim.productName;
+  if (claim.platform === 'Shopee') {
+    const issueEn = claim.claimType.replace(/_/g, ' ');
+    const lines = [
+      '=== SHOPEE PH RETURN / REFUND DISPUTE ===',
+      `Order SN: ${claim.platformOrderNo || 'N/A'}`,
+      `Tracking #: ${claim.phTrackingNo || 'N/A'}`,
+      `Item: ${itemLabel}`,
+      `Issue: ${issueEn}`,
+      `Ordered: ${claim.expectedQty} pcs | Good Received: ${claim.receivedQty} pcs | Affected/Missing: ${claim.affectedQty} pcs`,
+      claim.disputeNotes ? `Notes: ${claim.disputeNotes}` : null,
+      '',
+      `Hello, upon unboxing this Shopee order we confirmed ${issueEn}: ordered ${claim.expectedQty} pcs, received ${claim.receivedQty} good, and ${claim.affectedQty} affected/missing. Unboxing & waybill photos are attached. Please process the refund.`,
+    ];
+    return lines.filter((l): l is string => l !== null).join('\n');
+  }
   const issueZh = CLAIM_TYPE_ZH[claim.claimType] || claim.claimType;
   const lines = [
     '=== PINDUODUO AFTER-SALES DISPUTE / 拼多多售后申诉 ===',

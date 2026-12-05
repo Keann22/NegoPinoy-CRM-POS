@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>NegoPinoy PDD Sync</title>
+  <title>NegoPinoy PDD &amp; Shopee Sync</title>
   <style>
     body { width: 370px; margin: 0; padding: 12px; font-family: system-ui, -apple-system, sans-serif; background: #f8fafc; color: #0f172a; font-size: 13px; }
     h1 { font-size: 15px; margin: 0 0 8px; display: flex; align-items: center; justify-content: space-between; }
@@ -29,7 +29,7 @@
 </head>
 <body>
   <h1>
-    <span>NegoPinoy PDD Sync</span>
+    <span>PDD &amp; Shopee Sync</span>
     <label style="font-size:11px;font-weight:500;display:flex;align-items:center;gap:4px;">
       <input type="checkbox" id="autoSync" checked /> Auto-sync
     </label>
@@ -53,7 +53,7 @@
     <div class="stats">
       <div class="stat-box"><div class="stat-num" id="cntOrders">0</div><div class="stat-lbl">Orders</div></div>
       <div class="stat-box"><div class="stat-num" id="cntChina">0</div><div class="stat-lbl">China #s</div></div>
-      <div class="stat-box"><div class="stat-num" id="cntPh">0</div><div class="stat-lbl">PH Bags</div></div>
+      <div class="stat-box"><div class="stat-num" id="cntPh">0</div><div class="stat-lbl">PH Tracking</div></div>
     </div>
     <div class="row" style="margin-top:8px;">
       <button class="btn-primary" id="syncBtn" style="flex:1;">Sync Now to CRM</button>
@@ -68,12 +68,12 @@
 
   <div class="card">
     <div style="font-weight:600;margin-bottom:4px;">Captured Orders</div>
-    <div id="ordersList" class="list"><span style="color:#64748b;">Browse mobile.yangkeduo.com/orders.html to capture.</span></div>
+    <div id="ordersList" class="list"><span style="color:#64748b;">Browse mobile.yangkeduo.com/orders.html or shopee.ph/user/purchase to capture.</span></div>
   </div>
 
   <div class="card">
     <details>
-      <summary>PDD JSON Field Inspector (Last 10)</summary>
+      <summary>JSON Field Inspector (Last 10)</summary>
       <div id="inspectorList" class="list" style="margin-top:6px;"></div>
     </details>
   </div>

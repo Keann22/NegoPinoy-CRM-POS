@@ -43,7 +43,7 @@ function renderState(state) {
     syncStatusEl.textContent = `Last sync: ${parts.join(' · ')}.`;
     if ((r.pendingMissingOrdersTotal || 0) > 0) {
       missingAlertEl.style.display = 'flex';
-      missingAlertTextEl.textContent = `⚠ ${r.pendingMissingOrdersTotal} PDD order(s) not encoded in CRM yet`;
+      missingAlertTextEl.textContent = `⚠ ${r.pendingMissingOrdersTotal} order(s) not encoded in CRM yet`;
     } else {
       missingAlertEl.style.display = 'none';
     }
@@ -53,19 +53,26 @@ function renderState(state) {
   }
 
   if (orders.length === 0) {
-    ordersListEl.innerHTML = '<span style="color:#64748b;">Browse mobile.yangkeduo.com/orders.html to capture.</span>';
+    ordersListEl.innerHTML = '<span style="color:#64748b;">Browse mobile.yangkeduo.com/orders.html or shopee.ph/user/purchase to capture.</span>';
   } else {
     ordersListEl.innerHTML = orders
       .slice(0, 25)
       .map((o) => {
+        const isShopee = o.platform === 'Shopee';
+        const pBadge = isShopee
+          ? '<span style="background:#ffedd5;color:#9a3412;padding:1px 4px;border-radius:4px;font-size:10px;font-weight:700;">Shopee</span>'
+          : '<span style="background:#e0e7ff;color:#3730a3;padding:1px 4px;border-radius:4px;font-size:10px;font-weight:700;">PDD</span>';
         const cn = (o.chinaTrackingNos || []).join(', ') || '—';
         const ph = (o.phTrackingNos || []).join(', ') || '—';
-        const priceTag = o.unitPriceCny ? `¥${o.unitPriceCny}` : '';
+        const priceTag = isShopee
+          ? o.unitPricePhp ? `₱${o.unitPricePhp}` : ''
+          : o.unitPriceCny ? `¥${o.unitPriceCny}` : '';
         const stTag = o.isCancelledOrRefunded ? ' · Cancelled/Refunded' : o.isDelivered ? ' · Delivered' : o.statusText ? ` · ${o.statusText.slice(0, 18)}` : '';
+        const trackLine = isShopee ? `Waybill: ${ph}` : `CN: ${cn} | PH: ${ph}`;
         return `<div class="item">
-          <div class="mono"><strong>${o.platformOrderNo}</strong>${stTag} ${priceTag ? `· ${priceTag}` : ''}</div>
+          <div class="mono">${pBadge} <strong>${o.platformOrderNo}</strong>${stTag} ${priceTag ? `· ${priceTag}` : ''}</div>
           <div>${(o.itemTitle || '').slice(0, 55)}</div>
-          <div style="color:#475569;">CN: ${cn} | PH: ${ph}</div>
+          <div style="color:#475569;">${trackLine}</div>
         </div>`;
       })
       .join('');

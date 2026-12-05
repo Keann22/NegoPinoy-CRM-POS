@@ -10,6 +10,7 @@ import { Check, Link2, Loader2, PhilippinePeso, RefreshCw, Tag, X } from 'lucide
 import { usePddPriceReviews } from '@/hooks/usePddPriceReviews';
 import { PddUnmatchedProductCard } from '@/components/dashboard/pdd/PddUnmatchedProductCard';
 import { PddMissingOrderCard } from '@/components/dashboard/pdd/PddMissingOrderCard';
+import { PlatformBadge, PlatformFilterPills, type PlatformFilterValue } from '@/components/dashboard/pdd/PlatformFilterPills';
 import type { PddPriceReviewRow } from '@/types';
 
 function PriceDiffCard({
@@ -28,6 +29,8 @@ function PriceDiffCard({
   const next = Number(phpOverride || row.unitPricePhp || 0);
   const diff = Math.round((next - cur) * 100) / 100;
 
+  const isShopee = row.platform === 'Shopee';
+
   return (
     <Card className="border-slate-200">
       <CardContent className="p-3 sm:p-4 flex flex-wrap items-center justify-between gap-3">
@@ -40,19 +43,22 @@ function PriceDiffCard({
             />
           )}
           <div className="min-w-0 space-y-1">
-            <p className="text-sm font-bold text-slate-900 truncate">
-              {row.productName || row.pddGoodsName || 'Matched Product'}
-              {row.variantName ? ` [${row.variantName}]` : ''}
-            </p>
+            <div className="flex items-center gap-1.5">
+              <PlatformBadge platform={row.platform} />
+              <p className="text-sm font-bold text-slate-900 truncate">
+                {row.productName || row.pddGoodsName || 'Matched Product'}
+                {row.variantName ? ` [${row.variantName}]` : ''}
+              </p>
+            </div>
             <p className="text-xs text-muted-foreground truncate">
-              Order {row.platformOrderNo} · PDD: {row.pddGoodsName || '—'}
-              {row.unitPriceCny ? ` · ¥${row.unitPriceCny} × ${row.fxRate}` : ''}
+              Order {row.platformOrderNo} · {isShopee ? 'Shopee' : 'PDD'}: {row.pddGoodsName || '—'}
+              {!isShopee && row.unitPriceCny ? ` · ¥${row.unitPriceCny} × ${row.fxRate}` : ''}
             </p>
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <Badge variant="outline">CRM: ₱{cur.toFixed(2)}</Badge>
               <span>→</span>
               <Badge className={diff > 0 ? 'bg-red-100 text-red-800' : 'bg-emerald-100 text-emerald-800'}>
-                PDD: ₱{next.toFixed(2)} ({diff > 0 ? '+' : ''}₱{diff.toFixed(2)})
+                {isShopee ? 'Shopee' : 'PDD'}: ₱{next.toFixed(2)} ({diff > 0 ? '+' : ''}₱{diff.toFixed(2)})
               </Badge>
             </div>
           </div>
@@ -114,6 +120,23 @@ export default function PddPricesPage() {
 
   const [fxInput, setFxInput] = useState('8.20');
   const [activeTab, setActiveTab] = useState<'missing' | 'prices' | 'unmatched'>('prices');
+  const [platformFilter, setPlatformFilter] = useState<PlatformFilterValue>('all');
+
+  const filterRow = (r: PddPriceReviewRow) =>
+    platformFilter === 'all' || (r.platform || 'Pinduoduo') === platformFilter;
+  const allRows = [
+    ...(overview?.missingOrders || []),
+    ...(overview?.priceDiffs || []),
+    ...(overview?.unmatchedProducts || []),
+  ];
+  const platformCounts = {
+    all: allRows.length,
+    Pinduoduo: allRows.filter((r) => (r.platform || 'Pinduoduo') === 'Pinduoduo').length,
+    Shopee: allRows.filter((r) => r.platform === 'Shopee').length,
+  };
+  const missingOrders = (overview?.missingOrders || []).filter(filterRow);
+  const priceDiffs = (overview?.priceDiffs || []).filter(filterRow);
+  const unmatchedProducts = (overview?.unmatchedProducts || []).filter(filterRow);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === 'missing') {
@@ -133,10 +156,10 @@ export default function PddPricesPage() {
         <div>
           <h1 className="text-xl font-bold font-headline flex items-center gap-2">
             <Tag className="w-5 h-5 text-indigo-600" />
-            PDD Prices &amp; Product Match
+            Online Prices &amp; Product Match
           </h1>
           <p className="text-xs text-muted-foreground">
-            Review RMB → PHP price differences and link new PDD items permanently to CRM products.
+            Review Pinduoduo &amp; Shopee price differences, missed orders, and permanent product links.
           </p>
         </div>
         <Button type="button" variant="outline" size="sm" onClick={reload} disabled={loading}>
@@ -145,6 +168,9 @@ export default function PddPricesPage() {
         </Button>
       </div>
 
+      <PlatformFilterPills value={platformFilter} onChange={setPlatformFilter} counts={platformCounts} />
+
+      {platformFilter !== 'Shopee' && (
       <Card className="border-indigo-200 bg-indigo-50/40">
         <CardHeader className="pb-2">
           <CardTitle className="text-sm flex flex-wrap items-center justify-between gap-2">
@@ -184,6 +210,7 @@ export default function PddPricesPage() {
           </span>
         </CardContent>
       </Card>
+      )}
 
       {error && (
         <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-700">
@@ -193,14 +220,14 @@ export default function PddPricesPage() {
 
       <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as 'missing' | 'prices' | 'unmatched')}>
         <TabsList className="grid w-full grid-cols-3">
-          <TabsTrigger value="missing" className={(overview?.missingOrders.length ?? 0) > 0 ? 'text-amber-800 font-semibold' : ''}>
-            Missed Orders ({overview?.missingOrders.length ?? 0})
+          <TabsTrigger value="missing" className={missingOrders.length > 0 ? 'text-amber-800 font-semibold' : ''}>
+            Missed Orders ({missingOrders.length})
           </TabsTrigger>
           <TabsTrigger value="prices">
-            Price Changes ({overview?.priceDiffs.length ?? 0})
+            Price Changes ({priceDiffs.length})
           </TabsTrigger>
           <TabsTrigger value="unmatched">
-            Match Products ({overview?.unmatchedProducts.length ?? 0})
+            Match Products ({unmatchedProducts.length})
           </TabsTrigger>
         </TabsList>
 
@@ -209,14 +236,14 @@ export default function PddPricesPage() {
             <div className="flex justify-center py-10">
               <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
             </div>
-          ) : (overview?.missingOrders.length ?? 0) === 0 ? (
+          ) : missingOrders.length === 0 ? (
             <Card>
               <CardContent className="p-8 text-center text-sm text-muted-foreground">
-                No missed PDD orders! Every synced Pinduoduo order is encoded in the CRM.
+                No missed orders! Every synced order is encoded in the CRM.
               </CardContent>
             </Card>
           ) : (
-            overview?.missingOrders.map((row) => (
+            missingOrders.map((row) => (
               <PddMissingOrderCard
                 key={row.id}
                 row={row}
@@ -235,14 +262,14 @@ export default function PddPricesPage() {
             <div className="flex justify-center py-10">
               <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
             </div>
-          ) : (overview?.priceDiffs.length ?? 0) === 0 ? (
+          ) : priceDiffs.length === 0 ? (
             <Card>
               <CardContent className="p-8 text-center text-sm text-muted-foreground">
-                No pending PDD price differences. Sync from Pinduoduo to check latest prices.
+                No pending price differences. Sync from Pinduoduo or Shopee to check latest prices.
               </CardContent>
             </Card>
           ) : (
-            overview?.priceDiffs.map((row) => (
+            priceDiffs.map((row) => (
               <PriceDiffCard
                 key={row.id}
                 row={row}
@@ -259,14 +286,14 @@ export default function PddPricesPage() {
             <div className="flex justify-center py-10">
               <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
             </div>
-          ) : (overview?.unmatchedProducts.length ?? 0) === 0 ? (
+          ) : unmatchedProducts.length === 0 ? (
             <Card>
               <CardContent className="p-8 text-center text-sm text-muted-foreground">
-                All synced PDD products are matched! Brand-new items will appear here for 1-tap linking.
+                All synced products are matched! Brand-new items will appear here for 1-tap linking.
               </CardContent>
             </Card>
           ) : (
-            overview?.unmatchedProducts.map((row) => (
+            unmatchedProducts.map((row) => (
               <PddUnmatchedProductCard
                 key={row.id}
                 row={row}

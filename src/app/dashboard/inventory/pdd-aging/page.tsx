@@ -11,6 +11,7 @@ import { ArrowLeft, Link2, Loader2, RefreshCw, Search, ShieldAlert, X } from 'lu
 import { useRoleCheck } from '@/hooks/useRoleCheck';
 import { usePddAging } from '@/hooks/usePddAging';
 import { PddQuickLinkDialog } from '@/components/dashboard/pdd/PddQuickLinkDialog';
+import { PlatformBadge, PlatformFilterPills, type PlatformFilterValue } from '@/components/dashboard/pdd/PlatformFilterPills';
 import type { AgingRadarRow, AgingRadarTab } from '@/types';
 
 const TABS: { key: AgingRadarTab; label: string }[] = [
@@ -37,6 +38,7 @@ export default function PddAgingPage() {
   const [search, setSearch] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [quickLinkOpen, setQuickLinkOpen] = useState(false);
+  const [platformFilter, setPlatformFilter] = useState<PlatformFilterValue>('all');
 
   if (!roleLoading && !isManagement) {
     return (
@@ -54,7 +56,23 @@ export default function PddAgingPage() {
   }
 
   const q = search.trim().toLowerCase();
-  const rows = data.rows.filter((r) => {
+  const platformRows = data.rows.filter(
+    (r) => platformFilter === 'all' || (r.platform || 'Pinduoduo') === platformFilter
+  );
+  const platformCounts = {
+    all: data.rows.length,
+    Pinduoduo: data.rows.filter((r) => (r.platform || 'Pinduoduo') === 'Pinduoduo').length,
+    Shopee: data.rows.filter((r) => r.platform === 'Shopee').length,
+  };
+  const filteredTabCounts: Record<AgingRadarTab, number> = {
+    all_open: platformRows.length,
+    overdue_eta: platformRows.filter((r) => r.tab === 'overdue_eta').length,
+    no_tracking_3d: platformRows.filter((r) => r.tab === 'no_tracking_3d').length,
+    partial_split_waiting: platformRows.filter((r) => r.tab === 'partial_split_waiting').length,
+    in_ph_bag_pending: platformRows.filter((r) => r.tab === 'in_ph_bag_pending').length,
+    on_track: platformRows.filter((r) => r.tab === 'on_track').length,
+  };
+  const rows = platformRows.filter((r) => {
     if (activeTab !== 'all_open' && r.tab !== activeTab) return false;
     if (!q) return true;
     return (
@@ -83,8 +101,8 @@ export default function PddAgingPage() {
             </Link>
           </Button>
           <div>
-            <h1 className="text-xl font-bold font-headline">Unarrived Aging Radar</h1>
-            <p className="text-xs text-muted-foreground">All open China import orders, split boxes, and PH bags</p>
+            <h1 className="text-xl font-bold font-headline">Unarrived Aging Radar (PDD &amp; Shopee)</h1>
+            <p className="text-xs text-muted-foreground">All open online orders, split boxes, and PH waybills</p>
           </div>
         </div>
         <div className="flex gap-2">
@@ -103,6 +121,8 @@ export default function PddAgingPage() {
         </div>
       </div>
 
+      <PlatformFilterPills value={platformFilter} onChange={setPlatformFilter} counts={platformCounts} />
+
       {/* 6 Tabs */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
         {TABS.map((t) => (
@@ -118,7 +138,7 @@ export default function PddAgingPage() {
           >
             <span className="text-xs font-semibold leading-tight">{t.label}</span>
             <Badge variant={activeTab === t.key ? 'secondary' : 'outline'} className="text-xs">
-              {data.counts[t.key] || 0}
+              {filteredTabCounts[t.key] || 0}
             </Badge>
           </Button>
         ))}
@@ -174,7 +194,10 @@ export default function PddAgingPage() {
                   />
                   <div className="flex-1 min-w-0 space-y-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="font-semibold text-sm">{row.itemsSummary}</p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <PlatformBadge platform={row.platform} />
+                        <p className="font-semibold text-sm">{row.itemsSummary}</p>
+                      </div>
                       <div className="flex items-center gap-1.5">
                         {activeTab === 'all_open' && (
                           <Badge className={`${bucket.cls} text-[11px]`}>{bucket.label}</Badge>
@@ -196,7 +219,9 @@ export default function PddAgingPage() {
                         <Badge key={cn} variant="secondary">CN: {cn}</Badge>
                       ))}
                       {row.phTrackingNos.map((ph) => (
-                        <Badge key={ph} className="bg-indigo-100 text-indigo-800">PH Bag: {ph}</Badge>
+                        <Badge key={ph} className="bg-indigo-100 text-indigo-800">
+                          {row.platform === 'Shopee' ? 'Waybill:' : 'PH Bag:'} {ph}
+                        </Badge>
                       ))}
                       {row.chinaTrackingNos.length === 0 && row.phTrackingNos.length === 0 && row.trackingNo && (
                         <Badge variant="outline">Track: {row.trackingNo}</Badge>

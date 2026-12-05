@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { classifyTrackingCode } from '@/lib/pdd-tracking-classifier';
 import { detectPddTrackingStage, isStageForward } from '@/lib/pdd-status-mapper';
+import { addPoNoteOnce } from './platform-sync-helpers';
 import {
   getPddFxRate,
   learnAndCheckPddPrice,
@@ -8,6 +9,7 @@ import {
   setPddFxRate,
 } from './pdd-price-match-service';
 import { notifyOwnersOfMissingPddOrders } from './pdd-missing-order-service';
+import { syncCapturedShopeeOrders } from './shopee-extension-sync-service';
 import type { CapturedPddOrder, PddExtensionSyncResult } from '@/types';
 
 function classifyOrderTrackings(order: CapturedPddOrder) {
@@ -41,29 +43,6 @@ function classifyOrderTrackings(order: CapturedPddOrder) {
   };
 }
 
-/** Sync runs on every PDD page view: write a warning note only once per PO. */
-async function addPoNoteOnce(
-  supabase: SupabaseClient,
-  poId: string,
-  note: string,
-  actorName: string
-): Promise<boolean> {
-  const { data: existing } = await supabase
-    .from('purchase_order_tracking_events')
-    .select('id')
-    .eq('po_id', poId)
-    .eq('note', note)
-    .limit(1);
-  if (existing && existing.length > 0) return false;
-  await supabase.from('purchase_order_tracking_events').insert({
-    po_id: poId,
-    stage: 'note',
-    note,
-    created_by_name: actorName,
-  });
-  return true;
-}
-
 export async function syncCapturedPddOrders(
   supabase: SupabaseClient,
   orders: CapturedPddOrder[],
@@ -94,7 +73,10 @@ export async function syncCapturedPddOrders(
   const unmatchedOrders: { platformOrderNo: string; itemTitle: string | null }[] = [];
   const seenPackages = new Set<string>();
 
-  for (const rawOrder of orders) {
+  const pddOrders = orders.filter((o) => o.platform !== 'Shopee');
+  const shopeeOrders = orders.filter((o) => o.platform === 'Shopee');
+
+  for (const rawOrder of pddOrders) {
     const orderNo = String(rawOrder.platformOrderNo || '').trim();
     if (!orderNo) continue;
 
@@ -357,32 +339,38 @@ export async function syncCapturedPddOrders(
     }
   }
 
+  const shopeeRes =
+    shopeeOrders.length > 0
+      ? await syncCapturedShopeeOrders(supabase, shopeeOrders, actorName)
+      : null;
+
+  const totalNewlyMissing = newlyMissingOrdersCount + (shopeeRes?.newlyMissingOrdersCount || 0);
   const { count: pendingMissingCount } = await supabase
     .from('pdd_sync_price_reviews')
     .select('id', { count: 'exact', head: true })
     .eq('kind', 'missing_order')
     .eq('status', 'pending');
 
-  if (newlyMissingOrdersCount > 0) {
-    await notifyOwnersOfMissingPddOrders(supabase, newlyMissingOrdersCount, actorName);
+  if (totalNewlyMissing > 0) {
+    await notifyOwnersOfMissingPddOrders(supabase, totalNewlyMissing, actorName);
   }
 
   return {
     receivedCount: orders.length,
-    matchedPoCount,
-    linkedPackagesCount,
-    linkedParcelsCount,
-    splitBoxesAdded,
-    statusUpdatedCount,
-    deliveredCount,
-    cancelledCount,
-    autoLearnedLinksCount,
-    autoFilledPricesCount,
-    priceReviewsQueued,
-    unmatchedProductsQueued,
-    newlyMissingOrdersCount,
+    matchedPoCount: matchedPoCount + (shopeeRes?.matchedPoCount || 0),
+    linkedPackagesCount: linkedPackagesCount + (shopeeRes?.linkedPackagesCount || 0),
+    linkedParcelsCount: linkedParcelsCount + (shopeeRes?.linkedParcelsCount || 0),
+    splitBoxesAdded: splitBoxesAdded + (shopeeRes?.splitBoxesAdded || 0),
+    statusUpdatedCount: statusUpdatedCount + (shopeeRes?.statusUpdatedCount || 0),
+    deliveredCount: deliveredCount + (shopeeRes?.deliveredCount || 0),
+    cancelledCount: cancelledCount + (shopeeRes?.cancelledCount || 0),
+    autoLearnedLinksCount: autoLearnedLinksCount + (shopeeRes?.autoLearnedLinksCount || 0),
+    autoFilledPricesCount: autoFilledPricesCount + (shopeeRes?.autoFilledPricesCount || 0),
+    priceReviewsQueued: priceReviewsQueued + (shopeeRes?.priceReviewsQueued || 0),
+    unmatchedProductsQueued: unmatchedProductsQueued + (shopeeRes?.unmatchedProductsQueued || 0),
+    newlyMissingOrdersCount: totalNewlyMissing,
     pendingMissingOrdersTotal: pendingMissingCount || 0,
     fxRate: resolvedFxRate,
-    unmatchedOrders,
+    unmatchedOrders: [...unmatchedOrders, ...(shopeeRes?.unmatchedOrders || [])],
   };
 }

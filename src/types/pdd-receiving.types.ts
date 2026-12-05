@@ -1,4 +1,6 @@
-export type TrackingKind = 'pdd_order' | 'ph_waybill' | 'china_express' | 'unknown';
+export type OnlinePlatform = 'Pinduoduo' | 'Shopee';
+
+export type TrackingKind = 'pdd_order' | 'shopee_order' | 'ph_waybill' | 'china_express' | 'unknown';
 
 export interface TrackingClassification {
   kind: TrackingKind;
@@ -54,6 +56,7 @@ export interface InboundPackageSummary {
   id: string;
   phTrackingNo: string;
   courier: string;
+  platform?: OnlinePlatform;
   status: InboundPackageStatus;
   warehouseId: string | null;
   warehouseCode: string | null;
@@ -133,6 +136,7 @@ export interface UnboxManifest {
     id: string;
     phTrackingNo: string;
     courier: string;
+    platform?: OnlinePlatform;
     status: InboundPackageStatus;
     warehouseId: string | null;
     warehouseCode: string | null;
@@ -154,6 +158,7 @@ export interface UnboxManifest {
 export interface UnboxBindablePo {
   poId: string;
   createdAt: string;
+  platform?: OnlinePlatform;
   trackingNo: string | null;
   platformOrderNo: string | null;
   supplierName: string | null;
@@ -191,6 +196,7 @@ export interface UnboxWarehouseOption {
 
 export interface PddDisputeClaim {
   id: string;
+  platform?: OnlinePlatform;
   orderIssueId: string | null;
   poId: string | null;
   poItemId: string | null;
@@ -242,6 +248,7 @@ export type AgingRadarTab =
 
 export interface AgingRadarRow {
   poId: string;
+  platform?: OnlinePlatform;
   createdAt: string;
   expectedArrival: string | null;
   daysWaiting: number;
@@ -265,6 +272,7 @@ export interface AgingRadarResponse {
 }
 
 export interface CapturedPddOrder {
+  platform?: OnlinePlatform;
   platformOrderNo: string;
   chinaTrackingNos: string[];
   phTrackingNos: string[];
@@ -273,6 +281,7 @@ export interface CapturedPddOrder {
   itemTitle?: string | null;
   isDelivered?: boolean;
   deliveredAt?: string | null;
+  orderPlacedAt?: string | null;
   latestEvent?: string | null;
   goodsId?: string | null;
   skuId?: string | null;
@@ -281,6 +290,8 @@ export interface CapturedPddOrder {
   qty?: number | null;
   unitPriceCny?: number | null;
   totalAmountCny?: number | null;
+  unitPricePhp?: number | null;
+  totalAmountPhp?: number | null;
   traceEvents?: string[];
   isCancelledOrRefunded?: boolean;
 }
@@ -309,12 +320,14 @@ export interface PddPriceCandidate {
   productName: string;
   variantName: string | null;
   poId: string;
+  platform?: OnlinePlatform;
   expectedQty: number;
   unitCostPhp: number;
 }
 
 export interface PddPriceReviewRow {
   id: string;
+  platform?: OnlinePlatform;
   platformOrderNo: string;
   pddGoodsId: string | null;
   pddSkuId: string;
@@ -338,6 +351,7 @@ export interface PddPriceReviewRow {
   chinaTrackingNos?: string[];
   phTrackingNos?: string[];
   statusText?: string | null;
+  orderPlacedAt?: string | null;
   createdAt: string;
   candidates?: PddPriceCandidate[];
 }

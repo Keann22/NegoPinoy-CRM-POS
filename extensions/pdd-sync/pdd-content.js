@@ -1,7 +1,7 @@
 window.addEventListener('message', (event) => {
   if (event.source !== window) return;
   const msg = event.data;
-  if (!msg || msg.source !== 'negopinoy-pdd-hook') return;
+  if (!msg || (msg.source !== 'negopinoy-pdd-hook' && msg.source !== 'negopinoy-shopee-hook')) return;
   try {
     chrome.runtime.sendMessage({
       type: 'PDD_CAPTURED',

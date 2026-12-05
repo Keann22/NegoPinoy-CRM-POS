@@ -19,6 +19,7 @@ import { PddBarcodeScannerModal } from '@/components/dashboard/pdd/PddBarcodeSca
 import { PddBindParcelDialog } from '@/components/dashboard/pdd/PddBindParcelDialog';
 import { PddHandoffQueueCard } from '@/components/dashboard/pdd/PddHandoffQueueCard';
 import { PddBagManifestView } from '@/components/dashboard/pdd/PddBagManifestView';
+import { PlatformBadge, PlatformFilterPills, type PlatformFilterValue } from '@/components/dashboard/pdd/PlatformFilterPills';
 
 export default function PddUnboxPage() {
   const {
@@ -59,6 +60,16 @@ export default function PddUnboxPage() {
   const [bindOpen, setBindOpen] = useState(false);
   const [bindInitialTracking, setBindInitialTracking] = useState('');
   const [completionMsg, setCompletionMsg] = useState<string | null>(null);
+  const [platformFilter, setPlatformFilter] = useState<PlatformFilterValue>('all');
+
+  const pkgCounts = {
+    all: packages.length,
+    Pinduoduo: packages.filter((p) => (p.platform || 'Pinduoduo') === 'Pinduoduo').length,
+    Shopee: packages.filter((p) => p.platform === 'Shopee').length,
+  };
+  const visiblePackages = packages.filter(
+    (p) => platformFilter === 'all' || (p.platform || 'Pinduoduo') === platformFilter
+  );
 
   const handleOpen = async (code: string) => {
     setCompletionMsg(null);
@@ -107,8 +118,8 @@ export default function PddUnboxPage() {
             </Link>
           </Button>
           <div>
-            <h1 className="text-xl font-bold font-headline">PDD Scan-to-Unbox</h1>
-            <p className="text-xs text-muted-foreground">Scan PH consolidated bag or China box label</p>
+            <h1 className="text-xl font-bold font-headline">Scan-to-Unbox (PDD &amp; Shopee)</h1>
+            <p className="text-xs text-muted-foreground">Scan PH consolidated bag, Shopee waybill, or China box label</p>
           </div>
         </div>
         {isManagement && (
@@ -147,7 +158,7 @@ export default function PddUnboxPage() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') handleOpen(waybillInput);
                 }}
-                placeholder="PH waybill (e.g. 910661361587) or China #..."
+                placeholder="Waybill (e.g. SPEPH..., 910661361587) or China #..."
                 className="h-11 text-base"
               />
               <Button
@@ -170,7 +181,7 @@ export default function PddUnboxPage() {
             className="w-full h-12 text-base font-bold bg-slate-900 hover:bg-slate-800"
           >
             <ScanBarcode className="w-5 h-5 mr-2" />
-            Scan Outer Bag Barcode with Camera
+            Scan Parcel / Bag Barcode with Camera
           </Button>
         </CardContent>
       </Card>
@@ -216,20 +227,21 @@ export default function PddUnboxPage() {
         <div className="space-y-4">
           <PddHandoffQueueCard packages={packages} busy={busy} onTransfer={transferBagTo3c} />
           <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base">Recent &amp; Pending PH Bags</CardTitle>
+          <CardHeader className="pb-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <CardTitle className="text-base">Recent &amp; Pending Packages</CardTitle>
+            <PlatformFilterPills value={platformFilter} onChange={setPlatformFilter} counts={pkgCounts} />
           </CardHeader>
           <CardContent className="p-3 sm:p-4 space-y-2">
             {loading ? (
               <div className="flex justify-center py-8">
                 <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
               </div>
-            ) : packages.length === 0 ? (
+            ) : visiblePackages.length === 0 ? (
               <p className="text-sm text-muted-foreground text-center py-6">
-                No consolidated PH bags tracked yet. Scan a waybill above to start.
+                No packages tracked yet. Scan a waybill above to start.
               </p>
             ) : (
-              packages.map((pkg) => (
+              visiblePackages.map((pkg) => (
                 <button
                   key={pkg.id}
                   type="button"
@@ -237,10 +249,14 @@ export default function PddUnboxPage() {
                   className="w-full text-left p-3 rounded-lg border hover:bg-slate-50 flex items-center justify-between gap-2 transition"
                 >
                   <div className="min-w-0 space-y-0.5">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <PlatformBadge platform={pkg.platform} />
                       <span className="font-bold text-sm">{pkg.phTrackingNo}</span>
                       <Badge variant="outline" className="text-[10px]">
                         {pkg.courier}
+                      </Badge>
+                      <Badge variant="secondary" className="text-[10px]">
+                        {pkg.platform === 'Shopee' ? '3C Direct' : pkg.warehouseCode === 'UNIT2' ? '4A' : '3C'}
                       </Badge>
                     </div>
                     <p className="text-xs text-muted-foreground">

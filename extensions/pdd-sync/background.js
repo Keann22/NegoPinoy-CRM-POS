@@ -4,16 +4,47 @@ let syncTimer = null;
 function mergeOrders(existingMap, incoming) {
   for (const o of incoming || []) {
     if (!o || !o.platformOrderNo) continue;
-    const prev = existingMap[o.platformOrderNo] || {
+    const platform = o.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo';
+    const key =
+      platform === 'Shopee'
+        ? `Shopee:${o.platformOrderNo}:${o.skuId || o.goodsId || '0'}`
+        : o.platformOrderNo;
+
+    // When a Shopee detail/tracking payload has tracking/traces for an order_sn,
+    // propagate them onto every already-captured item of that same Shopee order.
+    if (platform === 'Shopee') {
+      for (const [k, existingItem] of Object.entries(existingMap)) {
+        if (existingItem.platform === 'Shopee' && existingItem.platformOrderNo === o.platformOrderNo) {
+          existingItem.phTrackingNos = Array.from(new Set([...(existingItem.phTrackingNos || []), ...(o.phTrackingNos || [])]));
+          existingItem.traceEvents = Array.from(new Set([...(existingItem.traceEvents || []), ...(o.traceEvents || [])])).slice(0, 25);
+          if (o.statusText) existingItem.statusText = o.statusText;
+          if (o.latestEvent) existingItem.latestEvent = o.latestEvent;
+          if (o.courier) existingItem.courier = o.courier;
+          if (o.isDelivered) existingItem.isDelivered = true;
+          if (o.isCancelledOrRefunded) existingItem.isCancelledOrRefunded = true;
+          existingMap[k] = existingItem;
+        }
+      }
+      // If an item-less detail payload arrives and items already exist for this order, skip creating a blank stub row.
+      const hasItemRow = Object.values(existingMap).some(
+        (it) => it.platform === 'Shopee' && it.platformOrderNo === o.platformOrderNo && (it.goodsId || it.itemTitle)
+      );
+      if (hasItemRow && !o.goodsId && !o.itemTitle) continue;
+    }
+
+    const prev = existingMap[key] || {
+      platform,
       platformOrderNo: o.platformOrderNo,
       chinaTrackingNos: [],
       phTrackingNos: [],
       traceEvents: [],
+      courier: null,
       statusText: null,
       itemTitle: null,
       isDelivered: false,
       isCancelledOrRefunded: false,
       latestEvent: null,
+      orderPlacedAt: null,
       goodsId: null,
       skuId: null,
       spec: null,
@@ -21,20 +52,25 @@ function mergeOrders(existingMap, incoming) {
       qty: null,
       unitPriceCny: null,
       totalAmountCny: null,
+      unitPricePhp: null,
+      totalAmountPhp: null,
     };
     const china = new Set([...(prev.chinaTrackingNos || []), ...(o.chinaTrackingNos || [])]);
     const ph = new Set([...(prev.phTrackingNos || []), ...(o.phTrackingNos || [])]);
     const traces = new Set([...(prev.traceEvents || []), ...(o.traceEvents || [])]);
-    existingMap[o.platformOrderNo] = {
+    existingMap[key] = {
+      platform,
       platformOrderNo: o.platformOrderNo,
       chinaTrackingNos: Array.from(china),
       phTrackingNos: Array.from(ph),
       traceEvents: Array.from(traces).slice(0, 25),
+      courier: o.courier || prev.courier,
       statusText: o.statusText || prev.statusText,
       itemTitle: o.itemTitle || prev.itemTitle,
       isDelivered: Boolean(prev.isDelivered || o.isDelivered),
       isCancelledOrRefunded: Boolean(prev.isCancelledOrRefunded || o.isCancelledOrRefunded),
       latestEvent: o.latestEvent || prev.latestEvent,
+      orderPlacedAt: o.orderPlacedAt || prev.orderPlacedAt,
       goodsId: o.goodsId || prev.goodsId,
       skuId: o.skuId || prev.skuId,
       spec: o.spec || prev.spec,
@@ -42,6 +78,8 @@ function mergeOrders(existingMap, incoming) {
       qty: o.qty || prev.qty,
       unitPriceCny: o.unitPriceCny || prev.unitPriceCny,
       totalAmountCny: o.totalAmountCny || prev.totalAmountCny,
+      unitPricePhp: o.unitPricePhp || prev.unitPricePhp,
+      totalAmountPhp: o.totalAmountPhp || prev.totalAmountPhp,
     };
   }
   return existingMap;

@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { classifyTrackingCode } from '@/lib/pdd-tracking-classifier';
-import type { AgingRadarResponse, AgingRadarRow, AgingRadarTab } from '@/types';
+import type { AgingRadarResponse, AgingRadarRow, AgingRadarTab, OnlinePlatform } from '@/types';
 
 const DAY_MS = 86400000;
 
@@ -14,7 +14,7 @@ export async function getAgingRadar(supabase: SupabaseClient): Promise<AgingRada
       purchase_orders!inner(id, created_at, notes, tracking_route, tracking_stage, platform_order_no, tracking_no, expected_arrival)
     `)
     .eq('status', 'pending_receipt')
-    .eq('purchase_orders.tracking_route', 'china_import')
+    .in('purchase_orders.tracking_route', ['china_import', 'local'])
     .order('created_at', { ascending: false })
     .limit(500);
 
@@ -113,7 +113,10 @@ export async function getAgingRadar(supabase: SupabaseClient): Promise<AgingRada
     );
     const hasPendingPhBag = phPackages.some((pkg: any) => pkg?.ph_tracking_no && pkg?.status !== 'completed');
     const isPartialSplit = poParcels.some((p) => p?.status === 'partial_split');
-    const isOverdue = po.expected_arrival ? po.expected_arrival < todayPht : daysWaiting > 30;
+    const isOverdue = po.expected_arrival
+      ? po.expected_arrival < todayPht
+      : daysWaiting > (po.tracking_route === 'local' ? 7 : 30);
+    const platform: OnlinePlatform = po.tracking_route === 'local' ? 'Shopee' : 'Pinduoduo';
 
     let tab: Exclude<AgingRadarTab, 'all_open'> = 'on_track';
     if (isPartialSplit) tab = 'partial_split_waiting';
@@ -126,6 +129,7 @@ export async function getAgingRadar(supabase: SupabaseClient): Promise<AgingRada
 
     rows.push({
       poId,
+      platform,
       createdAt: po.created_at,
       expectedArrival: po.expected_arrival || null,
       daysWaiting,

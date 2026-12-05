@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Check, Copy, Loader2, Package } from 'lucide-react';
+import { PlatformBadge } from './PlatformFilterPills';
 import type { PddClaimStatus, PddDisputeClaim, PddFaultParty } from '@/types';
 import { buildBilingualDisputePacket, disputeUrgencyOf } from '@/lib/pdd-tracking-classifier';
 
@@ -69,10 +70,13 @@ export function PddDisputeCard({ claim, saving, onUpdate }: PddDisputeCardProps)
 
           <div className="flex-1 min-w-0 space-y-1">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="font-semibold text-sm leading-tight">
-                {claim.productName}
-                {claim.variantName ? ` [${claim.variantName}]` : ''}
-              </p>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <PlatformBadge platform={claim.platform} />
+                <p className="font-semibold text-sm leading-tight">
+                  {claim.productName}
+                  {claim.variantName ? ` [${claim.variantName}]` : ''}
+                </p>
+              </div>
               {!isClosed ? (
                 <Badge className={`${URGENCY_CLS[urgency.level]} border text-xs font-bold`}>
                   {urgency.label}
@@ -95,9 +99,13 @@ export function PddDisputeCard({ claim, saving, onUpdate }: PddDisputeCardProps)
             </div>
 
             <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
-              {claim.platformOrderNo && <span>PDD Order: {claim.platformOrderNo}</span>}
+              {claim.platformOrderNo && (
+                <span>{claim.platform === 'Shopee' ? 'Shopee Order:' : 'PDD Order:'} {claim.platformOrderNo}</span>
+              )}
               {claim.chinaTrackingNo && <span>CN: {claim.chinaTrackingNo}</span>}
-              {claim.phTrackingNo && <span>PH Bag: {claim.phTrackingNo}</span>}
+              {claim.phTrackingNo && (
+                <span>{claim.platform === 'Shopee' ? 'Waybill:' : 'PH Bag:'} {claim.phTrackingNo}</span>
+              )}
               {claim.supplierName && <span>Supplier: {claim.supplierName}</span>}
             </div>
           </div>
@@ -130,8 +138,12 @@ export function PddDisputeCard({ claim, saving, onUpdate }: PddDisputeCardProps)
               <SelectValue placeholder="Fault party" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="merchant">Fault: PDD Merchant</SelectItem>
-              <SelectItem value="consolidator_ph">Fault: PH Consolidator / Bag</SelectItem>
+              <SelectItem value="merchant">
+                {claim.platform === 'Shopee' ? 'Fault: Shopee Seller' : 'Fault: PDD Merchant'}
+              </SelectItem>
+              <SelectItem value="consolidator_ph">
+                {claim.platform === 'Shopee' ? 'Fault: PH Courier' : 'Fault: PH Consolidator / Bag'}
+              </SelectItem>
               <SelectItem value="unknown">Fault: Unknown</SelectItem>
             </SelectContent>
           </Select>
@@ -151,7 +163,9 @@ export function PddDisputeCard({ claim, saving, onUpdate }: PddDisputeCardProps)
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="open">Open</SelectItem>
-              <SelectItem value="submitted_pdd">Submitted in PDD</SelectItem>
+              <SelectItem value="submitted_pdd">
+                {claim.platform === 'Shopee' ? 'Submitted in Shopee' : 'Submitted in PDD'}
+              </SelectItem>
               <SelectItem value="escalated">Escalated</SelectItem>
               <SelectItem value="refunded">Refunded</SelectItem>
               <SelectItem value="rejected">Rejected</SelectItem>
@@ -205,7 +219,13 @@ export function PddDisputeCard({ claim, saving, onUpdate }: PddDisputeCardProps)
             className="h-10 font-semibold shrink-0 border-indigo-200 text-indigo-700 hover:bg-indigo-50"
           >
             {copied ? <Check className="w-4 h-4 mr-1.5 text-emerald-600" /> : <Copy className="w-4 h-4 mr-1.5" />}
-            {copied ? 'Copied EN/ZH Packet' : 'Copy Dispute Packet (EN/ZH)'}
+            {copied
+              ? claim.platform === 'Shopee'
+                ? 'Copied Shopee Packet'
+                : 'Copied EN/ZH Packet'
+              : claim.platform === 'Shopee'
+                ? 'Copy Shopee Dispute Packet'
+                : 'Copy Dispute Packet (EN/ZH)'}
           </Button>
         </div>
       </CardContent>

@@ -1,11 +1,13 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { detectPddTrackingStage } from '@/lib/pdd-status-mapper';
+import { detectShopeeTrackingStage } from '@/lib/shopee-status-mapper';
 import { fanOutStaffNotifications, resolveRecipientNames } from '@/lib/services/staff-message-service';
 import {
-  resolvePindoudouSupplier,
+  resolvePlatformSupplier,
   updateProductSupplierPrice,
-} from './pdd-price-match-service';
+} from './platform-sync-helpers';
 import { attachPddOrderNoToPo } from './pdd-price-review-service';
+import type { OnlinePlatform } from '@/types';
 import type { OwnerTodoItem } from '@/types/owner-todo.types';
 
 async function getOwnerAdminNames(supabase: SupabaseClient): Promise<string[]> {
@@ -34,9 +36,9 @@ export async function notifyOwnersOfMissingPddOrders(
     const recipients = resolveRecipientNames(owners);
     if (recipients.length === 0) return;
     await fanOutStaffNotifications(supabase, recipients, {
-      senderName: actorName || 'PDD Sync',
-      title: 'Missed PDD Orders Found',
-      message: `${newlyMissingCount} PDD order(s) from Pinduoduo are not encoded in the CRM yet — review or encode PO.`,
+      senderName: actorName || 'Online Sync',
+      title: 'Missed Online Orders Found',
+      message: `${newlyMissingCount} unencoded order(s) from Pinduoduo / Shopee are not in the CRM yet — review or encode PO.`,
       link: '/dashboard/inventory/pdd-prices?tab=missing',
     });
   } catch (e) {
@@ -49,12 +51,12 @@ export async function pddMissingOrdersTodoRow(
 ): Promise<OwnerTodoItem | null> {
   const { data, error } = await supabase
     .from('pdd_sync_price_reviews')
-    .select('id, qty, unit_price_php')
+    .select('id, platform, qty, unit_price_php')
     .eq('kind', 'missing_order')
     .eq('status', 'pending');
 
   if (error) throw error;
-  const rows = (data || []) as { id: string; qty: number | null; unit_price_php: number | null }[];
+  const rows = (data || []) as { id: string; platform: string | null; qty: number | null; unit_price_php: number | null }[];
   if (rows.length === 0) return null;
 
   const estTotal = rows.reduce(
@@ -62,11 +64,19 @@ export async function pddMissingOrdersTodoRow(
     0
   );
   const peso = estTotal > 0 ? ` (~₱${Math.round(estTotal).toLocaleString('en-PH')})` : '';
+  const shopeeCount = rows.filter((r) => r.platform === 'Shopee').length;
+  const pddCount = rows.length - shopeeCount;
+  const breakdown =
+    shopeeCount > 0 && pddCount > 0
+      ? `${pddCount} PDD · ${shopeeCount} Shopee orders`
+      : shopeeCount > 0
+      ? `${shopeeCount} Shopee order${shopeeCount === 1 ? '' : 's'}`
+      : `${pddCount} PDD order${pddCount === 1 ? '' : 's'}`;
 
   return {
     key: 'pdd_missing_orders',
-    title: 'Encode missed Pinduoduo orders',
-    detail: `${rows.length} PDD order${rows.length === 1 ? '' : 's'} synced from Pinduoduo ${rows.length === 1 ? 'is' : 'are'} not in the CRM yet${peso}.`,
+    title: shopeeCount > 0 ? 'Encode missed online orders' : 'Encode missed Pinduoduo orders',
+    detail: `${breakdown} not in the CRM yet${peso}.`,
     count: rows.length,
     amount: estTotal > 0 ? Math.round(estTotal) : null,
     level: 'amber',
@@ -105,8 +115,10 @@ async function learnProductLink(
   nowIso: string
 ) {
   if (!rev.pdd_goods_id) return;
+  const rowPlatform: OnlinePlatform = rev.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo';
   await supabase.from('pdd_product_links').upsert(
     {
+      platform: rowPlatform,
       pdd_goods_id: rev.pdd_goods_id,
       pdd_sku_id: rev.pdd_sku_id || '',
       pdd_goods_name: rev.pdd_goods_name,
@@ -120,31 +132,35 @@ async function learnProductLink(
       created_by_name: actorName,
       updated_at: nowIso,
     },
-    { onConflict: 'pdd_goods_id,pdd_sku_id' }
+    { onConflict: 'platform,pdd_goods_id,pdd_sku_id' }
   );
 }
 
-/** Same order through PDD Sync again: tracking stage + inbound_packages / parcels for Scan-to-Unbox. */
+/** Same order through Sync again: tracking stage + inbound_packages / parcels for Scan-to-Unbox. */
 async function syncReviewOrder(supabase: SupabaseClient, rev: MissingReviewRow, qty: number, actorName: string) {
   const { cnNos, phNos } = trackingNosOf(rev);
+  const rowPlatform: OnlinePlatform = rev.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo';
+  const payload = {
+    platform: rowPlatform,
+    platformOrderNo: rev.platform_order_no,
+    chinaTrackingNos: cnNos,
+    phTrackingNos: phNos,
+    statusText: rev.status_text || null,
+    itemTitle: rev.pdd_goods_name || null,
+    goodsId: rev.pdd_goods_id || null,
+    skuId: rev.pdd_sku_id || '',
+    qty,
+    unitPriceCny: rev.unit_price_cny ? Number(rev.unit_price_cny) : null,
+    unitPricePhp: rowPlatform === 'Shopee' && rev.unit_price_php ? Number(rev.unit_price_php) : null,
+    orderPlacedAt: rev.order_placed_at || null,
+  };
+  if (rowPlatform === 'Shopee') {
+    const { syncCapturedShopeeOrders } = await import('./shopee-extension-sync-service');
+    await syncCapturedShopeeOrders(supabase, [payload], actorName);
+    return;
+  }
   const { syncCapturedPddOrders } = await import('./pdd-extension-sync-service');
-  await syncCapturedPddOrders(
-    supabase,
-    [
-      {
-        platformOrderNo: rev.platform_order_no,
-        chinaTrackingNos: cnNos,
-        phTrackingNos: phNos,
-        statusText: rev.status_text || null,
-        itemTitle: rev.pdd_goods_name || null,
-        goodsId: rev.pdd_goods_id || null,
-        skuId: rev.pdd_sku_id || '',
-        qty,
-        unitPriceCny: rev.unit_price_cny ? Number(rev.unit_price_cny) : null,
-      },
-    ],
-    actorName
-  );
+  await syncCapturedPddOrders(supabase, [payload], actorName);
 }
 
 async function markMissingReviewDone(
@@ -167,6 +183,7 @@ async function markMissingReviewDone(
     .eq('id', rev.id);
 
   if (rev.pdd_goods_id) {
+    const rowPlatform: OnlinePlatform = rev.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo';
     await supabase
       .from('pdd_sync_price_reviews')
       .update({
@@ -176,6 +193,7 @@ async function markMissingReviewDone(
         resolved_at: nowIso,
         updated_at: nowIso,
       })
+      .eq('platform', rowPlatform)
       .eq('pdd_goods_id', rev.pdd_goods_id)
       .eq('pdd_sku_id', rev.pdd_sku_id || '')
       .eq('kind', 'unmatched_product')
@@ -228,10 +246,11 @@ export async function encodeMissingPddOrder(
   }
 ) {
   const rev = await loadPendingMissingReview(supabase, input.reviewId);
+  const rowPlatform: OnlinePlatform = rev.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo';
   const qty = Math.max(1, Math.round(Number(input.qty || rev.qty || 1)));
   const unitCostPhp = Math.max(0, Math.round(Number(input.unitCostPhp || 0) * 100) / 100);
   const nowIso = new Date().toISOString();
-  const pddSupplier = await resolvePindoudouSupplier(supabase);
+  const supplier = await resolvePlatformSupplier(supabase, rowPlatform);
 
   // A PO with this order # already exists (e.g. its other item was encoded first):
   // add this item to it when it isn't on it yet, never a second PO.
@@ -255,7 +274,7 @@ export async function encodeMissingPddOrder(
         .insert({
           po_id: existingPo.id,
           product_id: input.productId,
-          supplier_id: pddSupplier?.id || null,
+          supplier_id: supplier?.id || null,
           expected_qty: qty,
           received_qty: 0,
           unit_cost: unitCostPhp,
@@ -267,8 +286,8 @@ export async function encodeMissingPddOrder(
       poItemId = added?.id || null;
     }
     await learnProductLink(supabase, rev, input.productId, unitCostPhp, input.actorName, nowIso);
-    if (input.updateSupplierPrice && unitCostPhp > 0 && pddSupplier) {
-      await updateProductSupplierPrice(supabase, input.productId, pddSupplier.id, pddSupplier.name, unitCostPhp);
+    if (input.updateSupplierPrice && unitCostPhp > 0 && supplier) {
+      await updateProductSupplierPrice(supabase, input.productId, supplier.id, supplier.name, unitCostPhp);
     }
     await markMissingReviewDone(
       supabase,
@@ -280,28 +299,40 @@ export async function encodeMissingPddOrder(
   }
 
   const { cnNos, phNos } = trackingNosOf(rev);
-  const detected = detectPddTrackingStage(
-    {
-      platformOrderNo: rev.platform_order_no,
-      chinaTrackingNos: cnNos,
-      phTrackingNos: phNos,
-      statusText: rev.status_text || null,
-    },
-    phNos,
-    cnNos
-  );
+  const detected =
+    rowPlatform === 'Shopee'
+      ? detectShopeeTrackingStage(
+          {
+            platform: 'Shopee',
+            platformOrderNo: rev.platform_order_no,
+            chinaTrackingNos: [],
+            phTrackingNos: phNos,
+            statusText: rev.status_text || null,
+          },
+          phNos
+        )
+      : detectPddTrackingStage(
+          {
+            platformOrderNo: rev.platform_order_no,
+            chinaTrackingNos: cnNos,
+            phTrackingNos: phNos,
+            statusText: rev.status_text || null,
+          },
+          phNos,
+          cnNos
+        );
 
   const { data: createdPo, error: poErr } = await supabase
     .from('purchase_orders')
     .insert({
       status: 'pending_receipt',
-      tracking_route: 'china_import',
+      tracking_route: rowPlatform === 'Shopee' ? 'local' : 'china_import',
       platform_order_no: rev.platform_order_no,
       tracking_no: phNos[0] || cnNos[0] || null,
       tracking_stage: detected.stage || 'ordered',
       tracking_stage_at: nowIso,
       created_by: input.actorName,
-      notes: 'Encoded from PDD Sync missed order',
+      notes: `Encoded from ${rowPlatform === 'Shopee' ? 'Shopee' : 'PDD'} Sync missed order`,
     })
     .select('id')
     .single();
@@ -312,7 +343,7 @@ export async function encodeMissingPddOrder(
     .insert({
       po_id: createdPo.id,
       product_id: input.productId,
-      supplier_id: pddSupplier?.id || null,
+      supplier_id: supplier?.id || null,
       expected_qty: qty,
       received_qty: 0,
       unit_cost: unitCostPhp,
@@ -323,8 +354,8 @@ export async function encodeMissingPddOrder(
   if (itemErr) throw itemErr;
 
   await learnProductLink(supabase, rev, input.productId, unitCostPhp, input.actorName, nowIso);
-  if (input.updateSupplierPrice && unitCostPhp > 0 && pddSupplier) {
-    await updateProductSupplierPrice(supabase, input.productId, pddSupplier.id, pddSupplier.name, unitCostPhp);
+  if (input.updateSupplierPrice && unitCostPhp > 0 && supplier) {
+    await updateProductSupplierPrice(supabase, input.productId, supplier.id, supplier.name, unitCostPhp);
   }
   await markMissingReviewDone(
     supabase,

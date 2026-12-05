@@ -9,11 +9,13 @@ import { ArrowLeft, Loader2, RefreshCw, ShieldAlert } from 'lucide-react';
 import { useRoleCheck } from '@/hooks/useRoleCheck';
 import { usePddDisputes } from '@/hooks/usePddDisputes';
 import { PddDisputeCard } from '@/components/dashboard/pdd/PddDisputeCard';
+import { PlatformFilterPills, type PlatformFilterValue } from '@/components/dashboard/pdd/PlatformFilterPills';
 
 export default function PddDisputesPage() {
   const { isManagement, isLoading: roleLoading } = useRoleCheck();
-  const { claims, kpis, loading, savingId, error, refresh, updateClaim } = usePddDisputes();
+  const { claims, loading, savingId, error, refresh, updateClaim } = usePddDisputes();
   const [filter, setFilter] = useState<'open' | 'all'>('open');
+  const [platformFilter, setPlatformFilter] = useState<PlatformFilterValue>('all');
 
   if (!roleLoading && !isManagement) {
     return (
@@ -30,10 +32,23 @@ export default function PddDisputesPage() {
     );
   }
 
-  const visibleClaims =
-    filter === 'open'
-      ? claims.filter((c) => ['open', 'submitted_pdd', 'escalated'].includes(c.status))
-      : claims;
+  const platformCounts = {
+    all: claims.length,
+    Pinduoduo: claims.filter((c) => (c.platform || 'Pinduoduo') === 'Pinduoduo').length,
+    Shopee: claims.filter((c) => c.platform === 'Shopee').length,
+  };
+  const platformClaims = claims.filter(
+    (c) => platformFilter === 'all' || (c.platform || 'Pinduoduo') === platformFilter
+  );
+  const openList = platformClaims.filter((c) => ['open', 'submitted_pdd', 'escalated'].includes(c.status));
+  const nowMs = Date.now();
+  const filteredKpis = {
+    openCount: openList.length,
+    phpAtRisk: openList.reduce((s, c) => s + Number(c.estimatedLossPhp || 0), 0),
+    urgentUnder48hCount: openList.filter((c) => (new Date(c.disputeDeadlineAt).getTime() - nowMs) / 3600000 < 48).length,
+    phpRecovered: platformClaims.filter((c) => c.status === 'refunded').reduce((s, c) => s + Number(c.refundedAmountPhp || 0), 0),
+  };
+  const visibleClaims = filter === 'open' ? openList : platformClaims;
 
   return (
     <div className="max-w-4xl mx-auto space-y-4 pb-16">
@@ -45,7 +60,7 @@ export default function PddDisputesPage() {
             </Link>
           </Button>
           <div>
-            <h1 className="text-xl font-bold font-headline">PDD Refund &amp; Dispute Guard</h1>
+            <h1 className="text-xl font-bold font-headline">Refund &amp; Dispute Guard (PDD &amp; Shopee)</h1>
             <p className="text-xs text-muted-foreground">7-day after-delivery refund window tracker</p>
           </div>
         </div>
@@ -59,33 +74,35 @@ export default function PddDisputesPage() {
         </div>
       </div>
 
+      <PlatformFilterPills value={platformFilter} onChange={setPlatformFilter} counts={platformCounts} />
+
       {/* KPI Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
         <Card>
           <CardContent className="p-3">
             <p className="text-[11px] text-muted-foreground">Open Claims</p>
-            <p className="text-xl font-bold">{kpis.openCount}</p>
+            <p className="text-xl font-bold">{filteredKpis.openCount}</p>
           </CardContent>
         </Card>
         <Card>
           <CardContent className="p-3">
             <p className="text-[11px] text-muted-foreground">₱ at Risk</p>
             <p className="text-xl font-bold text-amber-700">
-              ₱{Math.round(kpis.phpAtRisk).toLocaleString('en-PH')}
+              ₱{Math.round(filteredKpis.phpAtRisk).toLocaleString('en-PH')}
             </p>
           </CardContent>
         </Card>
-        <Card className={kpis.urgentUnder48hCount > 0 ? 'border-red-300 bg-red-50/50' : ''}>
+        <Card className={filteredKpis.urgentUnder48hCount > 0 ? 'border-red-300 bg-red-50/50' : ''}>
           <CardContent className="p-3">
             <p className="text-[11px] text-muted-foreground">Urgent (&lt; 48h)</p>
-            <p className="text-xl font-bold text-red-700">{kpis.urgentUnder48hCount}</p>
+            <p className="text-xl font-bold text-red-700">{filteredKpis.urgentUnder48hCount}</p>
           </CardContent>
         </Card>
         <Card>
           <CardContent className="p-3">
             <p className="text-[11px] text-muted-foreground">₱ Recovered</p>
             <p className="text-xl font-bold text-emerald-700">
-              ₱{Math.round(kpis.phpRecovered).toLocaleString('en-PH')}
+              ₱{Math.round(filteredKpis.phpRecovered).toLocaleString('en-PH')}
             </p>
           </CardContent>
         </Card>
@@ -99,7 +116,7 @@ export default function PddDisputesPage() {
           variant={filter === 'open' ? 'default' : 'outline'}
           onClick={() => setFilter('open')}
         >
-          Open Queue <Badge variant="secondary" className="ml-1.5">{kpis.openCount}</Badge>
+          Open Queue <Badge variant="secondary" className="ml-1.5">{filteredKpis.openCount}</Badge>
         </Button>
         <Button
           type="button"
@@ -107,7 +124,7 @@ export default function PddDisputesPage() {
           variant={filter === 'all' ? 'default' : 'outline'}
           onClick={() => setFilter('all')}
         >
-          All Claims <Badge variant="secondary" className="ml-1.5">{claims.length}</Badge>
+          All Claims <Badge variant="secondary" className="ml-1.5">{platformClaims.length}</Badge>
         </Button>
       </div>
 

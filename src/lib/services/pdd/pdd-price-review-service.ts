@@ -1,10 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
-  getPddFxRate,
-  resolvePindoudouSupplier,
+  resolvePlatformSupplier,
   updateProductSupplierPrice,
-} from './pdd-price-match-service';
+} from './platform-sync-helpers';
+import { getPddFxRate } from './pdd-price-match-service';
 import type {
+  OnlinePlatform,
   PddPriceCandidate,
   PddPriceReviewOverview,
   PddPriceReviewRow,
@@ -26,8 +27,8 @@ export async function getPddPriceReviewOverview(
       .from('purchase_order_items')
       .select('po_id, product_id, expected_qty, unit_cost, products(name, variant_name), purchase_orders!inner(tracking_route, notes, platform_order_no)')
       .eq('status', 'pending_receipt')
-      .eq('purchase_orders.tracking_route', 'china_import')
-      .limit(120),
+      .in('purchase_orders.tracking_route', ['china_import', 'local'])
+      .limit(180),
   ]);
 
   if (error) throw error;
@@ -39,11 +40,14 @@ export async function getPddPriceReviewOverview(
     .map((r: any) => {
       if (!String(r.purchase_orders?.platform_order_no || '').trim()) unlinkedPoIds.add(r.po_id);
       const p = Array.isArray(r.products) ? r.products[0] : r.products;
+      const candPlatform: OnlinePlatform =
+        r.purchase_orders?.tracking_route === 'local' ? 'Shopee' : 'Pinduoduo';
       return {
         productId: r.product_id,
         productName: p?.name || 'Product',
         variantName: p?.variant_name || null,
         poId: r.po_id,
+        platform: candPlatform,
         expectedQty: Math.round(Number(r.expected_qty || 0)),
         unitCostPhp: Number(r.unit_cost || 0),
       };
@@ -51,12 +55,14 @@ export async function getPddPriceReviewOverview(
 
   const mapped: PddPriceReviewRow[] = (rows || []).map((r: any) => {
     const prod = Array.isArray(r.products) ? r.products[0] : r.products;
+    const rowPlatform: OnlinePlatform = r.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo';
     const unitPhp = r.unit_price_php !== null ? Number(r.unit_price_php) : null;
     // A missed order: unlinked POs for its memorized product, or near its qty / price when
     // the product isn't known, so the owner links instead of encoding a 2nd PO (2026-12-05).
+    const samePlatform = openPoCandidates.filter((c) => c.platform === rowPlatform);
     const candidates =
       r.kind === 'missing_order'
-        ? openPoCandidates
+        ? samePlatform
             .filter((c) => unlinkedPoIds.has(c.poId))
             .filter((c) =>
               r.product_id
@@ -66,7 +72,7 @@ export async function getPddPriceReviewOverview(
             )
             .slice(0, 4)
         : r.kind === 'unmatched_product'
-        ? openPoCandidates
+        ? samePlatform
             .filter(
               (c) =>
                 c.expectedQty === Number(r.qty || 1) ||
@@ -77,6 +83,7 @@ export async function getPddPriceReviewOverview(
 
     return {
       id: r.id,
+      platform: rowPlatform,
       platformOrderNo: r.platform_order_no,
       pddGoodsId: r.pdd_goods_id || null,
       pddSkuId: r.pdd_sku_id || '',
@@ -100,6 +107,7 @@ export async function getPddPriceReviewOverview(
       chinaTrackingNos: Array.isArray(r.china_tracking_nos) ? r.china_tracking_nos : [],
       phTrackingNos: Array.isArray(r.ph_tracking_nos) ? r.ph_tracking_nos : [],
       statusText: r.status_text || null,
+      orderPlacedAt: r.order_placed_at || null,
       createdAt: r.created_at,
       candidates,
     };
@@ -128,17 +136,19 @@ export async function applyPriceReview(
   const finalPhp = Number(input.customPhpPrice ?? rev.unit_price_php ?? 0);
   if (!(finalPhp > 0)) throw new Error('Price must be greater than 0.');
 
+  const rowPlatform: OnlinePlatform = rev.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo';
   if (rev.po_item_id) {
     await supabase.from('purchase_order_items').update({ unit_cost: finalPhp }).eq('id', rev.po_item_id);
   }
-  const pddSupplier = await resolvePindoudouSupplier(supabase);
-  if (rev.product_id && pddSupplier) {
-    await updateProductSupplierPrice(supabase, rev.product_id, pddSupplier.id, pddSupplier.name, finalPhp);
+  const supplier = await resolvePlatformSupplier(supabase, rowPlatform);
+  if (rev.product_id && supplier) {
+    await updateProductSupplierPrice(supabase, rev.product_id, supplier.id, supplier.name, finalPhp);
   }
   if (rev.pdd_goods_id) {
     await supabase
       .from('pdd_product_links')
       .update({ last_unit_price_php: finalPhp, updated_at: new Date().toISOString() })
+      .eq('platform', rowPlatform)
       .eq('pdd_goods_id', rev.pdd_goods_id)
       .eq('pdd_sku_id', rev.pdd_sku_id || '');
   }
@@ -212,7 +222,9 @@ export async function linkUnmatchedPddProduct(
   const finalPhp = Number(input.customPhpPrice ?? rev.unit_price_php ?? 0);
   const nowIso = new Date().toISOString();
 
-  // Check the PO first so nothing is saved when it belongs to another PDD order.
+  const rowPlatform: OnlinePlatform = rev.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo';
+
+  // Check the PO first so nothing is saved when it belongs to another order.
   if (input.poId) {
     await attachPddOrderNoToPo(supabase, input.poId, rev.platform_order_no, input.actorName);
   }
@@ -220,6 +232,7 @@ export async function linkUnmatchedPddProduct(
   if (rev.pdd_goods_id) {
     await supabase.from('pdd_product_links').upsert(
       {
+        platform: rowPlatform,
         pdd_goods_id: rev.pdd_goods_id,
         pdd_sku_id: rev.pdd_sku_id || '',
         pdd_goods_name: rev.pdd_goods_name,
@@ -233,14 +246,14 @@ export async function linkUnmatchedPddProduct(
         created_by_name: input.actorName,
         updated_at: nowIso,
       },
-      { onConflict: 'pdd_goods_id,pdd_sku_id' }
+      { onConflict: 'platform,pdd_goods_id,pdd_sku_id' }
     );
   }
 
   if (input.applyPrice && finalPhp > 0) {
-    const pddSupplier = await resolvePindoudouSupplier(supabase);
-    if (pddSupplier) {
-      await updateProductSupplierPrice(supabase, input.productId, pddSupplier.id, pddSupplier.name, finalPhp);
+    const supplier = await resolvePlatformSupplier(supabase, rowPlatform);
+    if (supplier) {
+      await updateProductSupplierPrice(supabase, input.productId, supplier.id, supplier.name, finalPhp);
     }
   }
 
@@ -266,6 +279,7 @@ export async function linkUnmatchedPddProduct(
         resolved_at: nowIso,
         updated_at: nowIso,
       })
+      .eq('platform', rowPlatform)
       .eq('pdd_goods_id', rev.pdd_goods_id)
       .eq('pdd_sku_id', rev.pdd_sku_id || '')
       .eq('kind', 'unmatched_product')
