@@ -9,6 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Check, Link2, Loader2, PhilippinePeso, RefreshCw, Tag, X } from 'lucide-react';
 import { usePddPriceReviews } from '@/hooks/usePddPriceReviews';
 import { PddUnmatchedProductCard } from '@/components/dashboard/pdd/PddUnmatchedProductCard';
+import { PddMissingOrderCard } from '@/components/dashboard/pdd/PddMissingOrderCard';
 import type { PddPriceReviewRow } from '@/types';
 
 function PriceDiffCard({
@@ -105,11 +106,21 @@ export default function PddPricesPage() {
     saveFxRate,
     applyPrice,
     linkProduct,
+    encodeMissingOrder,
     dismissReview,
     searchProducts,
   } = usePddPriceReviews();
 
   const [fxInput, setFxInput] = useState('8.20');
+  const [activeTab, setActiveTab] = useState<'missing' | 'prices' | 'unmatched'>('prices');
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === 'missing') {
+      setActiveTab('missing');
+    } else if ((overview?.missingOrders.length ?? 0) > 0 && (overview?.priceDiffs.length ?? 0) === 0) {
+      setActiveTab('missing');
+    }
+  }, [overview?.missingOrders.length, overview?.priceDiffs.length]);
 
   useEffect(() => {
     if (overview?.fxRate) setFxInput(String(overview.fxRate));
@@ -179,15 +190,43 @@ export default function PddPricesPage() {
         </div>
       )}
 
-      <Tabs defaultValue="prices">
-        <TabsList className="grid w-full grid-cols-2">
+      <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as 'missing' | 'prices' | 'unmatched')}>
+        <TabsList className="grid w-full grid-cols-3">
+          <TabsTrigger value="missing" className={(overview?.missingOrders.length ?? 0) > 0 ? 'text-amber-800 font-semibold' : ''}>
+            Missed Orders ({overview?.missingOrders.length ?? 0})
+          </TabsTrigger>
           <TabsTrigger value="prices">
             Price Changes ({overview?.priceDiffs.length ?? 0})
           </TabsTrigger>
           <TabsTrigger value="unmatched">
-            Match New PDD Products ({overview?.unmatchedProducts.length ?? 0})
+            Match Products ({overview?.unmatchedProducts.length ?? 0})
           </TabsTrigger>
         </TabsList>
+
+        <TabsContent value="missing" className="space-y-3 mt-3">
+          {loading ? (
+            <div className="flex justify-center py-10">
+              <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
+            </div>
+          ) : (overview?.missingOrders.length ?? 0) === 0 ? (
+            <Card>
+              <CardContent className="p-8 text-center text-sm text-muted-foreground">
+                No missed PDD orders! Every synced Pinduoduo order is encoded in the CRM.
+              </CardContent>
+            </Card>
+          ) : (
+            overview?.missingOrders.map((row) => (
+              <PddMissingOrderCard
+                key={row.id}
+                row={row}
+                busy={busyId === row.id}
+                onSearchProducts={searchProducts}
+                onEncodeOrder={encodeMissingOrder}
+                onDismiss={dismissReview}
+              />
+            ))
+          )}
+        </TabsContent>
 
         <TabsContent value="prices" className="space-y-3 mt-3">
           {loading ? (

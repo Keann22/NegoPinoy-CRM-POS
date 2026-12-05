@@ -298,6 +298,8 @@ export interface PddExtensionSyncResult {
   autoFilledPricesCount: number;
   priceReviewsQueued: number;
   unmatchedProductsQueued: number;
+  newlyMissingOrdersCount: number;
+  pendingMissingOrdersTotal: number;
   fxRate: number;
   unmatchedOrders: { platformOrderNo: string; itemTitle: string | null }[];
 }
@@ -331,8 +333,11 @@ export interface PddPriceReviewRow {
   variantName: string | null;
   productImageUrl: string | null;
   currentCrmPricePhp: number | null;
-  kind: 'price_diff' | 'unmatched_product';
+  kind: 'price_diff' | 'unmatched_product' | 'missing_order';
   status: 'pending' | 'applied' | 'matched' | 'dismissed';
+  chinaTrackingNos?: string[];
+  phTrackingNos?: string[];
+  statusText?: string | null;
   createdAt: string;
   candidates?: PddPriceCandidate[];
 }
@@ -342,4 +347,5 @@ export interface PddPriceReviewOverview {
   learnedLinksCount: number;
   priceDiffs: PddPriceReviewRow[];
   unmatchedProducts: PddPriceReviewRow[];
+  missingOrders: PddPriceReviewRow[];
 }

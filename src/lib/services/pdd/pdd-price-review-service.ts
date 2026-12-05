@@ -50,7 +50,7 @@ export async function getPddPriceReviewOverview(
     const prod = Array.isArray(r.products) ? r.products[0] : r.products;
     const unitPhp = r.unit_price_php !== null ? Number(r.unit_price_php) : null;
     const candidates =
-      r.kind === 'unmatched_product'
+      (r.kind === 'unmatched_product' || (r.kind === 'missing_order' && !r.product_id))
         ? openPoCandidates
             .filter(
               (c) =>
@@ -82,6 +82,9 @@ export async function getPddPriceReviewOverview(
       currentCrmPricePhp: r.current_crm_price_php !== null ? Number(r.current_crm_price_php) : null,
       kind: r.kind,
       status: r.status,
+      chinaTrackingNos: Array.isArray(r.china_tracking_nos) ? r.china_tracking_nos : [],
+      phTrackingNos: Array.isArray(r.ph_tracking_nos) ? r.ph_tracking_nos : [],
+      statusText: r.status_text || null,
       createdAt: r.created_at,
       candidates,
     };
@@ -92,6 +95,7 @@ export async function getPddPriceReviewOverview(
     learnedLinksCount: linksCount || 0,
     priceDiffs: mapped.filter((m) => m.kind === 'price_diff'),
     unmatchedProducts: mapped.filter((m) => m.kind === 'unmatched_product'),
+    missingOrders: mapped.filter((m) => m.kind === 'missing_order'),
   };
 }
 

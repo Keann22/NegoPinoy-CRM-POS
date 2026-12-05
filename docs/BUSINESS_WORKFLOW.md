@@ -85,6 +85,13 @@ Receipts:
   auto-fills `₱0` prices, and queues price differences or brand-new unmapped PDD products
   for owner review on `/dashboard/inventory/pdd-prices` (never overwriting non-zero
   Procurement Sheet prices without approval).
+- **Missed / Unencoded PDD Order Alerts (2026-12-05):** Any non-cancelled PDD order
+  captured by PDD Sync with no matching PO in the CRM is queued under `kind = 'missing_order'`,
+  surfaces in **Owner To-Do** (`Encode missed Pinduoduo orders`), sends an owner-only
+  Notification Bell alert, and shows an alert banner in the Chrome extension popup. Owners
+  can either **Encode PO into CRM** in 1 tap (auto-creating `purchase_orders`,
+  `purchase_order_items`, tracking stages, and `inbound_parcels`) or dismiss personal
+  orders permanently (`Personal / Ignore`).
   **Review fixes (same day, before the first sync):**
   - **A PH waybill doesn't mean J&T has it.** The consolidator gives the J&T 91… number
     when it bags the boxes in China, so it only proves "Dispatched from warehouse"

@@ -12,6 +12,7 @@ export type OwnerTodoKey =
   | 'costs'
   | 'unpaid_other'
   | 'pdd_disputes'
+  | 'pdd_missing_orders'
   | 'payment_audit'
   | 'cash_box';
 

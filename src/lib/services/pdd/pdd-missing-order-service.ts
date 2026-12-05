@@ -1,0 +1,241 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { detectPddTrackingStage } from '@/lib/pdd-status-mapper';
+import { fanOutStaffNotifications, resolveRecipientNames } from '@/lib/services/staff-message-service';
+import {
+  resolvePindoudouSupplier,
+  updateProductSupplierPrice,
+} from './pdd-price-match-service';
+import type { OwnerTodoItem } from '@/types/owner-todo.types';
+
+async function getOwnerAdminNames(supabase: SupabaseClient): Promise<string[]> {
+  const { data } = await supabase.auth.admin.listUsers({ perPage: 200 });
+  const names = (data?.users || [])
+    .filter((u: any) => {
+      const roles: string[] = Array.isArray(u.app_metadata?.roles) ? u.app_metadata.roles : [];
+      return roles.some((r) => r === 'owner' || r === 'admin');
+    })
+    .map((u: any) => {
+      const meta = u.user_metadata || {};
+      return `${meta.first_name || ''} ${meta.last_name || ''}`.trim() || u.email || '';
+    })
+    .filter(Boolean);
+  return Array.from(new Set(names));
+}
+
+export async function notifyOwnersOfMissingPddOrders(
+  supabase: SupabaseClient,
+  newlyMissingCount: number,
+  actorName: string
+) {
+  if (newlyMissingCount <= 0) return;
+  try {
+    const owners = await getOwnerAdminNames(supabase);
+    const recipients = resolveRecipientNames(owners);
+    if (recipients.length === 0) return;
+    await fanOutStaffNotifications(supabase, recipients, {
+      senderName: actorName || 'PDD Sync',
+      title: 'Missed PDD Orders Found',
+      message: `${newlyMissingCount} PDD order(s) from Pinduoduo are not encoded in the CRM yet — review or encode PO.`,
+      link: '/dashboard/inventory/pdd-prices?tab=missing',
+    });
+  } catch (e) {
+    console.error('Missing PDD order bell notification failed (non-fatal):', e);
+  }
+}
+
+export async function pddMissingOrdersTodoRow(
+  supabase: SupabaseClient
+): Promise<OwnerTodoItem | null> {
+  const { data, error } = await supabase
+    .from('pdd_sync_price_reviews')
+    .select('id, qty, unit_price_php')
+    .eq('kind', 'missing_order')
+    .eq('status', 'pending');
+
+  if (error) throw error;
+  const rows = (data || []) as { id: string; qty: number | null; unit_price_php: number | null }[];
+  if (rows.length === 0) return null;
+
+  const estTotal = rows.reduce(
+    (s, r) => s + Math.max(1, Number(r.qty || 1)) * Number(r.unit_price_php || 0),
+    0
+  );
+  const peso = estTotal > 0 ? ` (~₱${Math.round(estTotal).toLocaleString('en-PH')})` : '';
+
+  return {
+    key: 'pdd_missing_orders',
+    title: 'Encode missed Pinduoduo orders',
+    detail: `${rows.length} PDD order${rows.length === 1 ? '' : 's'} synced from Pinduoduo ${rows.length === 1 ? 'is' : 'are'} not in the CRM yet${peso}.`,
+    count: rows.length,
+    amount: estTotal > 0 ? Math.round(estTotal) : null,
+    level: 'amber',
+    href: '/dashboard/inventory/pdd-prices?tab=missing',
+    actionLabel: 'Review Missed Orders',
+  };
+}
+
+export async function encodeMissingPddOrder(
+  supabase: SupabaseClient,
+  input: {
+    reviewId: string;
+    productId: string;
+    qty: number;
+    unitCostPhp: number;
+    updateSupplierPrice?: boolean;
+    actorName: string;
+  }
+) {
+  const { data: rev, error: revErr } = await supabase
+    .from('pdd_sync_price_reviews')
+    .select('*')
+    .eq('id', input.reviewId)
+    .single();
+  if (revErr || !rev) throw new Error('Missed order review row not found.');
+
+  const qty = Math.max(1, Math.round(Number(input.qty || rev.qty || 1)));
+  const unitCostPhp = Math.max(0, Math.round(Number(input.unitCostPhp || 0) * 100) / 100);
+  const nowIso = new Date().toISOString();
+
+  // Check if a non-STAFF_DRAFT PO already exists for this platform_order_no
+  const { data: existingPos } = await supabase
+    .from('purchase_orders')
+    .select('id, notes')
+    .eq('platform_order_no', rev.platform_order_no);
+  const existingPo = (existingPos || []).find((p: any) => p.notes !== 'STAFF_DRAFT');
+  if (existingPo) {
+    await supabase
+      .from('pdd_sync_price_reviews')
+      .update({
+        po_id: existingPo.id,
+        status: 'applied',
+        resolved_by_name: input.actorName,
+        resolved_at: nowIso,
+        updated_at: nowIso,
+      })
+      .eq('id', rev.id);
+    return { alreadyExists: true, poId: existingPo.id };
+  }
+
+  const pddSupplier = await resolvePindoudouSupplier(supabase);
+  const cnNos: string[] = Array.isArray(rev.china_tracking_nos) ? rev.china_tracking_nos : [];
+  const phNos: string[] = Array.isArray(rev.ph_tracking_nos) ? rev.ph_tracking_nos : [];
+  const detected = detectPddTrackingStage(
+    {
+      platformOrderNo: rev.platform_order_no,
+      chinaTrackingNos: cnNos,
+      phTrackingNos: phNos,
+      statusText: rev.status_text || null,
+    },
+    phNos,
+    cnNos
+  );
+
+  const primaryTrack = phNos[0] || cnNos[0] || null;
+  const stage = detected.stage || 'ordered';
+
+  const { data: createdPo, error: poErr } = await supabase
+    .from('purchase_orders')
+    .insert({
+      status: 'pending_receipt',
+      tracking_route: 'china_import',
+      platform_order_no: rev.platform_order_no,
+      tracking_no: primaryTrack,
+      tracking_stage: stage,
+      tracking_stage_at: nowIso,
+      created_by: input.actorName,
+      notes: 'Encoded from PDD Sync missed order',
+    })
+    .select('id')
+    .single();
+  if (poErr || !createdPo) throw poErr || new Error('Failed to create PO');
+
+  const { data: createdPoItem, error: itemErr } = await supabase
+    .from('purchase_order_items')
+    .insert({
+      po_id: createdPo.id,
+      product_id: input.productId,
+      supplier_id: pddSupplier?.id || null,
+      expected_qty: qty,
+      received_qty: 0,
+      unit_cost: unitCostPhp,
+      status: 'pending_receipt',
+    })
+    .select('id')
+    .single();
+  if (itemErr) throw itemErr;
+
+  if (rev.pdd_goods_id) {
+    await supabase.from('pdd_product_links').upsert(
+      {
+        pdd_goods_id: rev.pdd_goods_id,
+        pdd_sku_id: rev.pdd_sku_id || '',
+        pdd_goods_name: rev.pdd_goods_name,
+        pdd_spec: rev.pdd_spec,
+        pdd_thumb_url: rev.pdd_thumb_url,
+        product_id: input.productId,
+        last_unit_price_cny: rev.unit_price_cny,
+        last_unit_price_php: unitCostPhp > 0 ? unitCostPhp : rev.unit_price_php,
+        last_fx_rate: rev.fx_rate,
+        source: 'manual_match',
+        created_by_name: input.actorName,
+        updated_at: nowIso,
+      },
+      { onConflict: 'pdd_goods_id,pdd_sku_id' }
+    );
+  }
+
+  if (input.updateSupplierPrice && unitCostPhp > 0 && pddSupplier) {
+    await updateProductSupplierPrice(supabase, input.productId, pddSupplier.id, pddSupplier.name, unitCostPhp);
+  }
+
+  // Hydrate inbound_packages / inbound_parcels / inbound_parcel_items for Scan-to-Unbox
+  const { syncCapturedPddOrders } = await import('./pdd-extension-sync-service');
+  await syncCapturedPddOrders(
+    supabase,
+    [
+      {
+        platformOrderNo: rev.platform_order_no,
+        chinaTrackingNos: cnNos,
+        phTrackingNos: phNos,
+        statusText: rev.status_text || null,
+        itemTitle: rev.pdd_goods_name || null,
+        goodsId: rev.pdd_goods_id || null,
+        skuId: rev.pdd_sku_id || '',
+        qty,
+        unitPriceCny: rev.unit_price_cny ? Number(rev.unit_price_cny) : null,
+      },
+    ],
+    input.actorName
+  );
+
+  await supabase
+    .from('pdd_sync_price_reviews')
+    .update({
+      po_id: createdPo.id,
+      po_item_id: createdPoItem?.id || null,
+      product_id: input.productId,
+      status: 'applied',
+      resolved_by_name: input.actorName,
+      resolved_at: nowIso,
+      updated_at: nowIso,
+    })
+    .eq('id', rev.id);
+
+  if (rev.pdd_goods_id) {
+    await supabase
+      .from('pdd_sync_price_reviews')
+      .update({
+        product_id: input.productId,
+        status: 'matched',
+        resolved_by_name: input.actorName,
+        resolved_at: nowIso,
+        updated_at: nowIso,
+      })
+      .eq('pdd_goods_id', rev.pdd_goods_id)
+      .eq('pdd_sku_id', rev.pdd_sku_id || '')
+      .eq('kind', 'unmatched_product')
+      .eq('status', 'pending');
+  }
+
+  return { alreadyExists: false, poId: createdPo.id };
+}

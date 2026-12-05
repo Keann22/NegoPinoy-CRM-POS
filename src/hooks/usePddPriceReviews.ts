@@ -75,6 +75,17 @@ export function usePddPriceReviews() {
     [postAction]
   );
 
+  const encodeMissingOrder = useCallback(
+    (input: {
+      reviewId: string;
+      productId: string;
+      qty: number;
+      unitCostPhp: number;
+      updateSupplierPrice?: boolean;
+    }) => postAction(input.reviewId, { action: 'encode_missing_order', ...input }),
+    [postAction]
+  );
+
   const dismissReview = useCallback(
     (reviewId: string) => postAction(reviewId, { action: 'dismiss_review', reviewId }),
     [postAction]
@@ -98,6 +109,7 @@ export function usePddPriceReviews() {
     saveFxRate,
     applyPrice,
     linkProduct,
+    encodeMissingOrder,
     dismissReview,
     searchProducts,
   };

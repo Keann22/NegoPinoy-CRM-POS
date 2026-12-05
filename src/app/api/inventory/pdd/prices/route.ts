@@ -8,6 +8,7 @@ import {
   getPddPriceReviewOverview,
   linkUnmatchedPddProduct,
 } from '@/lib/services/pdd/pdd-price-review-service';
+import { encodeMissingPddOrder } from '@/lib/services/pdd/pdd-missing-order-service';
 
 export const dynamic = 'force-dynamic';
 
@@ -68,6 +69,21 @@ export async function POST(req: Request) {
         actorName: caller.editor.name,
       });
       return NextResponse.json({ success: true });
+    }
+
+    if (action === 'encode_missing_order') {
+      if (!body?.reviewId || !body?.productId) {
+        return NextResponse.json({ error: 'Missing reviewId or productId.' }, { status: 400 });
+      }
+      const res = await encodeMissingPddOrder(serviceSupabase, {
+        reviewId: String(body.reviewId),
+        productId: String(body.productId),
+        qty: Number(body?.qty ?? 1),
+        unitCostPhp: Number(body?.unitCostPhp ?? 0),
+        updateSupplierPrice: Boolean(body?.updateSupplierPrice),
+        actorName: caller.editor.name,
+      });
+      return NextResponse.json(res);
     }
 
     if (action === 'dismiss_review') {

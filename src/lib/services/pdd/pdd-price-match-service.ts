@@ -140,18 +140,31 @@ export async function learnAndCheckPddPrice(
     actorName: string;
     /** Cancelled or refunded on PDD: still learn the product link, but don't touch prices. */
     skipPricing?: boolean;
+    chinaNos?: string[];
+    phNos?: string[];
   }
 ): Promise<{
   autoLearnedLinksCount: number;
   autoFilledPricesCount: number;
   priceReviewsQueued: number;
   unmatchedProductsQueued: number;
+  newlyMissingOrdersCount: number;
 }> {
-  const { order, matchedPos, fxRate, pddSupplier, actorName, skipPricing = false } = params;
+  const {
+    order,
+    matchedPos,
+    fxRate,
+    pddSupplier,
+    actorName,
+    skipPricing = false,
+    chinaNos = [],
+    phNos = [],
+  } = params;
   let autoLearnedLinksCount = 0;
   let autoFilledPricesCount = 0;
   let priceReviewsQueued = 0;
   let unmatchedProductsQueued = 0;
+  let newlyMissingOrdersCount = 0;
 
   const goodsId = String(order.goodsId || '').trim() || null;
   const skuId = String(order.skuId || '').trim();
@@ -161,6 +174,18 @@ export async function learnAndCheckPddPrice(
   const nowIso = new Date().toISOString();
 
   if (matchedPos.length > 0) {
+    await supabase
+      .from('pdd_sync_price_reviews')
+      .update({
+        status: 'applied',
+        resolved_by_name: 'Auto-matched on sync',
+        resolved_at: nowIso,
+        updated_at: nowIso,
+      })
+      .eq('platform_order_no', order.platformOrderNo)
+      .eq('kind', 'missing_order')
+      .eq('status', 'pending');
+
     for (const po of matchedPos) {
       const { data: poItems } = await supabase
         .from('purchase_order_items')
@@ -243,7 +268,13 @@ export async function learnAndCheckPddPrice(
         }
       }
     }
-    return { autoLearnedLinksCount, autoFilledPricesCount, priceReviewsQueued, unmatchedProductsQueued };
+    return {
+      autoLearnedLinksCount,
+      autoFilledPricesCount,
+      priceReviewsQueued,
+      unmatchedProductsQueued,
+      newlyMissingOrdersCount,
+    };
   }
 
   // Unmatched PO: try learned goods_id/sku_id link first
@@ -305,11 +336,53 @@ export async function learnAndCheckPddPrice(
         if (queued) priceReviewsQueued += 1;
       }
     }
-    return { autoLearnedLinksCount, autoFilledPricesCount, priceReviewsQueued, unmatchedProductsQueued };
+  }
+
+  // Queue missed / unencoded PDD order alert (never reopens dismissed/encoded rows)
+  if (!skipPricing) {
+    const { data: existingMissing } = await supabase
+      .from('pdd_sync_price_reviews')
+      .select('id, status')
+      .eq('platform_order_no', order.platformOrderNo)
+      .eq('pdd_sku_id', skuId)
+      .eq('kind', 'missing_order')
+      .maybeSingle();
+
+    const missingRow = {
+      platform_order_no: order.platformOrderNo,
+      pdd_goods_id: goodsId,
+      pdd_sku_id: skuId,
+      pdd_goods_name: order.itemTitle || null,
+      pdd_spec: order.spec || null,
+      pdd_thumb_url: order.thumbUrl || null,
+      qty,
+      unit_price_cny: unitCny,
+      total_amount_cny: totalCny,
+      fx_rate: fxRate,
+      unit_price_php: unitPhp,
+      product_id: linkedProductId,
+      china_tracking_nos: chinaNos,
+      ph_tracking_nos: phNos,
+      status_text: order.statusText || null,
+      kind: 'missing_order',
+      updated_at: nowIso,
+    };
+
+    if (!existingMissing) {
+      const { error: insErr } = await supabase
+        .from('pdd_sync_price_reviews')
+        .insert({ ...missingRow, status: 'pending' });
+      if (!insErr) newlyMissingOrdersCount += 1;
+    } else if (existingMissing.status === 'pending') {
+      await supabase
+        .from('pdd_sync_price_reviews')
+        .update(missingRow)
+        .eq('id', existingMissing.id);
+    }
   }
 
   // Brand-new / unmapped PDD item
-  if (!skipPricing && (goodsId || order.itemTitle)) {
+  if (!linkedProductId && !skipPricing && (goodsId || order.itemTitle)) {
     const queued = await queuePriceReview(supabase, {
       platform_order_no: order.platformOrderNo,
       pdd_goods_id: goodsId,
@@ -328,5 +401,11 @@ export async function learnAndCheckPddPrice(
     if (queued) unmatchedProductsQueued += 1;
   }
 
-  return { autoLearnedLinksCount, autoFilledPricesCount, priceReviewsQueued, unmatchedProductsQueued };
+  return {
+    autoLearnedLinksCount,
+    autoFilledPricesCount,
+    priceReviewsQueued,
+    unmatchedProductsQueued,
+    newlyMissingOrdersCount,
+  };
 }

@@ -7,6 +7,7 @@ import {
   resolvePindoudouSupplier,
   setPddFxRate,
 } from './pdd-price-match-service';
+import { notifyOwnersOfMissingPddOrders } from './pdd-missing-order-service';
 import type { CapturedPddOrder, PddExtensionSyncResult } from '@/types';
 
 function classifyOrderTrackings(order: CapturedPddOrder) {
@@ -89,6 +90,7 @@ export async function syncCapturedPddOrders(
   let autoFilledPricesCount = 0;
   let priceReviewsQueued = 0;
   let unmatchedProductsQueued = 0;
+  let newlyMissingOrdersCount = 0;
   const unmatchedOrders: { platformOrderNo: string; itemTitle: string | null }[] = [];
   const seenPackages = new Set<string>();
 
@@ -124,11 +126,14 @@ export async function syncCapturedPddOrders(
       actorName,
       // A cancelled or refunded order's price isn't what we paid for the goods.
       skipPricing: detected.isCancelled || detected.isRefunded,
+      chinaNos,
+      phNos: phEntries.map(([n]) => n),
     });
     autoLearnedLinksCount += priceRes.autoLearnedLinksCount;
     autoFilledPricesCount += priceRes.autoFilledPricesCount;
     priceReviewsQueued += priceRes.priceReviewsQueued;
     unmatchedProductsQueued += priceRes.unmatchedProductsQueued;
+    newlyMissingOrdersCount += priceRes.newlyMissingOrdersCount;
 
     if (matchedPos.length === 0) {
       unmatchedOrders.push({ platformOrderNo: orderNo, itemTitle: rawOrder.itemTitle || null });
@@ -351,6 +356,16 @@ export async function syncCapturedPddOrders(
     }
   }
 
+  const { count: pendingMissingCount } = await supabase
+    .from('pdd_sync_price_reviews')
+    .select('id', { count: 'exact', head: true })
+    .eq('kind', 'missing_order')
+    .eq('status', 'pending');
+
+  if (newlyMissingOrdersCount > 0) {
+    await notifyOwnersOfMissingPddOrders(supabase, newlyMissingOrdersCount, actorName);
+  }
+
   return {
     receivedCount: orders.length,
     matchedPoCount,
@@ -364,6 +379,8 @@ export async function syncCapturedPddOrders(
     autoFilledPricesCount,
     priceReviewsQueued,
     unmatchedProductsQueued,
+    newlyMissingOrdersCount,
+    pendingMissingOrdersTotal: pendingMissingCount || 0,
     fxRate: resolvedFxRate,
     unmatchedOrders,
   };

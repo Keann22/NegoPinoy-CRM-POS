@@ -5,6 +5,8 @@ const fxRateEl = document.getElementById('fxRate');
 const autoSyncEl = document.getElementById('autoSync');
 const connStatusEl = document.getElementById('connStatus');
 const syncStatusEl = document.getElementById('syncStatus');
+const missingAlertEl = document.getElementById('missingAlert');
+const missingAlertTextEl = document.getElementById('missingAlertText');
 const cntOrdersEl = document.getElementById('cntOrders');
 const cntChinaEl = document.getElementById('cntChina');
 const cntPhEl = document.getElementById('cntPh');
@@ -39,8 +41,15 @@ function renderState(state) {
     const revCount = (r.priceReviewsQueued || 0) + (r.unmatchedProductsQueued || 0);
     if (revCount > 0) parts.push(`${revCount} to review`);
     syncStatusEl.textContent = `Last sync: ${parts.join(' · ')}.`;
+    if ((r.pendingMissingOrdersTotal || 0) > 0) {
+      missingAlertEl.style.display = 'flex';
+      missingAlertTextEl.textContent = `⚠ ${r.pendingMissingOrdersTotal} PDD order(s) not encoded in CRM yet`;
+    } else {
+      missingAlertEl.style.display = 'none';
+    }
   } else {
     syncStatusEl.textContent = '';
+    missingAlertEl.style.display = 'none';
   }
 
   if (orders.length === 0) {
@@ -104,6 +113,11 @@ fxRateEl.addEventListener('change', async () => {
 document.getElementById('openPricesBtn').addEventListener('click', () => {
   const base = crmUrlEl.value.trim().replace(/\/+$/, '') || DEFAULT_CRM_URL;
   chrome.tabs.create({ url: `${base}/dashboard/inventory/pdd-prices` });
+});
+
+document.getElementById('openMissingBtn').addEventListener('click', () => {
+  const base = crmUrlEl.value.trim().replace(/\/+$/, '') || DEFAULT_CRM_URL;
+  chrome.tabs.create({ url: `${base}/dashboard/inventory/pdd-prices?tab=missing` });
 });
 
 autoSyncEl.addEventListener('change', async () => {
