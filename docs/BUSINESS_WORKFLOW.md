@@ -85,6 +85,26 @@ Receipts:
   auto-fills `₱0` prices, and queues price differences or brand-new unmapped PDD products
   for owner review on `/dashboard/inventory/pdd-prices` (never overwriting non-zero
   Procurement Sheet prices without approval).
+  **Review fixes (same day, before the first sync):**
+  - **A PH waybill doesn't mean J&T has it.** The consolidator gives the J&T 91… number
+    when it bags the boxes in China, so it only proves "Dispatched from warehouse"
+    (24 POs at China/PH customs or the port already had one and would have jumped to
+    "Received by J&T", never to come back).
+  - **签收 / 派送 in China isn't our delivery.** The China courier signs and "delivers"
+    to the consolidator warehouse ("集运仓已签收"). Those words count as Delivered /
+    Out for delivery only on a Philippine event (J&T, Pasig, Manila...), or J&T's English
+    "parcel has been delivered". Delivered starts the 7-day Refund Guard clock.
+  - **A refund isn't a cancellation.** PDD settles disputes with a (partial) refund while
+    we keep the item, so a refunded order keeps tracking (one note on the PO). Only
+    cancelled / closed orders stop. Each warning note is written once, not every sync.
+    Cancelled or refunded orders don't change prices.
+  - **The exchange rate is set in one place at a time:** the extension sends its rate only
+    right after the owner types it in the popup, so it never undoes a rate changed on
+    PDD Prices & Match (reload the extension to get this).
+  - **Closed reviews stay closed:** a dismissed ("keep CRM price"), applied or matched
+    review doesn't come back on the next sync; a new PDD order of the item makes a new one.
+  - **Picking a suggested PO** on Match New PDD Products also puts the PDD order # on that
+    PO (if it has none), so its tracking syncs from then on.
 
 ## Unallocated stock (owner rule, 2026-10-30, do not change)
 

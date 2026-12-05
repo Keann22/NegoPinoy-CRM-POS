@@ -96,7 +96,7 @@ async function requestCrm(crmUrl, path, method, body) {
 }
 
 async function syncToCrm() {
-  const state = await chrome.storage.local.get(['crmUrl', 'capturedOrders', 'fxRate']);
+  const state = await chrome.storage.local.get(['crmUrl', 'capturedOrders', 'fxRate', 'fxRatePending']);
   const crmUrl = state.crmUrl || DEFAULT_CRM_URL;
   const orders = Object.values(state.capturedOrders || {});
   if (orders.length === 0) {
@@ -106,13 +106,17 @@ async function syncToCrm() {
   try {
     const result = await requestCrm(crmUrl, '/api/inventory/pdd/extension-sync', 'POST', {
       orders: orders.slice(0, 200),
-      fxRate: state.fxRate ? Number(state.fxRate) : undefined,
+      // Only send the rate when the owner changed it in the popup; the CRM's
+      // PDD Prices page is the other place it can change.
+      fxRate: state.fxRatePending && state.fxRate ? Number(state.fxRate) : undefined,
+      fxRateEdited: Boolean(state.fxRatePending && state.fxRate),
     });
     await chrome.storage.local.set({
       lastSyncResult: result,
       lastSyncAt: new Date().toISOString(),
       lastSyncError: null,
       fxRate: result.fxRate || state.fxRate || 8.2,
+      fxRatePending: false,
     });
     await chrome.action.setBadgeText({ text: String(result.matchedPoCount || orders.length) });
     await chrome.action.setBadgeBackgroundColor({ color: '#059669' });
@@ -163,10 +167,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.type === 'TEST_CONNECTION') {
-    chrome.storage.local.get(['crmUrl']).then(async (state) => {
+    chrome.storage.local.get(['crmUrl', 'fxRatePending']).then(async (state) => {
       try {
         const res = await requestCrm(state.crmUrl || DEFAULT_CRM_URL, '/api/inventory/pdd/extension-sync', 'GET');
-        if (res.fxRate) {
+        // Keep a rate the owner just typed until the next sync sends it.
+        if (res.fxRate && !state.fxRatePending) {
           await chrome.storage.local.set({ fxRate: res.fxRate });
         }
         sendResponse({ ok: true, user: res.user, fxRate: res.fxRate });

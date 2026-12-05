@@ -104,6 +104,32 @@ function computeOrderCnyAndPhp(order: CapturedPddOrder, fxRate: number) {
   };
 }
 
+/**
+ * Add or refresh a review row without reopening one the owner already closed.
+ * The sync runs on every PDD page view, so a plain upsert with status 'pending'
+ * brought back reviews the owner had dismissed ("keep CRM price"), applied with
+ * their own ₱ amount, or matched. Returns true when the row is (still) pending.
+ */
+async function queuePriceReview(
+  supabase: SupabaseClient,
+  row: Record<string, unknown> & { platform_order_no: string; pdd_sku_id: string; kind: string }
+): Promise<boolean> {
+  const { data: existing } = await supabase
+    .from('pdd_sync_price_reviews')
+    .select('id, status')
+    .eq('platform_order_no', row.platform_order_no)
+    .eq('pdd_sku_id', row.pdd_sku_id)
+    .eq('kind', row.kind)
+    .maybeSingle();
+  if (existing && existing.status !== 'pending') return false;
+  if (existing) {
+    await supabase.from('pdd_sync_price_reviews').update(row).eq('id', existing.id);
+    return true;
+  }
+  const { error } = await supabase.from('pdd_sync_price_reviews').insert({ ...row, status: 'pending' });
+  return !error;
+}
+
 export async function learnAndCheckPddPrice(
   supabase: SupabaseClient,
   params: {
@@ -112,6 +138,8 @@ export async function learnAndCheckPddPrice(
     fxRate: number;
     pddSupplier: { id: string; name: string } | null;
     actorName: string;
+    /** Cancelled or refunded on PDD: still learn the product link, but don't touch prices. */
+    skipPricing?: boolean;
   }
 ): Promise<{
   autoLearnedLinksCount: number;
@@ -119,7 +147,7 @@ export async function learnAndCheckPddPrice(
   priceReviewsQueued: number;
   unmatchedProductsQueued: number;
 }> {
-  const { order, matchedPos, fxRate, pddSupplier, actorName } = params;
+  const { order, matchedPos, fxRate, pddSupplier, actorName, skipPricing = false } = params;
   let autoLearnedLinksCount = 0;
   let autoFilledPricesCount = 0;
   let priceReviewsQueued = 0;
@@ -127,7 +155,9 @@ export async function learnAndCheckPddPrice(
 
   const goodsId = String(order.goodsId || '').trim() || null;
   const skuId = String(order.skuId || '').trim();
-  const { qty, unitCny, totalCny, unitPhp } = computeOrderCnyAndPhp(order, fxRate);
+  const priced = computeOrderCnyAndPhp(order, fxRate);
+  const { qty, unitCny, totalCny } = priced;
+  const unitPhp = skipPricing ? null : priced.unitPhp;
   const nowIso = new Date().toISOString();
 
   if (matchedPos.length > 0) {
@@ -161,9 +191,8 @@ export async function learnAndCheckPddPrice(
             pdd_spec: order.spec || null,
             pdd_thumb_url: order.thumbUrl || null,
             product_id: productId,
-            last_unit_price_cny: unitCny,
-            last_unit_price_php: unitPhp,
-            last_fx_rate: fxRate,
+            // Keep the last good price when this order is cancelled/refunded.
+            ...(unitPhp ? { last_unit_price_cny: unitCny, last_unit_price_php: unitPhp, last_fx_rate: fxRate } : {}),
             source: 'auto_from_po',
             created_by_name: actorName,
             updated_at: nowIso,
@@ -191,30 +220,26 @@ export async function learnAndCheckPddPrice(
           }
           autoFilledPricesCount += 1;
         } else if (Math.abs(refPrice - unitPhp) >= 1) {
-          await supabase.from('pdd_sync_price_reviews').upsert(
-            {
-              platform_order_no: order.platformOrderNo,
-              pdd_goods_id: goodsId,
-              pdd_sku_id: skuId,
-              pdd_goods_name: order.itemTitle || null,
-              pdd_spec: order.spec || null,
-              pdd_thumb_url: order.thumbUrl || null,
-              qty,
-              unit_price_cny: unitCny,
-              total_amount_cny: totalCny,
-              fx_rate: fxRate,
-              unit_price_php: unitPhp,
-              po_id: po.id,
-              po_item_id: item.id,
-              product_id: productId,
-              current_crm_price_php: refPrice,
-              kind: 'price_diff',
-              status: 'pending',
-              updated_at: nowIso,
-            },
-            { onConflict: 'platform_order_no,pdd_sku_id,kind' }
-          );
-          priceReviewsQueued += 1;
+          const queued = await queuePriceReview(supabase, {
+            platform_order_no: order.platformOrderNo,
+            pdd_goods_id: goodsId,
+            pdd_sku_id: skuId,
+            pdd_goods_name: order.itemTitle || null,
+            pdd_spec: order.spec || null,
+            pdd_thumb_url: order.thumbUrl || null,
+            qty,
+            unit_price_cny: unitCny,
+            total_amount_cny: totalCny,
+            fx_rate: fxRate,
+            unit_price_php: unitPhp,
+            po_id: po.id,
+            po_item_id: item.id,
+            product_id: productId,
+            current_crm_price_php: refPrice,
+            kind: 'price_diff',
+            updated_at: nowIso,
+          });
+          if (queued) priceReviewsQueued += 1;
         }
       }
     }
@@ -260,55 +285,47 @@ export async function learnAndCheckPddPrice(
           autoFilledPricesCount += 1;
         }
       } else if (Math.abs(sheetPrice - unitPhp) >= 1) {
-        await supabase.from('pdd_sync_price_reviews').upsert(
-          {
-            platform_order_no: order.platformOrderNo,
-            pdd_goods_id: goodsId,
-            pdd_sku_id: skuId,
-            pdd_goods_name: order.itemTitle || null,
-            pdd_spec: order.spec || null,
-            pdd_thumb_url: order.thumbUrl || null,
-            qty,
-            unit_price_cny: unitCny,
-            total_amount_cny: totalCny,
-            fx_rate: fxRate,
-            unit_price_php: unitPhp,
-            product_id: linkedProductId,
-            current_crm_price_php: sheetPrice,
-            kind: 'price_diff',
-            status: 'pending',
-            updated_at: nowIso,
-          },
-          { onConflict: 'platform_order_no,pdd_sku_id,kind' }
-        );
-        priceReviewsQueued += 1;
+        const queued = await queuePriceReview(supabase, {
+          platform_order_no: order.platformOrderNo,
+          pdd_goods_id: goodsId,
+          pdd_sku_id: skuId,
+          pdd_goods_name: order.itemTitle || null,
+          pdd_spec: order.spec || null,
+          pdd_thumb_url: order.thumbUrl || null,
+          qty,
+          unit_price_cny: unitCny,
+          total_amount_cny: totalCny,
+          fx_rate: fxRate,
+          unit_price_php: unitPhp,
+          product_id: linkedProductId,
+          current_crm_price_php: sheetPrice,
+          kind: 'price_diff',
+          updated_at: nowIso,
+        });
+        if (queued) priceReviewsQueued += 1;
       }
     }
     return { autoLearnedLinksCount, autoFilledPricesCount, priceReviewsQueued, unmatchedProductsQueued };
   }
 
   // Brand-new / unmapped PDD item
-  if (!order.isCancelledOrRefunded && (goodsId || order.itemTitle)) {
-    await supabase.from('pdd_sync_price_reviews').upsert(
-      {
-        platform_order_no: order.platformOrderNo,
-        pdd_goods_id: goodsId,
-        pdd_sku_id: skuId,
-        pdd_goods_name: order.itemTitle || null,
-        pdd_spec: order.spec || null,
-        pdd_thumb_url: order.thumbUrl || null,
-        qty,
-        unit_price_cny: unitCny,
-        total_amount_cny: totalCny,
-        fx_rate: fxRate,
-        unit_price_php: unitPhp,
-        kind: 'unmatched_product',
-        status: 'pending',
-        updated_at: nowIso,
-      },
-      { onConflict: 'platform_order_no,pdd_sku_id,kind' }
-    );
-    unmatchedProductsQueued += 1;
+  if (!skipPricing && (goodsId || order.itemTitle)) {
+    const queued = await queuePriceReview(supabase, {
+      platform_order_no: order.platformOrderNo,
+      pdd_goods_id: goodsId,
+      pdd_sku_id: skuId,
+      pdd_goods_name: order.itemTitle || null,
+      pdd_spec: order.spec || null,
+      pdd_thumb_url: order.thumbUrl || null,
+      qty,
+      unit_price_cny: unitCny,
+      total_amount_cny: totalCny,
+      fx_rate: fxRate,
+      unit_price_php: unitPhp,
+      kind: 'unmatched_product',
+      updated_at: nowIso,
+    });
+    if (queued) unmatchedProductsQueued += 1;
   }
 
   return { autoLearnedLinksCount, autoFilledPricesCount, priceReviewsQueued, unmatchedProductsQueued };

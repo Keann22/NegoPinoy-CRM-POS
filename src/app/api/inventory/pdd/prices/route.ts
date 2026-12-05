@@ -64,6 +64,7 @@ export async function POST(req: Request) {
         productId: String(body.productId),
         applyPrice: Boolean(body?.applyPrice),
         customPhpPrice: body?.customPhpPrice !== undefined ? Number(body.customPhpPrice) : null,
+        poId: body?.poId ? String(body.poId) : null,
         actorName: caller.editor.name,
       });
       return NextResponse.json({ success: true });

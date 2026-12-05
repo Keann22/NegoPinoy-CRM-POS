@@ -13,10 +13,12 @@
   function parseCnyAmount(raw, isFen) {
     if (raw === null || raw === undefined || raw === '') return null;
     if (typeof raw === 'string') {
+      // Text prices are shown to the buyer, so they are already in yuan
+      // ("199" is ¥199, not 199 fen). Only raw JSON numbers are in fen.
       const cleaned = raw.replace(/[¥￥,\s]/g, '');
       const n = Number(cleaned);
       if (!Number.isFinite(n) || n <= 0) return null;
-      return isFen && Number.isInteger(n) && n >= 100 ? Math.round(n) / 100 : Math.round(n * 100) / 100;
+      return Math.round(n * 100) / 100;
     }
     const n = Number(raw);
     if (!Number.isFinite(n) || n <= 0) return null;

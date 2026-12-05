@@ -97,7 +97,7 @@ crmUrlEl.addEventListener('change', async () => {
 fxRateEl.addEventListener('change', async () => {
   const n = Number(fxRateEl.value);
   if (Number.isFinite(n) && n > 0 && n <= 100) {
-    await chrome.storage.local.set({ fxRate: n });
+    await chrome.storage.local.set({ fxRate: n, fxRatePending: true });
   }
 });
 

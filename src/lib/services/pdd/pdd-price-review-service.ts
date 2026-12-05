@@ -142,6 +142,8 @@ export async function linkUnmatchedPddProduct(
     productId: string;
     applyPrice?: boolean;
     customPhpPrice?: number | null;
+    /** A suggested open PO the owner picked: gets this PDD order # so tracking syncs. */
+    poId?: string | null;
     actorName: string;
   }
 ) {
@@ -154,6 +156,35 @@ export async function linkUnmatchedPddProduct(
 
   const finalPhp = Number(input.customPhpPrice ?? rev.unit_price_php ?? 0);
   const nowIso = new Date().toISOString();
+
+  // Check the PO first so nothing is saved when it belongs to another PDD order.
+  if (input.poId) {
+    const { data: po } = await supabase
+      .from('purchase_orders')
+      .select('id, platform_order_no')
+      .eq('id', input.poId)
+      .maybeSingle();
+    if (!po) throw new Error('That PO no longer exists.');
+    const existingNo = String(po.platform_order_no || '').trim();
+    if (existingNo && existingNo.toLowerCase() !== String(rev.platform_order_no).toLowerCase()) {
+      throw new Error(
+        `That PO is already linked to PDD order ${existingNo}. Search for the product instead of using the suggestion.`
+      );
+    }
+    if (!existingNo) {
+      const { error: poErr } = await supabase
+        .from('purchase_orders')
+        .update({ platform_order_no: rev.platform_order_no })
+        .eq('id', input.poId);
+      if (poErr) throw poErr;
+      await supabase.from('purchase_order_tracking_events').insert({
+        po_id: input.poId,
+        stage: 'note',
+        note: `Linked to PDD order ${rev.platform_order_no} from PDD Prices & Match`,
+        created_by_name: input.actorName,
+      });
+    }
+  }
 
   if (rev.pdd_goods_id) {
     await supabase.from('pdd_product_links').upsert(
@@ -186,6 +217,7 @@ export async function linkUnmatchedPddProduct(
     .from('pdd_sync_price_reviews')
     .update({
       product_id: input.productId,
+      ...(input.poId ? { po_id: input.poId } : {}),
       status: 'matched',
       resolved_by_name: input.actorName,
       resolved_at: nowIso,

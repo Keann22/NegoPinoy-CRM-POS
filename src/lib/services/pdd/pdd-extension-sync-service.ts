@@ -40,6 +40,29 @@ function classifyOrderTrackings(order: CapturedPddOrder) {
   };
 }
 
+/** Sync runs on every PDD page view: write a warning note only once per PO. */
+async function addPoNoteOnce(
+  supabase: SupabaseClient,
+  poId: string,
+  note: string,
+  actorName: string
+): Promise<boolean> {
+  const { data: existing } = await supabase
+    .from('purchase_order_tracking_events')
+    .select('id')
+    .eq('po_id', poId)
+    .eq('note', note)
+    .limit(1);
+  if (existing && existing.length > 0) return false;
+  await supabase.from('purchase_order_tracking_events').insert({
+    po_id: poId,
+    stage: 'note',
+    note,
+    created_by_name: actorName,
+  });
+  return true;
+}
+
 export async function syncCapturedPddOrders(
   supabase: SupabaseClient,
   orders: CapturedPddOrder[],
@@ -99,6 +122,8 @@ export async function syncCapturedPddOrders(
       fxRate: resolvedFxRate,
       pddSupplier,
       actorName,
+      // A cancelled or refunded order's price isn't what we paid for the goods.
+      skipPricing: detected.isCancelled || detected.isRefunded,
     });
     autoLearnedLinksCount += priceRes.autoLearnedLinksCount;
     autoFilledPricesCount += priceRes.autoFilledPricesCount;
@@ -110,10 +135,11 @@ export async function syncCapturedPddOrders(
       continue;
     }
 
-    const deliveredIso =
-      detected.stage === 'delivered' || rawOrder.isDelivered
-        ? rawOrder.deliveredAt || new Date().toISOString()
-        : null;
+    // Only the mapper's PH-leg "delivered" counts: the extension's isDelivered
+    // flag also fires when the consolidator warehouse signs in China, and
+    // delivered_at starts the 7-day Refund Guard clock.
+    const isDeliveredNow = detected.stage === 'delivered';
+    const deliveredIso = isDeliveredNow ? rawOrder.deliveredAt || new Date().toISOString() : null;
 
     let primaryPkgId: string | null = null;
     for (const [phNo, courier] of phEntries) {
@@ -129,7 +155,7 @@ export async function syncCapturedPddOrders(
           .insert({
             ph_tracking_no: phNo,
             courier,
-            status: rawOrder.isDelivered ? 'delivered' : 'in_transit',
+            status: isDeliveredNow ? 'delivered' : 'in_transit',
             warehouse_id: defaultWarehouseId,
             delivered_at: deliveredIso,
           })
@@ -143,7 +169,7 @@ export async function syncCapturedPddOrders(
         }
       } else {
         if (!primaryPkgId) primaryPkgId = existingPkg.id;
-        if (rawOrder.isDelivered && ['in_transit', 'delivered'].includes(existingPkg.status)) {
+        if (isDeliveredNow && ['in_transit', 'delivered'].includes(existingPkg.status)) {
           await supabase
             .from('inbound_packages')
             .update({
@@ -287,15 +313,25 @@ export async function syncCapturedPddOrders(
         await supabase.from('purchase_orders').update(poUpdate).eq('id', po.id);
       }
 
-      if (detected.isCancelledOrRefunded) {
-        cancelledCount += 1;
-        await supabase.from('purchase_order_tracking_events').insert({
-          po_id: po.id,
-          stage: 'note',
-          note: `PDD warning: ${detected.reason || 'Refunded / Cancelled on PDD'}`,
-          created_by_name: actorName,
-        });
-      } else if (changed) {
+      if (detected.isCancelled) {
+        const added = await addPoNoteOnce(
+          supabase,
+          po.id,
+          `PDD warning: order cancelled / closed on PDD (${detected.reason || 'no status text'})`,
+          actorName
+        );
+        if (added) cancelledCount += 1;
+        continue;
+      }
+      if (detected.isRefunded) {
+        await addPoNoteOnce(
+          supabase,
+          po.id,
+          `PDD refund: ${String(rawOrder.statusText || 'refund on PDD').slice(0, 120)}. Tracking continues; check PDD Refund Guard.`,
+          actorName
+        );
+      }
+      if (changed) {
         const note = [
           phEntries.length ? `PH bag: ${phEntries.map(([n]) => n).join(', ')}` : '',
           chinaNos.length ? `China: ${chinaNos.join(', ')}` : '',

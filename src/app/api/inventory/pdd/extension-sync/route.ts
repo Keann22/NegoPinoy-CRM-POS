@@ -62,7 +62,13 @@ export async function POST(req: Request) {
       isCancelledOrRefunded: Boolean(o?.isCancelledOrRefunded),
     }));
 
-    const fxRate = body?.fxRate !== undefined && body?.fxRate !== null ? Number(body.fxRate) : null;
+    // Save the extension's rate only when the owner just typed it in the popup.
+    // Otherwise every passive sync would put back the extension's old copy over
+    // a rate changed on the PDD Prices page (older extension builds always send it).
+    const fxRate =
+      body?.fxRateEdited === true && body?.fxRate !== undefined && body?.fxRate !== null
+        ? Number(body.fxRate)
+        : null;
     const result = await syncCapturedPddOrders(serviceSupabase, orders, caller.editor.name, fxRate);
     return NextResponse.json(result);
   } catch (error: unknown) {

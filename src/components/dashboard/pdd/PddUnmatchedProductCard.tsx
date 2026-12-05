@@ -18,6 +18,7 @@ interface PddUnmatchedProductCardProps {
     productId: string;
     applyPrice?: boolean;
     customPhpPrice?: number | null;
+    poId?: string | null;
   }) => Promise<unknown>;
   onDismiss: (reviewId: string) => Promise<unknown>;
 }
@@ -33,6 +34,8 @@ export function PddUnmatchedProductCard({
   const [results, setResults] = useState<UnboxSearchProduct[]>([]);
   const [searching, setSearching] = useState(false);
   const [selected, setSelected] = useState<UnboxSearchProduct | null>(null);
+  // Set when a suggested PO was picked: linking also puts this PDD order # on that PO.
+  const [selectedPoId, setSelectedPoId] = useState<string | null>(null);
   const [applyPrice, setApplyPrice] = useState(Boolean(row.unitPricePhp && row.unitPricePhp > 0));
   const [phpInput, setPhpInput] = useState(row.unitPricePhp ? String(row.unitPricePhp) : '');
 
@@ -112,15 +115,16 @@ export function PddUnmatchedProductCard({
                 <button
                   key={`${c.poId}-${c.productId}`}
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
                     setSelected({
                       id: c.productId,
                       name: c.productName,
                       variantName: c.variantName,
                       sku: null,
                       imageUrl: null,
-                    })
-                  }
+                    });
+                    setSelectedPoId(c.poId);
+                  }}
                   className="text-left text-[11px] px-2.5 py-1 rounded-md border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-950"
                 >
                   {c.productName}
@@ -138,10 +142,24 @@ export function PddUnmatchedProductCard({
                 {selected.name}
                 {selected.variantName ? ` [${selected.variantName}]` : ''}
               </div>
-              <Button type="button" size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setSelected(null)}>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 text-xs"
+                onClick={() => {
+                  setSelected(null);
+                  setSelectedPoId(null);
+                }}
+              >
                 Change
               </Button>
             </div>
+            {selectedPoId && (
+              <p className="text-[11px] text-emerald-900">
+                Also links PDD order {row.platformOrderNo} to that PO, so its tracking syncs from now on.
+              </p>
+            )}
 
             {row.unitPricePhp && row.unitPricePhp > 0 && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -170,6 +188,7 @@ export function PddUnmatchedProductCard({
                   productId: selected.id,
                   applyPrice,
                   customPhpPrice: applyPrice && Number(phpInput) > 0 ? Number(phpInput) : null,
+                  poId: selectedPoId,
                 })
               }
               className="h-9 bg-emerald-600 hover:bg-emerald-700 font-semibold text-xs"
@@ -196,7 +215,10 @@ export function PddUnmatchedProductCard({
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => setSelected(p)}
+                    onClick={() => {
+                      setSelected(p);
+                      setSelectedPoId(null);
+                    }}
                     className="w-full text-left text-xs px-2 py-1.5 rounded hover:bg-white flex items-center justify-between gap-2"
                   >
                     <span className="truncate font-medium">

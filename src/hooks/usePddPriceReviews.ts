@@ -64,7 +64,13 @@ export function usePddPriceReviews() {
   );
 
   const linkProduct = useCallback(
-    (input: { reviewId: string; productId: string; applyPrice?: boolean; customPhpPrice?: number | null }) =>
+    (input: {
+      reviewId: string;
+      productId: string;
+      applyPrice?: boolean;
+      customPhpPrice?: number | null;
+      poId?: string | null;
+    }) =>
       postAction(input.reviewId, { action: 'link_product', ...input }),
     [postAction]
   );
