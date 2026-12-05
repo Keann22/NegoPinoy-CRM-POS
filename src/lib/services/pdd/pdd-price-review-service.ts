@@ -1,0 +1,226 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import {
+  getPddFxRate,
+  resolvePindoudouSupplier,
+  updateProductSupplierPrice,
+} from './pdd-price-match-service';
+import type {
+  PddPriceCandidate,
+  PddPriceReviewOverview,
+  PddPriceReviewRow,
+} from '@/types';
+
+export async function getPddPriceReviewOverview(
+  supabase: SupabaseClient
+): Promise<PddPriceReviewOverview> {
+  const [fxRate, { count: linksCount }, { data: rows, error }, { data: openPos }] = await Promise.all([
+    getPddFxRate(supabase),
+    supabase.from('pdd_product_links').select('id', { count: 'exact', head: true }),
+    supabase
+      .from('pdd_sync_price_reviews')
+      .select('*, products(name, variant_name, images)')
+      .eq('status', 'pending')
+      .order('created_at', { ascending: false })
+      .limit(120),
+    supabase
+      .from('purchase_order_items')
+      .select('po_id, product_id, expected_qty, unit_cost, products(name, variant_name), purchase_orders!inner(tracking_route, notes)')
+      .eq('status', 'pending_receipt')
+      .eq('purchase_orders.tracking_route', 'china_import')
+      .limit(120),
+  ]);
+
+  if (error) throw error;
+
+  const openPoCandidates: PddPriceCandidate[] = (openPos || [])
+    .filter((r: any) => r.purchase_orders?.notes !== 'STAFF_DRAFT' && r.product_id)
+    .map((r: any) => {
+      const p = Array.isArray(r.products) ? r.products[0] : r.products;
+      return {
+        productId: r.product_id,
+        productName: p?.name || 'Product',
+        variantName: p?.variant_name || null,
+        poId: r.po_id,
+        expectedQty: Math.round(Number(r.expected_qty || 0)),
+        unitCostPhp: Number(r.unit_cost || 0),
+      };
+    });
+
+  const mapped: PddPriceReviewRow[] = (rows || []).map((r: any) => {
+    const prod = Array.isArray(r.products) ? r.products[0] : r.products;
+    const unitPhp = r.unit_price_php !== null ? Number(r.unit_price_php) : null;
+    const candidates =
+      r.kind === 'unmatched_product'
+        ? openPoCandidates
+            .filter(
+              (c) =>
+                c.expectedQty === Number(r.qty || 1) ||
+                (unitPhp && c.unitCostPhp > 0 && Math.abs(c.unitCostPhp - unitPhp) <= Math.max(30, unitPhp * 0.2))
+            )
+            .slice(0, 4)
+        : undefined;
+
+    return {
+      id: r.id,
+      platformOrderNo: r.platform_order_no,
+      pddGoodsId: r.pdd_goods_id || null,
+      pddSkuId: r.pdd_sku_id || '',
+      pddGoodsName: r.pdd_goods_name || null,
+      pddSpec: r.pdd_spec || null,
+      pddThumbUrl: r.pdd_thumb_url || null,
+      qty: Number(r.qty || 1),
+      unitPriceCny: r.unit_price_cny !== null ? Number(r.unit_price_cny) : null,
+      totalAmountCny: r.total_amount_cny !== null ? Number(r.total_amount_cny) : null,
+      fxRate: Number(r.fx_rate || fxRate),
+      unitPricePhp: unitPhp,
+      poId: r.po_id || null,
+      poItemId: r.po_item_id || null,
+      productId: r.product_id || null,
+      productName: prod?.name || null,
+      variantName: prod?.variant_name || null,
+      productImageUrl: Array.isArray(prod?.images) && prod.images[0] ? prod.images[0] : null,
+      currentCrmPricePhp: r.current_crm_price_php !== null ? Number(r.current_crm_price_php) : null,
+      kind: r.kind,
+      status: r.status,
+      createdAt: r.created_at,
+      candidates,
+    };
+  });
+
+  return {
+    fxRate,
+    learnedLinksCount: linksCount || 0,
+    priceDiffs: mapped.filter((m) => m.kind === 'price_diff'),
+    unmatchedProducts: mapped.filter((m) => m.kind === 'unmatched_product'),
+  };
+}
+
+export async function applyPriceReview(
+  supabase: SupabaseClient,
+  input: { reviewId: string; customPhpPrice?: number | null; actorName: string }
+) {
+  const { data: rev, error } = await supabase
+    .from('pdd_sync_price_reviews')
+    .select('*')
+    .eq('id', input.reviewId)
+    .single();
+  if (error || !rev) throw new Error('Review row not found');
+
+  const finalPhp = Number(input.customPhpPrice ?? rev.unit_price_php ?? 0);
+  if (!(finalPhp > 0)) throw new Error('Price must be greater than 0.');
+
+  if (rev.po_item_id) {
+    await supabase.from('purchase_order_items').update({ unit_cost: finalPhp }).eq('id', rev.po_item_id);
+  }
+  const pddSupplier = await resolvePindoudouSupplier(supabase);
+  if (rev.product_id && pddSupplier) {
+    await updateProductSupplierPrice(supabase, rev.product_id, pddSupplier.id, pddSupplier.name, finalPhp);
+  }
+  if (rev.pdd_goods_id) {
+    await supabase
+      .from('pdd_product_links')
+      .update({ last_unit_price_php: finalPhp, updated_at: new Date().toISOString() })
+      .eq('pdd_goods_id', rev.pdd_goods_id)
+      .eq('pdd_sku_id', rev.pdd_sku_id || '');
+  }
+
+  await supabase
+    .from('pdd_sync_price_reviews')
+    .update({
+      status: 'applied',
+      resolved_by_name: input.actorName,
+      resolved_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', rev.id);
+}
+
+export async function linkUnmatchedPddProduct(
+  supabase: SupabaseClient,
+  input: {
+    reviewId: string;
+    productId: string;
+    applyPrice?: boolean;
+    customPhpPrice?: number | null;
+    actorName: string;
+  }
+) {
+  const { data: rev, error } = await supabase
+    .from('pdd_sync_price_reviews')
+    .select('*')
+    .eq('id', input.reviewId)
+    .single();
+  if (error || !rev) throw new Error('Review row not found');
+
+  const finalPhp = Number(input.customPhpPrice ?? rev.unit_price_php ?? 0);
+  const nowIso = new Date().toISOString();
+
+  if (rev.pdd_goods_id) {
+    await supabase.from('pdd_product_links').upsert(
+      {
+        pdd_goods_id: rev.pdd_goods_id,
+        pdd_sku_id: rev.pdd_sku_id || '',
+        pdd_goods_name: rev.pdd_goods_name,
+        pdd_spec: rev.pdd_spec,
+        pdd_thumb_url: rev.pdd_thumb_url,
+        product_id: input.productId,
+        last_unit_price_cny: rev.unit_price_cny,
+        last_unit_price_php: finalPhp > 0 ? finalPhp : rev.unit_price_php,
+        last_fx_rate: rev.fx_rate,
+        source: 'manual_match',
+        created_by_name: input.actorName,
+        updated_at: nowIso,
+      },
+      { onConflict: 'pdd_goods_id,pdd_sku_id' }
+    );
+  }
+
+  if (input.applyPrice && finalPhp > 0) {
+    const pddSupplier = await resolvePindoudouSupplier(supabase);
+    if (pddSupplier) {
+      await updateProductSupplierPrice(supabase, input.productId, pddSupplier.id, pddSupplier.name, finalPhp);
+    }
+  }
+
+  await supabase
+    .from('pdd_sync_price_reviews')
+    .update({
+      product_id: input.productId,
+      status: 'matched',
+      resolved_by_name: input.actorName,
+      resolved_at: nowIso,
+      updated_at: nowIso,
+    })
+    .eq('id', rev.id);
+
+  if (rev.pdd_goods_id) {
+    await supabase
+      .from('pdd_sync_price_reviews')
+      .update({
+        product_id: input.productId,
+        status: 'matched',
+        resolved_by_name: input.actorName,
+        resolved_at: nowIso,
+        updated_at: nowIso,
+      })
+      .eq('pdd_goods_id', rev.pdd_goods_id)
+      .eq('pdd_sku_id', rev.pdd_sku_id || '')
+      .eq('kind', 'unmatched_product')
+      .eq('status', 'pending');
+  }
+}
+
+export async function dismissPriceReview(
+  supabase: SupabaseClient,
+  input: { reviewId: string; actorName: string }
+) {
+  await supabase
+    .from('pdd_sync_price_reviews')
+    .update({
+      status: 'dismissed',
+      resolved_by_name: input.actorName,
+      resolved_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', input.reviewId);
+}

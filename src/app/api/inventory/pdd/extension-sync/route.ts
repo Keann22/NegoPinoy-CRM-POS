@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getPddCaller, serviceSupabase } from '@/lib/services/pdd/pdd-auth';
 import { syncCapturedPddOrders } from '@/lib/services/pdd/pdd-extension-sync-service';
+import { getPddFxRate } from '@/lib/services/pdd/pdd-price-match-service';
 import type { CapturedPddOrder } from '@/types';
 
 export const dynamic = 'force-dynamic';
@@ -11,10 +12,12 @@ export async function GET() {
     if (!caller?.isManagement) {
       return NextResponse.json({ error: 'Owners/Admin access only.' }, { status: 403 });
     }
+    const fxRate = await getPddFxRate(serviceSupabase);
     return NextResponse.json({
       ok: true,
       user: caller.editor.name,
       isManagement: caller.isManagement,
+      fxRate,
     });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Auth check failed';
@@ -48,9 +51,19 @@ export async function POST(req: Request) {
       isDelivered: Boolean(o?.isDelivered),
       deliveredAt: o?.deliveredAt ? String(o.deliveredAt) : null,
       latestEvent: o?.latestEvent ? String(o.latestEvent) : null,
+      goodsId: o?.goodsId ? String(o.goodsId) : null,
+      skuId: o?.skuId ? String(o.skuId) : null,
+      spec: o?.spec ? String(o.spec) : null,
+      thumbUrl: o?.thumbUrl ? String(o.thumbUrl) : null,
+      qty: o?.qty !== undefined && o?.qty !== null ? Number(o.qty) : null,
+      unitPriceCny: o?.unitPriceCny !== undefined && o?.unitPriceCny !== null ? Number(o.unitPriceCny) : null,
+      totalAmountCny: o?.totalAmountCny !== undefined && o?.totalAmountCny !== null ? Number(o.totalAmountCny) : null,
+      traceEvents: Array.isArray(o?.traceEvents) ? o.traceEvents.map(String) : [],
+      isCancelledOrRefunded: Boolean(o?.isCancelledOrRefunded),
     }));
 
-    const result = await syncCapturedPddOrders(serviceSupabase, orders, caller.editor.name);
+    const fxRate = body?.fxRate !== undefined && body?.fxRate !== null ? Number(body.fxRate) : null;
+    const result = await syncCapturedPddOrders(serviceSupabase, orders, caller.editor.name, fxRate);
     return NextResponse.json(result);
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Extension sync failed';

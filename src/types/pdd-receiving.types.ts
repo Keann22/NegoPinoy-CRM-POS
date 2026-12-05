@@ -274,6 +274,15 @@ export interface CapturedPddOrder {
   isDelivered?: boolean;
   deliveredAt?: string | null;
   latestEvent?: string | null;
+  goodsId?: string | null;
+  skuId?: string | null;
+  spec?: string | null;
+  thumbUrl?: string | null;
+  qty?: number | null;
+  unitPriceCny?: number | null;
+  totalAmountCny?: number | null;
+  traceEvents?: string[];
+  isCancelledOrRefunded?: boolean;
 }
 
 export interface PddExtensionSyncResult {
@@ -282,5 +291,55 @@ export interface PddExtensionSyncResult {
   linkedPackagesCount: number;
   linkedParcelsCount: number;
   splitBoxesAdded: number;
+  statusUpdatedCount: number;
+  deliveredCount: number;
+  cancelledCount: number;
+  autoLearnedLinksCount: number;
+  autoFilledPricesCount: number;
+  priceReviewsQueued: number;
+  unmatchedProductsQueued: number;
+  fxRate: number;
   unmatchedOrders: { platformOrderNo: string; itemTitle: string | null }[];
+}
+
+export interface PddPriceCandidate {
+  productId: string;
+  productName: string;
+  variantName: string | null;
+  poId: string;
+  expectedQty: number;
+  unitCostPhp: number;
+}
+
+export interface PddPriceReviewRow {
+  id: string;
+  platformOrderNo: string;
+  pddGoodsId: string | null;
+  pddSkuId: string;
+  pddGoodsName: string | null;
+  pddSpec: string | null;
+  pddThumbUrl: string | null;
+  qty: number;
+  unitPriceCny: number | null;
+  totalAmountCny: number | null;
+  fxRate: number;
+  unitPricePhp: number | null;
+  poId: string | null;
+  poItemId: string | null;
+  productId: string | null;
+  productName: string | null;
+  variantName: string | null;
+  productImageUrl: string | null;
+  currentCrmPricePhp: number | null;
+  kind: 'price_diff' | 'unmatched_product';
+  status: 'pending' | 'applied' | 'matched' | 'dismissed';
+  createdAt: string;
+  candidates?: PddPriceCandidate[];
+}
+
+export interface PddPriceReviewOverview {
+  fxRate: number;
+  learnedLinksCount: number;
+  priceDiffs: PddPriceReviewRow[];
+  unmatchedProducts: PddPriceReviewRow[];
 }

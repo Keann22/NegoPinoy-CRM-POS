@@ -34,6 +34,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   ShoppingCart,
+  Tag,
   Truck,
   Undo2,
   Users,
@@ -52,6 +53,7 @@ export type DashboardNavItem =
       label: string;
       icon: LucideIcon;
       badge?: boolean | 'tasks' | 'ai_checks';
+      tourId?: string;
       subItems?: never;
     }
   | {
@@ -88,12 +90,12 @@ export function buildDashboardNavLinks(opts: {
 
   if (isManagement || isSales || isInventory) {
     links.push({ href: '/dashboard', label: 'Dashboard', icon: Home });
-    links.push({ href: '/dashboard/priority', label: 'Priority List', icon: ListOrdered });
+    links.push({ href: '/dashboard/priority', label: 'Priority List', icon: ListOrdered, tourId: 'nav-priority' });
     links.push({ href: '/dashboard/tasks', label: 'Tasks', icon: ClipboardCheck, badge: 'tasks' });
     if (isManagement) {
-      links.push({ href: '/dashboard/approval-queue', label: 'AI Copilot & Queue', icon: Bot, badge: 'ai_checks' });
+      links.push({ href: '/dashboard/approval-queue', label: 'AI Copilot & Queue', icon: Bot, badge: 'ai_checks', tourId: 'nav-ai' });
     } else if (isSales) {
-      links.push({ href: '/dashboard?tab=ai-checks', label: 'AI Checks', icon: Bot, badge: 'ai_checks' });
+      links.push({ href: '/dashboard?tab=ai-checks', label: 'AI Checks', icon: Bot, badge: 'ai_checks', tourId: 'nav-ai' });
     }
     links.push({ href: '/dashboard/inventory/supplier-stock', label: 'Out at Supplier', icon: PackageX });
   }
@@ -102,7 +104,7 @@ export function buildDashboardNavLinks(opts: {
     links.push({ href: '/dashboard/inventory/returns', label: 'Returns', icon: Undo2 });
   }
 
-  links.push({ href: '/dashboard/orders', label: 'Orders', icon: ShoppingCart });
+  links.push({ href: '/dashboard/orders', label: 'Orders', icon: ShoppingCart, tourId: 'nav-orders' });
   if (isManagement || isSales) {
     links.push({ href: '/dashboard/layaways', label: 'Lay-away Review', icon: Clock });
   }
@@ -117,7 +119,7 @@ export function buildDashboardNavLinks(opts: {
   }
 
   links.push({ href: '/dashboard/products', label: 'Products', icon: Package });
-  links.push({ href: '/dashboard/pick', label: 'Picker App', icon: ClipboardList });
+  links.push({ href: '/dashboard/pick', label: 'Picker App', icon: ClipboardList, tourId: 'nav-pick' });
   links.push({ href: '/dashboard/verify', label: 'Second Check', icon: ShieldCheck });
   links.push({ href: '/dashboard/pack', label: 'Packer App', icon: Package });
 
@@ -151,6 +153,7 @@ export function buildDashboardNavLinks(opts: {
       inventorySubItems.push(
         { href: '/dashboard/inventory/pdd-disputes', label: 'PDD Refund Guard', icon: ShieldAlert },
         { href: '/dashboard/inventory/pdd-aging', label: 'PDD Aging Radar', icon: Clock },
+        { href: '/dashboard/inventory/pdd-prices', label: 'PDD Prices & Match', icon: Tag },
         { href: '/dashboard/inventory/pending-costs', label: 'Encode Costs', icon: PhilippinePeso }
       );
     }

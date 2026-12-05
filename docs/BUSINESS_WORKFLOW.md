@@ -77,6 +77,14 @@ Receipts:
   (split box — closes false shortage claims), (2) an open `china_import` PO for that same
   product, or (3) direct entry into `4A` inventory (all flowing into the `4A → 3C` bag
   handoff; or log as an **Extra / Unlinked Box** with no stock added if unknown).
+- **PDD Sync v2 — 24-Stage Status, Product Link Learning & Price Review (2026-12-05):**
+  Browsing Pinduoduo with `extensions/pdd-sync/` passively advances matched POs forward
+  across all 24 `china_import` stages (never backwards) and flags cancelled/refunded
+  orders. It also memorizes `PDD goods_id + sku_id → CRM product` in `pdd_product_links`,
+  converts RMB (`¥`) to PHP (`₱`) using the owner-editable `cny_to_php_rate` (default `8.20`),
+  auto-fills `₱0` prices, and queues price differences or brand-new unmapped PDD products
+  for owner review on `/dashboard/inventory/pdd-prices` (never overwriting non-zero
+  Procurement Sheet prices without approval).
 
 ## Unallocated stock (owner rule, 2026-10-30, do not change)
 

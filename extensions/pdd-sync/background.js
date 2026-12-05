@@ -8,21 +8,40 @@ function mergeOrders(existingMap, incoming) {
       platformOrderNo: o.platformOrderNo,
       chinaTrackingNos: [],
       phTrackingNos: [],
+      traceEvents: [],
       statusText: null,
       itemTitle: null,
       isDelivered: false,
+      isCancelledOrRefunded: false,
       latestEvent: null,
+      goodsId: null,
+      skuId: null,
+      spec: null,
+      thumbUrl: null,
+      qty: null,
+      unitPriceCny: null,
+      totalAmountCny: null,
     };
     const china = new Set([...(prev.chinaTrackingNos || []), ...(o.chinaTrackingNos || [])]);
     const ph = new Set([...(prev.phTrackingNos || []), ...(o.phTrackingNos || [])]);
+    const traces = new Set([...(prev.traceEvents || []), ...(o.traceEvents || [])]);
     existingMap[o.platformOrderNo] = {
       platformOrderNo: o.platformOrderNo,
       chinaTrackingNos: Array.from(china),
       phTrackingNos: Array.from(ph),
+      traceEvents: Array.from(traces).slice(0, 25),
       statusText: o.statusText || prev.statusText,
       itemTitle: o.itemTitle || prev.itemTitle,
       isDelivered: Boolean(prev.isDelivered || o.isDelivered),
+      isCancelledOrRefunded: Boolean(prev.isCancelledOrRefunded || o.isCancelledOrRefunded),
       latestEvent: o.latestEvent || prev.latestEvent,
+      goodsId: o.goodsId || prev.goodsId,
+      skuId: o.skuId || prev.skuId,
+      spec: o.spec || prev.spec,
+      thumbUrl: o.thumbUrl || prev.thumbUrl,
+      qty: o.qty || prev.qty,
+      unitPriceCny: o.unitPriceCny || prev.unitPriceCny,
+      totalAmountCny: o.totalAmountCny || prev.totalAmountCny,
     };
   }
   return existingMap;
@@ -77,7 +96,7 @@ async function requestCrm(crmUrl, path, method, body) {
 }
 
 async function syncToCrm() {
-  const state = await chrome.storage.local.get(['crmUrl', 'capturedOrders']);
+  const state = await chrome.storage.local.get(['crmUrl', 'capturedOrders', 'fxRate']);
   const crmUrl = state.crmUrl || DEFAULT_CRM_URL;
   const orders = Object.values(state.capturedOrders || {});
   if (orders.length === 0) {
@@ -87,11 +106,13 @@ async function syncToCrm() {
   try {
     const result = await requestCrm(crmUrl, '/api/inventory/pdd/extension-sync', 'POST', {
       orders: orders.slice(0, 200),
+      fxRate: state.fxRate ? Number(state.fxRate) : undefined,
     });
     await chrome.storage.local.set({
       lastSyncResult: result,
       lastSyncAt: new Date().toISOString(),
       lastSyncError: null,
+      fxRate: result.fxRate || state.fxRate || 8.2,
     });
     await chrome.action.setBadgeText({ text: String(result.matchedPoCount || orders.length) });
     await chrome.action.setBadgeBackgroundColor({ color: '#059669' });
@@ -145,7 +166,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     chrome.storage.local.get(['crmUrl']).then(async (state) => {
       try {
         const res = await requestCrm(state.crmUrl || DEFAULT_CRM_URL, '/api/inventory/pdd/extension-sync', 'GET');
-        sendResponse({ ok: true, user: res.user });
+        if (res.fxRate) {
+          await chrome.storage.local.set({ fxRate: res.fxRate });
+        }
+        sendResponse({ ok: true, user: res.user, fxRate: res.fxRate });
       } catch (err) {
         sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Connection failed' });
       }

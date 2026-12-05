@@ -1,6 +1,7 @@
 const DEFAULT_CRM_URL = 'http://localhost:9002';
 
 const crmUrlEl = document.getElementById('crmUrl');
+const fxRateEl = document.getElementById('fxRate');
 const autoSyncEl = document.getElementById('autoSync');
 const connStatusEl = document.getElementById('connStatus');
 const syncStatusEl = document.getElementById('syncStatus');
@@ -12,6 +13,7 @@ const inspectorListEl = document.getElementById('inspectorList');
 
 function renderState(state) {
   crmUrlEl.value = state.crmUrl || DEFAULT_CRM_URL;
+  fxRateEl.value = state.fxRate ? String(state.fxRate) : '8.20';
   autoSyncEl.checked = state.autoSync !== false;
 
   const orders = Object.values(state.capturedOrders || {});
@@ -28,7 +30,15 @@ function renderState(state) {
   } else if (state.lastSyncResult) {
     const r = state.lastSyncResult;
     syncStatusEl.className = 'status ok';
-    syncStatusEl.textContent = `Last sync: ${r.matchedPoCount} PO(s) matched, ${r.linkedPackagesCount} PH bag(s), ${r.splitBoxesAdded} split box(es).`;
+    const parts = [
+      `${r.matchedPoCount || 0} PO(s)`,
+      `${r.statusUpdatedCount || 0} status(es)`,
+      `${r.linkedPackagesCount || 0} PH bag(s)`,
+    ];
+    if (r.autoFilledPricesCount) parts.push(`${r.autoFilledPricesCount} price(s) filled`);
+    const revCount = (r.priceReviewsQueued || 0) + (r.unmatchedProductsQueued || 0);
+    if (revCount > 0) parts.push(`${revCount} to review`);
+    syncStatusEl.textContent = `Last sync: ${parts.join(' · ')}.`;
   } else {
     syncStatusEl.textContent = '';
   }
@@ -41,8 +51,10 @@ function renderState(state) {
       .map((o) => {
         const cn = (o.chinaTrackingNos || []).join(', ') || '—';
         const ph = (o.phTrackingNos || []).join(', ') || '—';
+        const priceTag = o.unitPriceCny ? `¥${o.unitPriceCny}` : '';
+        const stTag = o.isCancelledOrRefunded ? ' · Cancelled/Refunded' : o.isDelivered ? ' · Delivered' : o.statusText ? ` · ${o.statusText.slice(0, 18)}` : '';
         return `<div class="item">
-          <div class="mono"><strong>${o.platformOrderNo}</strong> ${o.isDelivered ? '· Delivered' : ''}</div>
+          <div class="mono"><strong>${o.platformOrderNo}</strong>${stTag} ${priceTag ? `· ${priceTag}` : ''}</div>
           <div>${(o.itemTitle || '').slice(0, 55)}</div>
           <div style="color:#475569;">CN: ${cn} | PH: ${ph}</div>
         </div>`;
@@ -67,6 +79,7 @@ function renderState(state) {
 async function loadState() {
   const state = await chrome.storage.local.get([
     'crmUrl',
+    'fxRate',
     'autoSync',
     'capturedOrders',
     'inspectorLogs',
@@ -79,6 +92,18 @@ async function loadState() {
 crmUrlEl.addEventListener('change', async () => {
   const val = crmUrlEl.value.trim().replace(/\/+$/, '') || DEFAULT_CRM_URL;
   await chrome.storage.local.set({ crmUrl: val });
+});
+
+fxRateEl.addEventListener('change', async () => {
+  const n = Number(fxRateEl.value);
+  if (Number.isFinite(n) && n > 0 && n <= 100) {
+    await chrome.storage.local.set({ fxRate: n });
+  }
+});
+
+document.getElementById('openPricesBtn').addEventListener('click', () => {
+  const base = crmUrlEl.value.trim().replace(/\/+$/, '') || DEFAULT_CRM_URL;
+  chrome.tabs.create({ url: `${base}/dashboard/inventory/pdd-prices` });
 });
 
 autoSyncEl.addEventListener('change', async () => {

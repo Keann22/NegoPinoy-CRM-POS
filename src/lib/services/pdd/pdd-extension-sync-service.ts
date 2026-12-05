@@ -1,5 +1,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { classifyTrackingCode } from '@/lib/pdd-tracking-classifier';
+import { detectPddTrackingStage, isStageForward } from '@/lib/pdd-status-mapper';
+import {
+  getPddFxRate,
+  learnAndCheckPddPrice,
+  resolvePindoudouSupplier,
+  setPddFxRate,
+} from './pdd-price-match-service';
 import type { CapturedPddOrder, PddExtensionSyncResult } from '@/types';
 
 function classifyOrderTrackings(order: CapturedPddOrder) {
@@ -36,15 +43,29 @@ function classifyOrderTrackings(order: CapturedPddOrder) {
 export async function syncCapturedPddOrders(
   supabase: SupabaseClient,
   orders: CapturedPddOrder[],
-  actorName: string
+  actorName: string,
+  fxRateOverride?: number | null
 ): Promise<PddExtensionSyncResult> {
-  const { data: u1 } = await supabase.from('warehouses').select('id').eq('code', 'UNIT1').maybeSingle();
+  const [{ data: u1 }, pddSupplier, resolvedFxRate] = await Promise.all([
+    supabase.from('warehouses').select('id').eq('code', 'UNIT1').maybeSingle(),
+    resolvePindoudouSupplier(supabase),
+    fxRateOverride && fxRateOverride > 0
+      ? setPddFxRate(supabase, fxRateOverride, actorName)
+      : getPddFxRate(supabase),
+  ]);
   const defaultWarehouseId = u1?.id || null;
 
   let matchedPoCount = 0;
   let linkedPackagesCount = 0;
   let linkedParcelsCount = 0;
   let splitBoxesAdded = 0;
+  let statusUpdatedCount = 0;
+  let deliveredCount = 0;
+  let cancelledCount = 0;
+  let autoLearnedLinksCount = 0;
+  let autoFilledPricesCount = 0;
+  let priceReviewsQueued = 0;
+  let unmatchedProductsQueued = 0;
   const unmatchedOrders: { platformOrderNo: string; itemTitle: string | null }[] = [];
   const seenPackages = new Set<string>();
 
@@ -65,13 +86,34 @@ export async function syncCapturedPddOrders(
         String(p.platform_order_no || '').trim().toLowerCase() === orderNo.toLowerCase()
     );
 
+    const { phEntries, chinaNos } = classifyOrderTrackings(rawOrder);
+    const detected = detectPddTrackingStage(
+      rawOrder,
+      phEntries.map(([n]) => n),
+      chinaNos
+    );
+
+    const priceRes = await learnAndCheckPddPrice(supabase, {
+      order: rawOrder,
+      matchedPos,
+      fxRate: resolvedFxRate,
+      pddSupplier,
+      actorName,
+    });
+    autoLearnedLinksCount += priceRes.autoLearnedLinksCount;
+    autoFilledPricesCount += priceRes.autoFilledPricesCount;
+    priceReviewsQueued += priceRes.priceReviewsQueued;
+    unmatchedProductsQueued += priceRes.unmatchedProductsQueued;
+
     if (matchedPos.length === 0) {
       unmatchedOrders.push({ platformOrderNo: orderNo, itemTitle: rawOrder.itemTitle || null });
       continue;
     }
 
-    const { phEntries, chinaNos } = classifyOrderTrackings(rawOrder);
-    const deliveredIso = rawOrder.isDelivered ? rawOrder.deliveredAt || new Date().toISOString() : null;
+    const deliveredIso =
+      detected.stage === 'delivered' || rawOrder.isDelivered
+        ? rawOrder.deliveredAt || new Date().toISOString()
+        : null;
 
     let primaryPkgId: string | null = null;
     for (const [phNo, courier] of phEntries) {
@@ -231,16 +273,29 @@ export async function syncCapturedPddOrders(
       if (!po.tracking_no && (phEntries[0]?.[0] || chinaNos[0])) {
         poUpdate.tracking_no = phEntries[0]?.[0] || chinaNos[0];
       }
-      if (rawOrder.isDelivered && po.tracking_stage !== 'delivered') {
-        poUpdate.tracking_stage = 'delivered';
-        poUpdate.tracking_stage_at = deliveredIso!;
+      const nextStage = detected.stage;
+      let eventStage = 'note';
+      if (nextStage && isStageForward(po.tracking_stage, nextStage)) {
+        poUpdate.tracking_stage = nextStage;
+        poUpdate.tracking_stage_at = nextStage === 'delivered' ? deliveredIso! : new Date().toISOString();
+        eventStage = nextStage;
+        statusUpdatedCount += 1;
+        if (nextStage === 'delivered') deliveredCount += 1;
         changed = true;
       }
       if (Object.keys(poUpdate).length > 0) {
         await supabase.from('purchase_orders').update(poUpdate).eq('id', po.id);
       }
 
-      if (changed) {
+      if (detected.isCancelledOrRefunded) {
+        cancelledCount += 1;
+        await supabase.from('purchase_order_tracking_events').insert({
+          po_id: po.id,
+          stage: 'note',
+          note: `PDD warning: ${detected.reason || 'Refunded / Cancelled on PDD'}`,
+          created_by_name: actorName,
+        });
+      } else if (changed) {
         const note = [
           phEntries.length ? `PH bag: ${phEntries.map(([n]) => n).join(', ')}` : '',
           chinaNos.length ? `China: ${chinaNos.join(', ')}` : '',
@@ -252,7 +307,7 @@ export async function syncCapturedPddOrders(
 
         await supabase.from('purchase_order_tracking_events').insert({
           po_id: po.id,
-          stage: rawOrder.isDelivered ? 'delivered' : 'note',
+          stage: eventStage,
           note: note || 'Synced from PDD browser extension',
           created_by_name: actorName,
         });
@@ -266,6 +321,14 @@ export async function syncCapturedPddOrders(
     linkedPackagesCount,
     linkedParcelsCount,
     splitBoxesAdded,
+    statusUpdatedCount,
+    deliveredCount,
+    cancelledCount,
+    autoLearnedLinksCount,
+    autoFilledPricesCount,
+    priceReviewsQueued,
+    unmatchedProductsQueued,
+    fxRate: resolvedFxRate,
     unmatchedOrders,
   };
 }

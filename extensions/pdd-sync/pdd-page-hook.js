@@ -7,7 +7,39 @@
   const PH_WAYBILL_RE = /^(91\d{10}|(11|75|78|82|98)\d{9,11}|(SPEPH|PH)[A-Z0-9]{8,})$/i;
   const CHINA_EXPRESS_RE = /^((JT|YT|SF|ZT|ST|YD|JD|EMS|DPK|JDVA)[A-Z0-9]{9,18}|\d{14,15})$/i;
   const TRACKING_KEY_RE = /(track|waybill|shipping_id|express|logistics|mail_no|bill_no)/i;
-  const DELIVERED_RE = /(已签收|签收|delivered|signed|completed)/i;
+  const DELIVERED_RE = /(已签收|签收成功|已送达|delivered|signed|completed)/i;
+  const CANCELLED_RE = /(已退款|退款成功|交易关闭|已取消|已关闭|refunded|cancelled|order closed)/i;
+
+  function parseCnyAmount(raw, isFen) {
+    if (raw === null || raw === undefined || raw === '') return null;
+    if (typeof raw === 'string') {
+      const cleaned = raw.replace(/[¥￥,\s]/g, '');
+      const n = Number(cleaned);
+      if (!Number.isFinite(n) || n <= 0) return null;
+      return isFen && Number.isInteger(n) && n >= 100 ? Math.round(n) / 100 : Math.round(n * 100) / 100;
+    }
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    if (isFen || (Number.isInteger(n) && n >= 100)) return Math.round(n) / 100;
+    return Math.round(n * 100) / 100;
+  }
+
+  function collectTraceEvents(node, outSet, depth) {
+    if (depth > 4 || !node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (let i = 0; i < Math.min(node.length, 30); i++) collectTraceEvents(node[i], outSet, depth + 1);
+      return;
+    }
+    for (const k of Object.keys(node)) {
+      const v = node[k];
+      if (typeof v === 'string' && /(desc|info|message|context|status_desc|trace)/i.test(k)) {
+        const clean = v.trim();
+        if (clean.length >= 3 && clean.length <= 180) outSet.add(clean);
+      } else if (v && typeof v === 'object' && /(trace|track_list|logistics|express|steps|detail)/i.test(k)) {
+        collectTraceEvents(v, outSet, depth + 1);
+      }
+    }
+  }
 
   function classifyCode(raw) {
     const clean = String(raw || '').trim().replace(/\s+/g, '');
@@ -97,15 +129,57 @@
           platformOrderNo: orderSn,
           chinaTrackingNos: new Set(),
           phTrackingNos: new Set(),
+          traceEvents: new Set(),
           statusText: null,
           itemTitle: null,
           isDelivered: false,
+          isCancelledOrRefunded: false,
           latestEvent: null,
+          goodsId: null,
+          skuId: null,
+          spec: null,
+          thumbUrl: null,
+          qty: null,
+          unitPriceCny: null,
+          totalAmountCny: null,
         };
 
         if (!entry.itemTitle) {
           const title = node.goods_name || node.goodsName || node.title;
           if (typeof title === 'string' && title.trim()) entry.itemTitle = title.trim().slice(0, 140);
+        }
+        if (!entry.goodsId) {
+          const gid = node.goods_id || node.goodsId;
+          if (gid !== undefined && gid !== null && String(gid).trim()) entry.goodsId = String(gid).trim();
+        }
+        if (!entry.skuId) {
+          const sid = node.sku_id || node.skuId;
+          if (sid !== undefined && sid !== null && String(sid).trim()) entry.skuId = String(sid).trim();
+        }
+        if (!entry.spec) {
+          const sp = node.spec || node.sku_spec || node.skuSpec || node.goods_spec;
+          if (typeof sp === 'string' && sp.trim()) entry.spec = sp.trim().slice(0, 120);
+        }
+        if (!entry.thumbUrl) {
+          const th = node.thumb_url || node.thumbUrl || node.goods_thumb_url || node.hd_thumb_url || node.img_url;
+          if (typeof th === 'string' && /^https?:\/\//i.test(th.trim())) entry.thumbUrl = th.trim();
+        }
+        if (!entry.qty) {
+          const q = Number(node.goods_number || node.goodsNumber || node.quantity || node.buy_num || 0);
+          if (Number.isFinite(q) && q > 0 && q <= 10000) entry.qty = Math.round(q);
+        }
+        if (!entry.unitPriceCny) {
+          const up =
+            parseCnyAmount(node.goods_price ?? node.goodsPrice ?? node.sku_price ?? node.unit_price, true) ||
+            parseCnyAmount(node.price, true);
+          if (up) entry.unitPriceCny = up;
+        }
+        if (!entry.totalAmountCny) {
+          const tp = parseCnyAmount(
+            node.order_amount ?? node.orderAmount ?? node.pay_amount ?? node.payAmount ?? node.total_amount,
+            true
+          );
+          if (tp) entry.totalAmountCny = tp;
         }
         if (!entry.statusText) {
           const st = node.order_status_prompt || node.status_desc || node.tracking_status || node.status_text;
@@ -115,9 +189,11 @@
           const ev = node.express_hint?.message || node.last_trace || node.tracking_desc || node.desc;
           if (typeof ev === 'string' && ev.trim()) entry.latestEvent = ev.trim().slice(0, 180);
         }
+        if (CANCELLED_RE.test(entry.statusText || '')) entry.isCancelledOrRefunded = true;
         const combinedStatus = `${entry.statusText || ''} ${entry.latestEvent || ''}`;
-        if (DELIVERED_RE.test(combinedStatus)) entry.isDelivered = true;
+        if (!entry.isCancelledOrRefunded && DELIVERED_RE.test(combinedStatus)) entry.isDelivered = true;
 
+        collectTraceEvents(node, entry.traceEvents, 0);
         collectCodesFromValue(node, '', entry.chinaTrackingNos, entry.phTrackingNos, 0);
         byOrder.set(orderSn, entry);
       }
@@ -141,10 +217,19 @@
               platformOrderNo: m[1],
               chinaTrackingNos: new Set(),
               phTrackingNos: new Set(),
+              traceEvents: new Set(),
               statusText: null,
               itemTitle: null,
               isDelivered: false,
+              isCancelledOrRefunded: false,
               latestEvent: null,
+              goodsId: null,
+              skuId: null,
+              spec: null,
+              thumbUrl: null,
+              qty: null,
+              unitPriceCny: null,
+              totalAmountCny: null,
             });
           }
         }
@@ -157,10 +242,19 @@
       platformOrderNo: o.platformOrderNo,
       chinaTrackingNos: Array.from(o.chinaTrackingNos),
       phTrackingNos: Array.from(o.phTrackingNos),
+      traceEvents: Array.from(o.traceEvents || []).slice(0, 20),
       statusText: o.statusText,
       itemTitle: o.itemTitle,
       isDelivered: o.isDelivered,
+      isCancelledOrRefunded: o.isCancelledOrRefunded,
       latestEvent: o.latestEvent,
+      goodsId: o.goodsId,
+      skuId: o.skuId,
+      spec: o.spec,
+      thumbUrl: o.thumbUrl,
+      qty: o.qty,
+      unitPriceCny: o.unitPriceCny,
+      totalAmountCny: o.totalAmountCny,
     }));
 
     return { orders, interestingKeys: Array.from(interestingKeys).slice(0, 30) };
