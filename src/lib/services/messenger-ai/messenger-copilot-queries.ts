@@ -15,6 +15,7 @@ import type {
   VariantSearchResult,
 } from '@/types';
 import { isActionSuperseded } from './messenger-action-executor';
+import { closeCards, findHandledCards } from './copilot-card-guard';
 import { fetchAllPendingActionRows } from './messenger-card-helpers';
 import { syncTeamCardOwners } from './copilot-claim-service';
 import { gradeActionFromSales } from './messenger-sales-grader';
@@ -31,6 +32,7 @@ export function toRule(r: Record<string, unknown>): MessengerAiRule {
     showSalesPopup: Boolean(r.show_sales_popup),
     salesVisibleSince: r.sales_visible_since ? String(r.sales_visible_since) : null,
     minConfidence: Number(r.min_confidence ?? 0.72),
+    guardAutoClose: Boolean(r.guard_auto_close),
     updatedAt: String(r.updated_at),
     updatedByName: r.updated_by_name ? String(r.updated_by_name) : null,
   };
@@ -71,6 +73,9 @@ export function toAction(r: Record<string, unknown>): MessengerAiAction {
     reviewedAt: r.reviewed_at ? String(r.reviewed_at) : null,
     createdAt: String(r.created_at),
     notMineIds: Array.isArray(r.not_mine_ids) ? r.not_mine_ids.map(String) : [],
+    guardVerdict: (r.guard_verdict as MessengerAiAction['guardVerdict']) ?? null,
+    guardNotes: Array.isArray(r.guard_notes) ? r.guard_notes.map(String) : [],
+    guardCheckedAt: r.guard_checked_at ? String(r.guard_checked_at) : null,
   };
 }
 
@@ -293,21 +298,20 @@ async function fetchVisibleOpenActions(
       superseded[i + idx] = val;
     });
   }
-  const supersededCandidates = candidates.filter((_, i) => superseded[i]);
-  const ungradedIds: string[] = [];
-  for (const card of supersededCandidates) {
-    const verdict = await gradeActionFromSales(supabase, card, lastMessageAt(card), 'Auto-Scan').catch(() => null);
-    if (!verdict) ungradedIds.push(card.id);
+  // Card Guard (2026-12-05): duplicates, new orders under another record, payments without the ref, too late...
+  const reasons = await findHandledCards(supabase, candidates.filter((_, i) => !superseded[i]), lastMessageAt);
+  candidates.forEach((a, i) => {
+    if (superseded[i]) reasons.set(a.id, "staff acted on this after the customer's message");
+  });
+  const ungraded = new Map<string, string>();
+  for (const card of candidates.filter((a) => reasons.has(a.id))) {
+    const isDuplicate = reasons.get(card.id)?.startsWith('duplicate');
+    const verdict = isDuplicate ? null : await gradeActionFromSales(supabase, card, lastMessageAt(card), 'Auto-Scan').catch(() => null);
+    if (!verdict) ungraded.set(card.id, reasons.get(card.id) as string);
   }
-  if (ungradedIds.length > 0) {
-    await supabase
-      .from('messenger_ai_actions')
-      .update({ status: 'auto_superseded' })
-      .in('id', ungradedIds)
-      .eq('status', 'pending_confirm');
-  }
+  if (ungraded.size > 0) await closeCards(supabase, ungraded);
   // Urgent first (receiver warnings, risky cancels, payments...), then newest (D6).
-  return sortByCopilotUrgency(candidates.filter((_, i) => !superseded[i]));
+  return sortByCopilotUrgency(candidates.filter((a) => !reasons.has(a.id)));
 }
 
 export async function listPopupActions(supabase: SupabaseClient, caller: CopilotQueueCaller): Promise<MessengerAiAction[]> {

@@ -11,6 +11,7 @@ import type {
 import { executeCopilotAction, type ExecutorCaller } from './messenger-action-executor';
 import { gradePendingChecksFromSales } from './messenger-sales-grader';
 import { analyzeMessengerBurst } from './messenger-ai-analyzer';
+import { formatThreadForChecker, guardColumnsForNewCard } from './copilot-card-checker';
 import {
   buildBurstContext,
   CopilotError,
@@ -170,6 +171,18 @@ export async function scanAndAnalyzeBursts(
         }
       }
 
+      const guard =
+        status === 'pending_confirm'
+          ? await guardColumnsForNewCard(supabase, {
+              psid: burst.psid,
+              actionType: result.actionType,
+              proposedPayload: result.proposedPayload,
+              summaryTaglish: result.summaryTaglish,
+              chatExcerpt: burst.chatExcerpt,
+              recentThread: formatThreadForChecker(ctx.recentThread),
+              openOrders: ordersSnapshot,
+            })
+          : { guard_verdict: null, guard_notes: [] };
       const { error: insErr } = await supabase.from('messenger_ai_actions').insert({
         psid: burst.psid,
         customer_id: ctx.customer.id,
@@ -192,6 +205,7 @@ export async function scanAndAnalyzeBursts(
         applied_summary: appliedSummary,
         assignee_ids: ctx.assigneeIds,
         assignee_name: ctx.assigneeName,
+        ...guard,
       });
       if (insErr) throw insErr;
       actionsCreated++;

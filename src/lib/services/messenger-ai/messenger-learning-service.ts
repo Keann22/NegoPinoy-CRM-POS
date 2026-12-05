@@ -268,6 +268,7 @@ export async function updateCopilotRule(
     showInSalesTasks?: boolean;
     salesVisibleSince?: string | null;
     minConfidence?: number;
+    guardAutoClose?: boolean;
     actorName: string;
   }
 ) {
@@ -278,6 +279,7 @@ export async function updateCopilotRule(
   if (typeof input.enabled === 'boolean') patch.enabled = input.enabled;
   if (input.mode === 'stage_confirm' || input.mode === 'auto_apply') patch.mode = input.mode;
   if (typeof input.showSalesPopup === 'boolean') patch.show_sales_popup = input.showSalesPopup;
+  if (typeof input.guardAutoClose === 'boolean') patch.guard_auto_close = input.guardAutoClose;
   // Urgent Pop-up needs Show to Sales; turning Show to Sales off also turns the pop-up off (D3).
   if (input.showSalesPopup === true) patch.show_in_sales_tasks = true;
   if (typeof input.showInSalesTasks === 'boolean') {

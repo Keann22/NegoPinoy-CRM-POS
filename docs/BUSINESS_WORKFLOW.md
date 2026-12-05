@@ -1370,6 +1370,29 @@ How it works (built 2026-11-20):
         that agent. **No, not mine** hides the card for that agent only (`not_mine_ids`). Sales Team cards also move to
         the customer's agent by themselves once the customer gets one (5 such cards moved on 2026-12-04). Owners still
         reassign from Customers.
+    - **Card Guard: checks each card (owner, 2026-12-05).** The queue check that day found 83 of 194 pending cards
+      waiting for nothing (31 already done by sales, 21 duplicates, 31 no longer needed), and 68 of the rest had
+      something wrong (size/color, a missing item, lay-away vs COD, the wrong order). Two layers:
+      - **Rule checks (no AI, close cards by themselves):** a newer card for the same request in the same chat replaces
+        the older one; a hold or delivery note on an order already Shipped / Delivered / Completed is saved closed
+        (For Pick-up is not "too late"; edits and cancels on shipped orders stay open). On every queue load (each card
+        at most every 5 minutes) a card closes when: a new order for that customer was made within 3 days after the
+        message (same customer record, a phone from the chat, an order # sales posted in the chat, or first + last
+        name); an edit after the message touched one of the card's products, on any open order of the customer (or
+        the item went on a new order); a payment of the same amount (±₱1, not courier/store credit) was logged on the
+        customer's orders; a promised payment came in; a ship hold was set; a return case was opened for a damage
+        card. Sales are still graded first when they did exactly what the card said; the rest close as Already handled
+        with a "Card Guard: …" note (no lesson, no accuracy hit).
+      - **Checker (second opinion):** before a card is saved, cheap checks look for a size/color the card doesn't have
+        and a payment far above what the linked order owes; otherwise one short Gemini call (edits, new orders, holds,
+        cancels, complaints, promises, notes; not payments or bus) answers ok / check / not an action. The card shows
+        **Checker: please verify** with the reasons; "not an action" cards are never Urgent and are listed last.
+        **Shadow first:** it never closes a card unless the owners turn on **Checker auto-close** for that type
+        (Accuracy & Rollout Rules). If Gemini fails, the card is saved without a label.
+      - Replay on the 2026-12-05 cards: the rules would have closed 45 of the 83 cleared cards (the old check: 0) and
+        3 of the 111 open ones (two duplicate copies, one order made after the check). Checker sample of 16: flagged 7
+        of the 12 wrong/partly-right cards with the right reason, none of the 4 correct ones; the cheap checks caught
+        all 4 payments on the wrong order.
 
 - **Wais na Nanay Buying Assistant & Tier-2 Inquiry Chatbot (owner, 2026-11-28; built 2026-11-28)**:
   native Next.js + Supabase + Gemini 2.5 Flash inquiry chatbot (`src/lib/services/chatbot/*`)

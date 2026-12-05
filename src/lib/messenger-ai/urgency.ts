@@ -53,6 +53,8 @@ const P_DAMAGE = 30;
 const P_PAYMENT_NOT_URGENT = 20;
 const P_CANCEL_NOT_URGENT = 10;
 const P_NONE = 0;
+/** Card Guard checker thinks nothing needs doing: never urgent, listed last. */
+const P_CHECKER_NO_ACTION = -10;
 
 /** Orders the card is about: payload.orderId (or the only open order), plus withOrderIds for holds. */
 export function targetOrdersOf(action: MessengerAiAction): CopilotOpenOrderOption[] {
@@ -80,6 +82,7 @@ export function evaluateCopilotUrgency(action: MessengerAiAction): CopilotUrgenc
   const payload = action.proposedPayload;
   const conf = Number(action.confidence) || 0;
   if (!payload) return notUrgent(P_NONE);
+  if (action.guardVerdict === 'not_an_action') return notUrgent(P_CHECKER_NO_ACTION);
 
   switch (payload.kind) {
     case 'payment_proof':

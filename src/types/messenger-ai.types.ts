@@ -199,6 +199,8 @@ export interface MessengerAiRule {
   /** Sales only see cards made on/after this time ("Start fresh from now"). */
   salesVisibleSince: string | null;
   minConfidence: number;
+  /** Card Guard: a card the checker calls "not an action" is closed at once (default off: shadow). */
+  guardAutoClose?: boolean;
   updatedAt: string;
   updatedByName: string | null;
 }
@@ -238,7 +240,15 @@ export interface MessengerAiAction {
   notMineIds?: string[];
   /** No sales agent owns this customer yet: Sales see "Is this your customer?". */
   needsOwner?: boolean;
+  /** Card Guard checker (layer 2): 'ok' | 'check' | 'not_an_action'; null = not checked. */
+  guardVerdict?: CopilotGuardVerdict | null;
+  /** What the checker thinks is wrong ("Chat says 23cm, card has 25cm"). */
+  guardNotes?: string[];
+  /** Last time the Card Guard (layer 1) re-checked this pending card. */
+  guardCheckedAt?: string | null;
 }
+
+export type CopilotGuardVerdict = 'ok' | 'check' | 'not_an_action';
 
 export interface MessengerAiLesson {
   id: string;

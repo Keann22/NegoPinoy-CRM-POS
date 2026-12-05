@@ -3,6 +3,7 @@ import type { GeneratedChatbotReply } from '@/lib/services/chatbot/chatbot-reply
 import { loadSharedCatalogSnapshot } from '@/lib/services/customers/customer-profile-context';
 import type { MetaTransferReason, MessengerAiActionType, OrderEditItemsPayload } from '@/types';
 import { analyzeMessengerBurst } from './messenger-ai-analyzer';
+import { formatThreadForChecker, guardColumnsForNewCard } from './copilot-card-checker';
 import { buildBurstContext, type ReadyMessageBurst } from './messenger-context-builder';
 import { persistMessengerAttachment, persistMessengerProofImage } from './messenger-proof-and-autoscan';
 import { claimBurstLogs, releaseBurstLogs } from './messenger-scan-claims';
@@ -122,6 +123,15 @@ export async function handleChatbotCopilotHandoff(
         note: [draft.receiverName, draft.receiverPhone, draft.deliveryAddress, draft.note].filter(Boolean).join(' • ') || null,
       };
       const itemsSummary = proposedPayload.items.map((i) => `${i.quantity}x ${i.productName}`).join(', ');
+      const guard = await guardColumnsForNewCard(supabase, {
+        psid,
+        actionType: 'order_edit_items',
+        proposedPayload,
+        summaryTaglish: `Bagong order (from Chatbot): ${itemsSummary}`,
+        chatExcerpt: burst.chatExcerpt,
+        recentThread: formatThreadForChecker(ctx.recentThread),
+        openOrders: ctx.openOrders,
+      });
       const { error: insErr } = await supabase.from('messenger_ai_actions').insert({
         psid,
         customer_id: ctx.customer.id ?? params.customerId,
@@ -143,6 +153,7 @@ export async function handleChatbotCopilotHandoff(
         status: 'pending_confirm',
         assignee_ids: ctx.assigneeIds,
         assignee_name: ctx.assigneeName,
+        ...guard,
       });
       if (insErr) throw insErr;
       return { outcome: 'staged_direct' };
@@ -172,6 +183,15 @@ export async function handleChatbotCopilotHandoff(
         ? [...ctx.openOrders, ...ctx.recentClosedOrders]
         : ctx.openOrders;
 
+    const guard = await guardColumnsForNewCard(supabase, {
+      psid,
+      actionType: result.actionType,
+      proposedPayload: result.proposedPayload,
+      summaryTaglish: result.summaryTaglish,
+      chatExcerpt: burst.chatExcerpt,
+      recentThread: formatThreadForChecker(ctx.recentThread),
+      openOrders: ordersSnapshot,
+    });
     const { error: insErr } = await supabase.from('messenger_ai_actions').insert({
       psid,
       customer_id: ctx.customer.id ?? params.customerId,
@@ -193,6 +213,7 @@ export async function handleChatbotCopilotHandoff(
       status: 'pending_confirm',
       assignee_ids: ctx.assigneeIds,
       assignee_name: ctx.assigneeName,
+      ...guard,
     });
     if (insErr) throw insErr;
     return { outcome: 'staged_via_analyzer' };

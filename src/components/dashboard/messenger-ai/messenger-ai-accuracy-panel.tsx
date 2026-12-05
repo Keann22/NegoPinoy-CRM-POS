@@ -204,6 +204,21 @@ export function MessengerAiAccuracyPanel({
                     >
                       {rule.mode === 'auto_apply' ? 'Auto-Apply' : 'Approval First'}
                     </button>
+
+                    {rule.actionType !== 'payment_proof' && rule.actionType !== 'bus_shipping_request' && (
+                      <button
+                        type="button"
+                        title="Card Guard: close a card at once when the checker says the customer only asked or is still deciding. Off = the card only gets a label."
+                        onClick={() => void onUpdateRule(rule.actionType, { guardAutoClose: !rule.guardAutoClose })}
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${
+                          rule.guardAutoClose
+                            ? 'bg-orange-600 text-white border-orange-600'
+                            : 'bg-background text-muted-foreground border-border hover:bg-muted'
+                        }`}
+                      >
+                        {rule.guardAutoClose ? 'Checker auto-close: ON' : 'Checker auto-close: OFF'}
+                      </button>
+                    )}
                   </div>
                 </div>
               );

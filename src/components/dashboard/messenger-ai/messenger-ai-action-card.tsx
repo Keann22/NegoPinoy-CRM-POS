@@ -18,6 +18,7 @@ import {
   MessengerAiCardButtons,
 } from './messenger-ai-card-actions';
 import { MessengerAiPhotoPreview } from './messenger-ai-photo-preview';
+import { CardGuardNote } from './card-guard-note';
 import { MessengerAiClaimBanner } from './messenger-ai-claim-banner';
 import { MessengerAiPhase2Preview } from './messenger-ai-phase2-preview';
 
@@ -118,6 +119,8 @@ export function MessengerAiActionCard({
       </div>
 
       {audience === 'sales' && action.needsOwner && <MessengerAiClaimBanner action={action} />}
+
+      <CardGuardNote action={action} />
 
       {/* Chat Excerpt + Optional Photo */}
       <div className="bg-muted/40 border border-border/60 rounded-xl p-2.5 space-y-2">

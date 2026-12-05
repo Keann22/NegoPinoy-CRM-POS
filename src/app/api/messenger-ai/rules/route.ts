@@ -34,6 +34,7 @@ export async function PATCH(req: Request) {
       showInSalesTasks?: boolean;
       salesVisibleSince?: string | null;
       minConfidence?: number;
+      guardAutoClose?: boolean;
       lessonId?: string;
       active?: boolean;
       aliasId?: string;
@@ -65,6 +66,7 @@ export async function PATCH(req: Request) {
         showInSalesTasks: body.showInSalesTasks,
         ...('salesVisibleSince' in body ? { salesVisibleSince: body.salesVisibleSince ?? null } : {}),
         minConfidence: body.minConfidence,
+        guardAutoClose: body.guardAutoClose,
         actorName: caller.name,
       });
     } else {
