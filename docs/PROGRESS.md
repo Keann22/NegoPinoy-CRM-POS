@@ -27,6 +27,8 @@ Both must keep this file current. Dates and times are Philippine time (UTC+8).
 
 Format: `- **Task** (Agent, started YYYY-MM-DD). Files/area. Status.`
 
+- **PDD Sync v2 review fixes** (Claude, started 2026-12-05). `src/lib/pdd-status-mapper.ts`, `src/lib/services/pdd/pdd-*`, `extensions/pdd-sync/`, PDD Prices card. Fixing stage jumps, FX overwrite, reopened reviews.
+
 Other uncommitted files seen 2026-11-25: `.claude/launch.json`,
 `docs/staff-guides/connect-messenger-chat.html`, `scripts/reports/1-week-buy-list.html`,
 and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
@@ -93,6 +95,8 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 ## Done recently
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
+
+- **2026-12-05** Autofill cost on physical shelf counts (Antigravity, uncommitted): updated `applyPhysicalShelfCount` in `src/lib/services/inventory/inventory-guardian-action-service.ts` to resolve missing `initial_unit_cost` via `suggestSupplierAndCost` + `applyProductCost`, stamp the resolved `unit_cost` on the `inventory_movements` adjustment row, and backfill waiting `order_items.cost_price_at_sale` via `backfillOrderItemCosts` when `discrepancy > 0` (without exposing supplier/cost to staff). Verified `npm run typecheck` and `npm run check:lines` (0 offenders).
 
 - **2026-12-05** PDD Sync v2 — 24-Stage Status Sync, Permanent Product Link Learning & RMB→PHP Price Review (Antigravity): applied `scripts/migrations/2026-12-05_pdd_product_links_and_price_review.sql` (`pdd_sync_settings`, `pdd_product_links`, `pdd_sync_price_reviews` with owner-only RLS); added `src/lib/pdd-status-mapper.ts` (forward-only 24-stage `china_import` detection + cancelled/refunded flagging), `pdd-price-match-service.ts`, `pdd-price-review-service.ts`, `/api/inventory/pdd/prices`, `usePddPriceReviews.ts`, `PddUnmatchedProductCard.tsx`, `/dashboard/inventory/pdd-prices` (`PDD Prices & Match` nav link), and upgraded `extensions/pdd-sync/` (`pdd-page-hook.js`, `background.js`, `popup.html`, `popup.js`) with `goodsId`/`skuId`/RMB price/trace capture and `¥1 = ₱` FX rate editor. Verified `node --check`, `npm run check:lines` (0 offenders), `npm run typecheck`, and `npm run build`.
 

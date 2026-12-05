@@ -7,6 +7,8 @@ import type {
 import { recordGuardianMemory } from './inventory-guardian-memory-service';
 import { getUnpickedQtyForProduct, stockLevelForUnallocated } from './shelf-stock-service';
 import { setShelfStock } from './shelf-stock-ledger';
+import { suggestSupplierAndCost, applyProductCost } from '../purchase-repair-service';
+import { backfillOrderItemCosts } from '../cost-backfill-service';
 
 /**
  * Corrects physical shelf stock using an audited physical count.
@@ -46,6 +48,24 @@ export async function applyPhysicalShelfCount(
 
   if (updErr) throw updErr;
 
+  // 4b. Autofill unit cost from product/purchase history when missing, without exposing cost to staff.
+  let resolvedUnitCost = Number(product.initial_unit_cost) || 0;
+  let suggestedSupplierId: string | null = null;
+  let suggestedSupplierName: string | null = null;
+  if (!(resolvedUnitCost > 0)) {
+    try {
+      const suggestion = await suggestSupplierAndCost(supabase, productId, null, null);
+      if (suggestion.unitCost > 0) {
+        resolvedUnitCost = suggestion.unitCost;
+        suggestedSupplierId = suggestion.supplierId;
+        suggestedSupplierName = suggestion.supplierName;
+        await applyProductCost(supabase, productId, resolvedUnitCost, suggestedSupplierId, suggestedSupplierName);
+      }
+    } catch (e) {
+      console.error('Failed to autofill cost on physical shelf count:', e);
+    }
+  }
+
   // 5. Log movement
   const auditReason = `Inventory Guardian Audit: Physical shelf count set to ${physicalShelfCount} (Active unfulfilled orders: ${activeReservations}, target stock: ${targetStockLevel}). ${notes || 'Audited by ' + actorName}`;
 
@@ -56,8 +76,17 @@ export async function applyPhysicalShelfCount(
     timestamp: new Date().toISOString(),
     reason: auditReason,
     supplier_name: 'Physical Shelf Audit',
-    unit_cost: product.initial_unit_cost || 0
+    unit_cost: resolvedUnitCost
   });
+
+  // 5a. If extra stock was found and we have a unit cost, backfill any waiting orders still at cost 0.
+  if (discrepancy > 0 && resolvedUnitCost > 0) {
+    try {
+      await backfillOrderItemCosts(supabase, productId, discrepancy, resolvedUnitCost);
+    } catch (e) {
+      console.error('Failed to backfill order item costs on physical shelf count:', e);
+    }
+  }
 
   // 5b. The count is what is on the shelf: set the stored shelf stock to it.
   try {
