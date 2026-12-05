@@ -1,0 +1,42 @@
+🔔 UPDATE PARA SA SALES: Messenger Checks (bagong pop-up)
+
+May bagong pop-up na kayo: "Urgent Messenger Check". Binabasa ng AI ang Messenger chats, at pag may nakita siyang kailangan n'yong asikasuhin (sa ngayon: GCash / bank screenshot ng bayad), lalabas ito sa inyo.
+
+Ano ang bago:
+• Sa ngayon, BAYAD (payment proof) lang muna ang ipinapakita sa inyo. Susunod na lang ang ibang klase (edit, hold, cancel...) pag handa na.
+• Kayo pa rin ang gumagawa sa CRM. Checklist lang ang card: paalala na may kailangan kayong gawin.
+• Customers n'yo lang ang lalabas sa inyo. Hindi n'yo makikita ang sa ibang agent.
+• Wala nang Draft Reply sa card. Kayo pa rin ang sasagot sa customer sa Business Suite.
+
+Saan makikita:
+1. Pop-up "Urgent Messenger Check": lalabas lang pag urgent (pulang tag na "Urgent"). Halimbawa: may bayad na hindi pa naka-log, o hindi sa number natin napunta ang GCash.
+2. Dashboard → AI Checks tab: lahat ng checks n'yo, urgent muna sa taas.
+3. Tasks: may "Messenger Checks" box sa pinakataas (top 3).
+
+Paano gamitin ang card ng BAYAD:
+1. Basahin: sino ang customer, magkano, anong reference #, at aling order.
+   "Open Chat" kung gusto n'yong basahin ang buong usapan.
+2. Pindutin ang isa:
+   • Apply Payment: hindi pa naka-log ang bayad at tama lahat ng nasa card. Ila-log ng system bilang Pending (gaya ng Log Payment).
+   • Edit: may mali (amount, ibang order, ref #). Ayusin muna bago i-save. Pwede maghanap ng order gamit ang order # o pangalan.
+   • Done — AI is right: na-log n'yo na ang bayad (mano-mano). Isasara lang ang card, walang madodoble.
+   • Done — AI is wrong: hindi pala bayad, o mali ang nabasa ng AI. Piliin kung bakit, para matuto ang AI.
+
+BAGO: "Is this your customer?"
+Pag wala pang sales agent ang customer, lalabas ang card sa lahat ng sales, at may tanong sa card: "No sales agent yet. Is this your customer?"
+• Yes, my customer: iku-connect ang chat sa profile ng customer.
+  - Piliin ang tamang profile sa listahan (same phone / same name), o i-search ang pangalan o number.
+  - Kung wala pang profile (bagong customer), piliin ang "New customer: no profile yet".
+  - Pindutin ang "Link & assign to me". Sa inyo na ma-a-assign ang customer (parang first order).
+  - Kung may ibang agent na pala ang customer, HINDI ito mapupunta sa inyo. Iku-connect lang ang chat, at lilipat ang card sa agent niya. Makikita n'yo kung kanino ("Owned by ...").
+  - Kung may sariling orders din ang chat record, magtatanong muna bago pagsamahin (merge). Ituloy lang kung sigurado kayong iisang tao sila.
+• No, not mine: itatago ang card sa inyo lang. Makikita pa rin ng ibang sales.
+
+Tandaan:
+• Huwag mag-"Yes, my customer" kung hindi talaga sa inyo. Kayo na ang hahawak sa customer na 'yan sa lahat ng susunod na order, at owners lang ang makakapagpalit.
+• "Later" sa pop-up: tatago ng 30 minutes, tapos babalik. Mawawala lang ang card pag pinindot n'yo ang isa sa mga button, o pag na-log na ang bayad.
+• Ang bayad na na-Apply ay Pending pa rin hanggang ma-verify ng owners sa GCash statement, gaya ng dati.
+• Hindi kayo mamarkahan sa dami ng pinindot n'yo. Basahin muna bago pindutin: mas mabuti ang "Done — AI is wrong" kaysa pumindot ng tama kahit hindi sigurado.
+• Pag may sasabihin na ang card na hindi n'yo maintindihan, i-screenshot at i-message ang owners.
+
+Ang AI ay katulong lang. Kayo pa rin ang huling titingin. Salamat po! 🙏
