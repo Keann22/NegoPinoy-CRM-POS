@@ -25,10 +25,14 @@ export function computeOrderTotals(
  *   recorded as a lower total_amount (found 2026-11-09, #11960CA: editing the
  *   order dropped ₱4,398.55 of credit the customer had already spent).
  * - shippingFee: a bus fee added to the total by Bus Shipping.
+ * - amountPaid: what is paid right now. Read at save time, never from when the
+ *   form opened (found 2026-12-05, #E74F4FB: a ₱1,670 payment logged while Edit
+ *   Order was open was wiped when the edit saved the old ₱500).
  */
 export interface OrderCarriedAmounts {
   creditApplied: number;
   shippingFee: number;
+  amountPaid: number;
 }
 
 export async function readOrderCarriedAmounts(
@@ -37,7 +41,7 @@ export async function readOrderCarriedAmounts(
 ): Promise<OrderCarriedAmounts> {
   const { data, error } = await supabase
     .from('orders')
-    .select('subtotal, total_discount, insurance_fee, shipping_fee, total_amount')
+    .select('subtotal, total_discount, insurance_fee, shipping_fee, total_amount, amount_paid')
     .eq('id', orderId)
     .single();
   if (error) throw error;
@@ -45,7 +49,7 @@ export async function readOrderCarriedAmounts(
   const itemsTotal =
     (Number(data.subtotal) || 0) - (Number(data.total_discount) || 0) + (Number(data.insurance_fee) || 0);
   const gap = Math.round((itemsTotal + shippingFee - (Number(data.total_amount) || 0)) * 100) / 100;
-  return { creditApplied: gap > 0.01 ? gap : 0, shippingFee };
+  return { creditApplied: gap > 0.01 ? gap : 0, shippingFee, amountPaid: Number(data.amount_paid) || 0 };
 }
 
 /**

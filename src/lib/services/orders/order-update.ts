@@ -128,6 +128,7 @@ export interface EditOrderContext {
   userProfileName: string;
   orderId: string;
   originalOrderDate: string;
+  /** What was paid when the form opened. Not used to save: editOrder reads amount_paid again at save time. */
   originalAmountPaid: number;
   originalOrderItems: Array<{
     productId: string;
@@ -152,13 +153,14 @@ export async function editOrder(
     values.includeInsurance ?? true
   );
 
-  // Payments must always be recorded through Log Payment / Store Credit (which insert rows in `payments`),
-  // never by raising amount_paid inside Edit Order.
-  const actualAmountPaid = context.originalAmountPaid;
-
   // Keep the store credit used at creation and any bus shipping fee: the RPC
   // recomputes the total from the items only.
   const carried = await readOrderCarriedAmounts(supabase, context.orderId);
+
+  // Payments must always be recorded through Log Payment / Store Credit (which insert rows in `payments`),
+  // never by raising amount_paid inside Edit Order. Use what is paid now, not when the form opened:
+  // a payment logged meanwhile (Log Payment, Copilot) would otherwise be wiped.
+  const actualAmountPaid = carried.amountPaid;
   const beforeCredit = subtotal - totalDiscount + insuranceFee + carried.shippingFee;
   const creditUsed = Math.min(carried.creditApplied, Math.max(0, beforeCredit));
   const creditReturned = Math.round((carried.creditApplied - creditUsed) * 100) / 100;
