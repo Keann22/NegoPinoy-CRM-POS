@@ -154,7 +154,23 @@ export function PddBagManifestView({
                 : 'bg-amber-50 border-amber-200 text-amber-900'
           }`}
         >
-          <span>{lastInnerScanBanner.message}</span>
+          <div className="space-y-1.5">
+            <span>{lastInnerScanBanner.message}</span>
+            {(lastInnerScanBanner.unlinkedCodes || []).length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {lastInnerScanBanner.unlinkedCodes!.map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => onOpenBindForTracking(code)}
+                    className="rounded-md border border-amber-300 bg-white px-2 py-1 font-mono text-[11px] hover:bg-amber-100"
+                  >
+                    {code} · Link
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <button
             type="button"
             onClick={onDismissBanner}

@@ -218,8 +218,24 @@ export async function syncCapturedPddOrders(
             })
             .select('id')
             .single();
-          if (insErr) throw insErr;
-          if (!primaryParcelId) primaryParcelId = createdParcel.id;
+          const newParcelId = createdParcel?.id as string | undefined;
+          if (insErr) {
+            // Another sync saved this box a moment ago (unique po + China #): use that one.
+            if (insErr.code !== '23505' || !cnNo) throw insErr;
+            const { data: other } = await supabase
+              .from('inbound_parcels')
+              .select('id')
+              .eq('po_id', po.id)
+              .ilike('china_tracking_no', cnNo)
+              .limit(1)
+              .maybeSingle();
+            if (!other) throw insErr;
+            if (!primaryParcelId) primaryParcelId = other.id;
+            linkedParcelsCount += 1;
+            continue;
+          }
+          if (!newParcelId) continue;
+          if (!primaryParcelId) primaryParcelId = newParcelId;
           else if (cnNo) splitBoxesAdded += 1;
           linkedParcelsCount += 1;
           changed = true;

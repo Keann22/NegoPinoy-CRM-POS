@@ -7,6 +7,8 @@ import type {
   UnboxSearchProduct,
 } from '@/types';
 
+import { loadBoxCandidates, logBoxScan, matchScannedCode, normalizeBoxCode } from './pdd-box-code-matcher';
+
 const BUCKET = 'unboxing-proofs';
 
 export async function signUnboxPaths(supabase: SupabaseClient, paths: string[]): Promise<Map<string, string>> {
@@ -116,15 +118,16 @@ export async function searchBindablePos(
     .slice(0, 30);
 }
 
-export async function scanInnerParcelInPackage(
+async function callScanInnerRpc(
   supabase: SupabaseClient,
-  input: { packageId: string; chinaTrackingNo: string },
-  editor: Editor
+  packageId: string,
+  code: string,
+  staffName: string | null
 ): Promise<InnerBoxScanResult> {
   const { data, error } = await supabase.rpc('scan_inner_parcel_in_package', {
-    p_package_id: input.packageId,
-    p_china_tracking_no: input.chinaTrackingNo,
-    p_staff_name: editor.name,
+    p_package_id: packageId,
+    p_china_tracking_no: code,
+    p_staff_name: staffName,
   });
   if (error) throw error;
   const row = data as {
@@ -139,6 +142,39 @@ export async function scanInnerParcelInPackage(
     poId: row.po_id || null,
     chinaTrackingNo: row.china_tracking_no,
   };
+}
+
+/**
+ * Inner China box scan. When the exact code isn't known, the camera may have
+ * misread the barcode: try the one known box number it can only mean.
+ */
+export async function scanInnerParcelInPackage(
+  supabase: SupabaseClient,
+  input: { packageId: string; chinaTrackingNo: string; source?: 'inner_scan' | 'sticker' },
+  editor: Editor
+): Promise<InnerBoxScanResult> {
+  const scanned = input.chinaTrackingNo.trim();
+  let result = await callScanInnerRpc(supabase, input.packageId, scanned, editor.name);
+  let matchedFrom: string | null = null;
+
+  if (result.outcome === 'not_found') {
+    const candidates = await loadBoxCandidates(supabase, input.packageId);
+    const match = matchScannedCode(scanned, candidates);
+    if (match && normalizeBoxCode(match.code) !== normalizeBoxCode(scanned)) {
+      result = await callScanInnerRpc(supabase, input.packageId, match.code, editor.name);
+      if (result.outcome !== 'not_found') matchedFrom = scanned;
+    }
+  }
+
+  await logBoxScan(supabase, {
+    packageId: input.packageId,
+    scannedCode: scanned,
+    matchedCode: result.outcome === 'not_found' ? null : result.chinaTrackingNo,
+    outcome: result.outcome,
+    source: input.source || 'inner_scan',
+    staffName: editor.name,
+  });
+  return { ...result, matchedFrom };
 }
 
 export async function logExtraUnlinkedParcel(

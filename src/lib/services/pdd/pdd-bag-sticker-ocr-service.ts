@@ -3,6 +3,12 @@ import type { Editor } from '@/lib/services/receipt-correction-service';
 import { classifyTrackingCode } from '@/lib/pdd-tracking-classifier';
 import { runGoogleVisionBase64, runTesseractBase64 } from '@/lib/receipt-ocr';
 import { scanInnerParcelInPackage, uploadUnboxPhoto } from './pdd-photo-and-po-helpers';
+import {
+  findKnownCodesInText,
+  loadBoxCandidates,
+  matchScannedCode,
+  normalizeBoxCode,
+} from './pdd-box-code-matcher';
 
 export interface OuterStickerScanResult {
   outerPhotoPath: string;
@@ -10,6 +16,8 @@ export interface OuterStickerScanResult {
   linkedCount: number;
   alreadyInBagCount: number;
   unmatchedCodes: string[];
+  /** Box numbers printed on the sticker that no open PO has yet (to link by hand). */
+  unknownCodes: string[];
   skippedMessages: string[];
 }
 
@@ -64,48 +72,30 @@ export function extractChinaCodesFromStickerText(
   };
 }
 
-async function resolveUniquePartialTracking(
-  supabase: SupabaseClient,
-  fragment: string
-): Promise<string | null> {
-  const clean = fragment.replace(/[^A-Za-z0-9]/g, '');
-  if (clean.length < 6) return null;
+const PRINTED_BOX_RE = /(?:JT|YT|SF|ZT|ST|YD|JD)\d{11,16}|98\d{11}|\d{14,15}/g;
 
-  const patterns = [`${clean}%`, `%${clean}`];
-  if (clean.length >= 10) {
-    patterns.push(`%${clean.slice(-8)}`);
-  }
-  if (clean.length >= 8) {
-    patterns.push(`%${clean.slice(-6)}`);
-  }
-  // J&T stickers separate tracking #s with "|", which OCR often reads as a trailing "1".
-  if (clean.endsWith('1') && clean.length >= 9) {
-    const trimmedPipe = clean.slice(0, -1);
-    patterns.push(`%${trimmedPipe.slice(-6)}`);
-  }
-
-  const orExpr = patterns.map((p) => `china_tracking_no.ilike.${p}`).join(',');
-  const { data, error } = await supabase
-    .from('inbound_parcels')
-    .select('china_tracking_no, package_id, inbound_packages(status)')
-    .or(orExpr)
-    .not('china_tracking_no', 'is', null)
-    .limit(12);
-
-  if (error || !data) return null;
-
-  const candidates = new Set<string>();
-  for (const row of data as any[]) {
-    const pkg = Array.isArray(row.inbound_packages) ? row.inbound_packages[0] : row.inbound_packages;
-    const pkgStatus = pkg?.status;
-    if (row.package_id && pkgStatus && !['in_transit', 'delivered'].includes(pkgStatus)) {
-      continue;
+/**
+ * China box numbers printed on the sticker that aren't known yet. OCR glues them
+ * together, so known numbers are cut out first and the rest is read greedily.
+ */
+export function extractUnknownPrintedCodes(
+  rawText: string,
+  knownFound: string[],
+  outerPhTrackingNo: string
+): string[] {
+  const outer = normalizeBoxCode(outerPhTrackingNo);
+  const known = knownFound.map(normalizeBoxCode);
+  const out = new Set<string>();
+  for (const line of (rawText || '').toUpperCase().split(/\r?\n/)) {
+    let compact = normalizeBoxCode(line.replace(/pdd\d{8,}/gi, ' '));
+    if (!compact || compact.includes(outer)) continue;
+    for (const k of known) compact = compact.split(k).join('|');
+    for (const m of compact.match(PRINTED_BOX_RE) || []) {
+      // Skip a printed number that is a known box read with one slip.
+      if (classifyTrackingCode(m).kind === 'china_express' && !matchScannedCode(m, knownFound)) out.add(m);
     }
-    const cn = String(row.china_tracking_no || '').trim();
-    if (cn) candidates.add(cn);
   }
-
-  return candidates.size === 1 ? Array.from(candidates)[0] : null;
+  return Array.from(out);
 }
 
 async function linkCodeIntoBag(
@@ -115,7 +105,11 @@ async function linkCodeIntoBag(
   editor: Editor
 ): Promise<'linked' | 'already' | 'not_found' | { skipped: string }> {
   try {
-    const res = await scanInnerParcelInPackage(supabase, { packageId, chinaTrackingNo: code }, editor);
+    const res = await scanInnerParcelInPackage(
+      supabase,
+      { packageId, chinaTrackingNo: code, source: 'sticker' },
+      editor
+    );
     if (res.outcome === 'not_found') return 'not_found';
     // Sticker pre-linking is NOT a physical inner-box scan: keep scanned_at null until physical box scan
     if (res.outcome === 'auto_bound' && res.parcelId) {
@@ -162,20 +156,22 @@ export async function scanOuterBagStickerAndLink(
     ocrText = await runTesseractBase64(input.imageBase64).catch(() => '');
   }
 
-  const { exactCodes, partialFragments } = extractChinaCodesFromStickerText(
-    ocrText || '',
-    pkg.ph_tracking_no
+  const { exactCodes } = extractChinaCodesFromStickerText(ocrText || '', pkg.ph_tracking_no);
+  // OCR drops the "|" between printed numbers and glues them together, so also look
+  // for every box number we know inside the text (allowing one misread character).
+  const candidates = await loadBoxCandidates(supabase, pkg.id);
+  const knownInText = findKnownCodesInText(ocrText || '', candidates);
+  const toLink = Array.from(
+    new Map([...knownInText, ...exactCodes].map((c) => [normalizeBoxCode(c), c])).values()
   );
 
   let linkedCount = 0;
   let alreadyInBagCount = 0;
-  const detectedCodes = [...exactCodes];
+  const detectedCodes = [...toLink];
   const unmatchedCodes: string[] = [];
   const skippedMessages: string[] = [];
-  const handledCodes = new Set<string>();
 
-  for (const code of exactCodes) {
-    handledCodes.add(code.toUpperCase());
+  for (const code of toLink) {
     const outcome = await linkCodeIntoBag(supabase, pkg.id, code, editor);
     if (outcome === 'linked') linkedCount += 1;
     else if (outcome === 'already') alreadyInBagCount += 1;
@@ -183,17 +179,12 @@ export async function scanOuterBagStickerAndLink(
     else skippedMessages.push(`${code}: ${outcome.skipped}`);
   }
 
-  for (const frag of partialFragments) {
-    const resolved = await resolveUniquePartialTracking(supabase, frag);
-    if (!resolved || handledCodes.has(resolved.toUpperCase())) continue;
-    handledCodes.add(resolved.toUpperCase());
-    detectedCodes.push(resolved);
-    const outcome = await linkCodeIntoBag(supabase, pkg.id, resolved, editor);
-    if (outcome === 'linked') linkedCount += 1;
-    else if (outcome === 'already') alreadyInBagCount += 1;
-    else if (outcome === 'not_found') unmatchedCodes.push(resolved);
-    else skippedMessages.push(`${resolved}: ${outcome.skipped}`);
-  }
+  const unknownCodes = Array.from(
+    new Set([
+      ...unmatchedCodes,
+      ...extractUnknownPrintedCodes(ocrText || '', knownInText, pkg.ph_tracking_no),
+    ])
+  ).filter((c) => !knownInText.some((k) => normalizeBoxCode(k) === normalizeBoxCode(c)));
 
   return {
     outerPhotoPath: uploaded.path,
@@ -201,6 +192,7 @@ export async function scanOuterBagStickerAndLink(
     linkedCount,
     alreadyInBagCount,
     unmatchedCodes,
+    unknownCodes,
     skippedMessages,
   };
 }

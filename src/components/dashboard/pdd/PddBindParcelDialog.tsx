@@ -9,6 +9,7 @@ import { Link2, Loader2, PackagePlus, ScanBarcode, Search } from 'lucide-react';
 import type { UnboxBindablePo, UnboxOpenPoMatch, UnboxParcel, UnboxSearchProduct } from '@/types';
 import { PddBarcodeScannerModal } from './PddBarcodeScannerModal';
 import { PddDirectProductTab } from './PddDirectProductTab';
+import { PddLikelyOrdersList } from './PddLikelyOrdersList';
 
 interface PddBindParcelDialogProps {
   open: boolean;
@@ -173,6 +174,10 @@ export function PddBindParcelDialog({
             </div>
 
             {error && <p className="text-xs font-medium text-red-600">{error}</p>}
+
+            {initialTrackingNo && trackingInput.trim() && (
+              <PddLikelyOrdersList boxNo={trackingInput.trim()} busy={busy} onPick={handleBindPo} />
+            )}
 
             <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-slate-100 p-1">
               <button

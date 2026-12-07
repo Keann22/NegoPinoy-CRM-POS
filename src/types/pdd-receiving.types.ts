@@ -129,6 +129,8 @@ export interface InnerBoxScanResult {
   parcelId: string | null;
   poId: string | null;
   chinaTrackingNo: string;
+  /** What the camera read, when it was matched to a slightly different known box #. */
+  matchedFrom?: string | null;
 }
 
 export interface UnboxManifest {
@@ -244,7 +246,9 @@ export type AgingRadarTab =
   | 'no_tracking_3d'
   | 'partial_split_waiting'
   | 'in_ph_bag_pending'
-  | 'on_track';
+  | 'on_track'
+  /** Filter, not a bucket: PDD orders with no China box # yet (extension never saw them). */
+  | 'box_missing';
 
 export interface AgingRadarRow {
   poId: string;
@@ -263,7 +267,9 @@ export interface AgingRadarRow {
   itemsSummary: string;
   openQty: number;
   estimatedValuePhp: number;
-  tab: Exclude<AgingRadarTab, 'all_open'>;
+  tab: Exclude<AgingRadarTab, 'all_open' | 'box_missing'>;
+  /** PDD order # known but no China box # saved: open it in Pinduoduo so PDD Sync captures it. */
+  boxMissing: boolean;
 }
 
 export interface AgingRadarResponse {

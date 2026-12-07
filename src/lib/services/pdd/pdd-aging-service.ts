@@ -87,6 +87,7 @@ export async function getAgingRadar(supabase: SupabaseClient): Promise<AgingRada
     partial_split_waiting: 0,
     in_ph_bag_pending: 0,
     on_track: 0,
+    box_missing: 0,
   };
 
   for (const [poId, g] of grouped.entries()) {
@@ -118,7 +119,12 @@ export async function getAgingRadar(supabase: SupabaseClient): Promise<AgingRada
       : daysWaiting > (po.tracking_route === 'local' ? 7 : 30);
     const platform: OnlinePlatform = po.tracking_route === 'local' ? 'Shopee' : 'Pinduoduo';
 
-    let tab: Exclude<AgingRadarTab, 'all_open'> = 'on_track';
+    const poTrackIsBox = Boolean(po.tracking_no) && classifyTrackingCode(String(po.tracking_no)).kind === 'china_express';
+    const boxMissing =
+      platform === 'Pinduoduo' && Boolean(po.platform_order_no) && chinaTrackingNos.length === 0 && !poTrackIsBox;
+    if (boxMissing) counts.box_missing += 1;
+
+    let tab: Exclude<AgingRadarTab, 'all_open' | 'box_missing'> = 'on_track';
     if (isPartialSplit) tab = 'partial_split_waiting';
     else if (hasPendingPhBag) tab = 'in_ph_bag_pending';
     else if (isOverdue) tab = 'overdue_eta';
@@ -145,6 +151,7 @@ export async function getAgingRadar(supabase: SupabaseClient): Promise<AgingRada
       openQty: g.openQty,
       estimatedValuePhp: Math.round(g.valuePhp * 100) / 100,
       tab,
+      boxMissing,
     });
   }
 

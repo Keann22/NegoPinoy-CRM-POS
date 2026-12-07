@@ -17,6 +17,7 @@ import {
   transferPackage4aTo3c,
 } from '@/lib/services/pdd/pdd-receiving-service';
 import { scanOuterBagStickerAndLink } from '@/lib/services/pdd/pdd-bag-sticker-ocr-service';
+import { listPosMissingBoxNumber } from '@/lib/services/pdd/pdd-missing-box-service';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -39,6 +40,10 @@ export async function GET(req: Request) {
         caller.isManagement
       );
       return NextResponse.json({ matches });
+    }
+    if (params.get('missingBoxPos')) {
+      const missingBoxPos = await listPosMissingBoxNumber(serviceSupabase, caller.isManagement);
+      return NextResponse.json({ missingBoxPos });
     }
     const sp = params.get('searchProduct');
     if (sp !== null) {

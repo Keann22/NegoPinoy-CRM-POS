@@ -10,6 +10,7 @@ const EMPTY_COUNTS: Record<AgingRadarTab, number> = {
   partial_split_waiting: 0,
   in_ph_bag_pending: 0,
   on_track: 0,
+  box_missing: 0,
 };
 
 export function usePddAging() {

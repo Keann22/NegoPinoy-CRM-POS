@@ -1,4 +1,4 @@
-import type { UnboxOpenPoMatch, UnboxSearchProduct } from '@/types';
+import type { UnboxBindablePo, UnboxOpenPoMatch, UnboxSearchProduct } from '@/types';
 
 async function postUnboxAction<T>(body: Record<string, unknown>, fallbackMsg: string): Promise<T> {
   const res = await fetch('/api/inventory/pdd/unbox', {
@@ -105,6 +105,14 @@ export async function lookupOrStartBagApi(trackingNo: string, warehouseId: strin
   return data.manifest;
 }
 
+/** Open PDD orders with no China box # yet: the likely owners of an unknown box. */
+export async function fetchPosMissingBoxApi(): Promise<UnboxBindablePo[]> {
+  const res = await fetch('/api/inventory/pdd/unbox?missingBoxPos=1', { cache: 'no-store' });
+  const data = await res.json();
+  if (!res.ok) return [];
+  return (data.missingBoxPos || []) as UnboxBindablePo[];
+}
+
 export async function searchBindablePosApi(q: string) {
   const res = await fetch(`/api/inventory/pdd/unbox?searchPo=${encodeURIComponent(q)}`, { cache: 'no-store' });
   const data = await res.json();
@@ -118,6 +126,7 @@ export interface OuterStickerScanResult {
   linkedCount: number;
   alreadyInBagCount: number;
   unmatchedCodes: string[];
+  unknownCodes?: string[];
   skippedMessages: string[];
 }
 

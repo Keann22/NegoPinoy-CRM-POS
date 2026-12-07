@@ -12,6 +12,7 @@ import { useRoleCheck } from '@/hooks/useRoleCheck';
 import { usePddAging } from '@/hooks/usePddAging';
 import { PddQuickLinkDialog } from '@/components/dashboard/pdd/PddQuickLinkDialog';
 import { PlatformBadge, PlatformFilterPills, type PlatformFilterValue } from '@/components/dashboard/pdd/PlatformFilterPills';
+import { PddOrderLinks } from '@/components/dashboard/pdd/PddOrderLinks';
 import type { AgingRadarRow, AgingRadarTab } from '@/types';
 
 const TABS: { key: AgingRadarTab; label: string }[] = [
@@ -21,6 +22,7 @@ const TABS: { key: AgingRadarTab; label: string }[] = [
   { key: 'partial_split_waiting', label: 'Split-Box Waiting' },
   { key: 'in_ph_bag_pending', label: 'In PH Bag — Pending Unbox' },
   { key: 'on_track', label: 'On Track' },
+  { key: 'box_missing', label: 'Box # Missing' },
 ];
 
 const BUCKET_BADGE: Record<AgingRadarRow['tab'], { label: string; cls: string }> = {
@@ -71,9 +73,10 @@ export default function PddAgingPage() {
     partial_split_waiting: platformRows.filter((r) => r.tab === 'partial_split_waiting').length,
     in_ph_bag_pending: platformRows.filter((r) => r.tab === 'in_ph_bag_pending').length,
     on_track: platformRows.filter((r) => r.tab === 'on_track').length,
+    box_missing: platformRows.filter((r) => r.boxMissing).length,
   };
   const rows = platformRows.filter((r) => {
-    if (activeTab !== 'all_open' && r.tab !== activeTab) return false;
+    if (activeTab === 'box_missing' ? !r.boxMissing : activeTab !== 'all_open' && r.tab !== activeTab) return false;
     if (!q) return true;
     return (
       r.itemsSummary.toLowerCase().includes(q) ||
@@ -123,8 +126,8 @@ export default function PddAgingPage() {
 
       <PlatformFilterPills value={platformFilter} onChange={setPlatformFilter} counts={platformCounts} />
 
-      {/* 6 Tabs */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+      {/* Tabs */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2">
         {TABS.map((t) => (
           <Button
             key={t.key}
@@ -143,6 +146,14 @@ export default function PddAgingPage() {
           </Button>
         ))}
       </div>
+
+      {activeTab === 'box_missing' && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+          These Pinduoduo orders have no China box # saved, so their boxes can&apos;t be matched when
+          they&apos;re scanned. Open each order in Pinduoduo (logistics page) with the NegoPinoy extension on,
+          then press <b>Sync Now</b>.
+        </div>
+      )}
 
       {/* Search Bar */}
       <div className="relative">
@@ -215,6 +226,9 @@ export default function PddAgingPage() {
                     </div>
                     <div className="flex flex-wrap gap-1.5 text-[11px] text-slate-600">
                       {row.platformOrderNo && <Badge variant="secondary">Order: {row.platformOrderNo}</Badge>}
+                      {row.boxMissing && row.platformOrderNo && (
+                        <PddOrderLinks orderNo={row.platformOrderNo} />
+                      )}
                       {row.chinaTrackingNos.map((cn) => (
                         <Badge key={cn} variant="secondary">CN: {cn}</Badge>
                       ))}

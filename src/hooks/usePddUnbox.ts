@@ -24,7 +24,13 @@ import {
 export interface InnerScanBanner {
   tone: 'green' | 'blue' | 'amber';
   message: string;
+  /** Box numbers read off the sticker that no open PO has yet: each gets a Link button. */
+  unlinkedCodes?: string[];
 }
+
+/** "Read as X → " prefix when the camera's code was matched to a slightly different box #. */
+const readAs = (r: InnerBoxScanResult) =>
+  r.matchedFrom ? `Read as ${r.matchedFrom} → matched box ${r.chinaTrackingNo}. ` : '';
 
 export function usePddUnbox() {
   const [packages, setPackages] = useState<InboundPackageSummary[]>([]);
@@ -227,19 +233,19 @@ export function usePddUnbox() {
           setFocusedParcelId(result.parcelId);
           setLastInnerScanBanner({
             tone: 'green',
-            message: `Matched in this bag (${result.chinaTrackingNo}) — ready to count below.`,
+            message: `${readAs(result)}Matched in this bag (${result.chinaTrackingNo}) — ready to count below.`,
           });
         } else if (result.outcome === 'auto_bound') {
           await refreshActiveBag();
           setFocusedParcelId(result.parcelId);
           setLastInnerScanBanner({
             tone: 'blue',
-            message: `Auto-linked open PO (${result.chinaTrackingNo}) into this bag — ready to count below.`,
+            message: `${readAs(result)}Auto-linked open PO (${result.chinaTrackingNo}) into this bag — ready to count below.`,
           });
         } else {
           setLastInnerScanBanner({
             tone: 'amber',
-            message: `China box ${result.chinaTrackingNo} is not linked to any open PO — link it or log as an Extra / Unexpected Box.`,
+            message: `Camera read "${result.chinaTrackingNo}": no open PO has this box #. Check the number matches the label, then pick the order below or log it as an Extra / Unexpected Box.`,
           });
         }
         return result;
@@ -370,14 +376,16 @@ export function usePddUnbox() {
         const res = await scanOuterStickerApi(manifest.package.id, imageBase64);
         await refreshActiveBag();
         const totalInBag = res.linkedCount + res.alreadyInBagCount;
+        const unknown = res.unknownCodes || [];
+        const unknownNote = unknown.length ? ` ${unknown.length} box number(s) on the sticker aren't linked to an order yet:` : '';
         setLastInnerScanBanner({
           tone: res.linkedCount > 0 ? 'green' : totalInBag > 0 ? 'blue' : 'amber',
-          message:
-            res.linkedCount > 0
-              ? `Sticker OCR loaded ${res.linkedCount} China box(es) into this bag${res.unmatchedCodes.length ? ` (${res.unmatchedCodes.length} unrecognized)` : ''}.`
+          message: (res.linkedCount > 0
+              ? `Sticker loaded ${res.linkedCount} China box(es) into this bag. Scan each box to confirm it.`
               : totalInBag > 0
-                ? `Sticker OCR matched ${totalInBag} box(es) already in this bag.`
-                : `Sticker saved, but no matching open POs found from ${res.detectedCodes.length} code(s) read.`,
+                ? `Sticker matched ${totalInBag} box(es) already in this bag.`
+                : 'Sticker saved, but none of its box numbers match an open order.') + unknownNote,
+          unlinkedCodes: unknown,
         });
         return res;
       }, 'Failed to read outer bag sticker'),

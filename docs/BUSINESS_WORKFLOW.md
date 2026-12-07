@@ -124,6 +124,30 @@ Receipts:
   - **7-Stage Local Status Sync & PHP Price Check (`src/lib/shopee-status-mapper.ts`, `shopee-extension-sync-service.ts`, `shopee-price-match-service.ts`):** Updates `tracking_route = 'local'` POs forward-only across `ordered → packed → shipped_by_seller → in_transit → arrived_hub → out_for_delivery → delivered`. Compares PHP prices directly (no FX rate) against the PO item and `Shopee` supplier price, auto-learning `(Shopee, item_id, model_id) → product_id` in `pdd_product_links` and flagging mismatches/unmatched items/missed orders (>30 days skipped) on `/dashboard/inventory/pdd-prices`.
   - **Direct to 3C (`UNIT1`) — no 4A handoff (owner, 2026-12-05):** Shopee packages deliver straight to the 3C warehouse (`UNIT1`), so `lookup_or_start_package_unbox` and `syncCapturedShopeeOrders` assign `platform = 'Shopee'` + `warehouse_id = UNIT1` (never overwritten by the 4A picker) and `complete_package_unbox` leaves `handoff_status = 'none'`. Shared dashboard pages (`/dashboard/inventory/pdd-{unbox,prices,disputes,aging}`) provide an **All / PDD / Shopee** filter and English Shopee dispute packets.
 - **Outer Bag Sticker OCR Auto-Link & `98...` China Post Fix (2026-12-07):** Snapping the outer J&T consolidated sticker via **Snap Outer Sticker & Load Contents** (`pdd-bag-sticker-ocr-service.ts`) saves the outer proof photo, reads the printed China tracking #s via Google Vision OCR (Tesseract fallback), and pre-links matching open POs into the bag before cutting it open (keeping `scanned_at = null` until physical inner-box scan). `98\d{10,12}` (China Post) is classified as `china_express` rather than a PH waybill.
+- **Bag shows nothing / box "not linked" (owner report, 2026-12-07; fixed same day).**
+  Bag J&T 910664264646 opened empty and a known box scanned as "not linked". Why:
+  - **Pinduoduo often never shows the J&T 91… bag number**, only the consolidator's number,
+    so the bag isn't known until its boxes are linked (the bag that "worked before",
+    910661361587, had its 91… number typed on the POs).
+  - **The sticker scan linked nothing:** OCR drops the "|" between the printed box numbers
+    and glues them together. It now looks for every box number we know inside the text
+    (one misread character allowed when only one box fits), links those, and lists the
+    printed numbers no order has yet, each with a **Link** button.
+  - **The phone camera misreads long barcodes** (an extra, missing or wrong digit), and the
+    match was exact. A box scan that matches nothing is now matched to a known box when it
+    is the only one that fits (the scan contains it, or one character differs); the banner
+    says "Read as X → matched box Y". Every box scan and sticker read is saved in
+    `pdd_box_scan_log` (what was read, what it matched) so a "didn't link" can be checked.
+  - **Only 3 of the 9 boxes were in the system:** the other orders were never opened in
+    Pinduoduo with PDD Sync on. An unknown box now shows **Likely orders** (open Pinduoduo
+    orders with no box # yet, oldest first; staff see items only): tap **This box** and the
+    number is saved for the next scan and sync. Owners: PDD Aging → **Box # Missing** lists
+    those orders with Copy order # / Open in PDD; open them in Pinduoduo with the extension
+    on, then Sync Now.
+  - Two syncs at once had saved the same China box twice on 3 POs (the item would show
+    twice in a bag): merged, and a box can now be saved only once per PO.
+  - Not changed: 12-digit `98…` numbers (e.g. 980332297729 on 4 orders) look like
+    consolidator numbers but are filed as China boxes since 2026-12-07; owner to confirm.
   - **Review fixes (2026-12-05, before the first Shopee sync; extension v2.0.1):**
     - **One Shopee order can hold several items** (one cart). An item is linked to a CRM
       product from the PO only when the order has one item and the PO one product; with
