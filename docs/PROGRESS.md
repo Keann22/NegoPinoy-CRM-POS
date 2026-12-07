@@ -54,8 +54,6 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
   one-line-one-payment fix (ba2708f, Dec 5), so 4 statement lines (Dec 2-3) each verified 2-3 different
   customers' payments (11 payments, at most 4 right), e.g. #8264894 + #F4634A7 on one ₱500 line. Also 3 older
   lines (Oct 9, Oct 10, Nov 5). Owner to decide: set them back to Pending to re-match on the next upload.
-- **#E74F4FB amount paid** (found 2026-12-07): shows ₱500 paid while its payments total ₱2,170 (Edit Order
-  race, fixed in 31a1cc2). Needs amount_paid ₱2,170 / balance ₱21.70.
 - **Meta's own chatbot quotes old prices** (found 2026-11-30): rice barrels went up ~Nov 16
   in the CRM (25kg ₱1,590 → ₱1,640, 5kg ₱650 → ₱750, 55kg ₱2,410 → ₱2,460) and orders charge
   the new price, but Meta's AI agent still quotes the old ones. Update its product info in
@@ -102,6 +100,7 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **2026-12-07** Data fixes (Claude, owner approved): #E74F4FB amount paid ₱500 → ₱2,170 (balance ₱21.70, Activity "Payment Corrected"); Copilot card for Ma Cristina Rambuyon (#C8ECF5E, old order summary taken as a payment) re-graded wrong + mistake lesson saved.
 - **2026-12-07** Edit Order no longer wipes a payment logged while it was open (Claude, `31a1cc2`): `editOrder` reads `amount_paid` at save time (#E74F4FB lost a ₱1,670 Copilot payment to an edit saved 24 s later; the only order hit since Jul).
 - **2026-12-07** Clickable Per-Sales Agent Summary & Card Age Badges on `/dashboard/approval-queue` (Antigravity, `e6517c2`): made each agent card's name, **Pending now**, **Urgent now**, and **Checked (7d)** clickable to filter Pending Checks (All/Urgent) or Checked (`agentCheckedLast7d` full 7-day self-checked coverage past the 100-row cap) with active highlights and removable filter pills; added Manila date + sitting-age pills (`card-age.ts`, amber 1–2d, rose 3d+) on pending cards, created date on checked cards, and `Oldest: Xd ago` on agent summary cards (`messenger-ai-agent-stats-strip.tsx`, `messenger-ai-action-card.tsx`, `messenger-ai-queue-panel.tsx`, `messenger-ai-checked-panel.tsx`, `approval-queue/page.tsx`, `messenger-copilot-queries.ts`, `messenger-ai.types.ts`). Verified `npm run check:lines` (0 offenders), `npm run typecheck`, and `npm run build` (exit 0).
 - **2026-12-07** Faster box scan feedback (Claude): "checking box…" banner with spinner right after the camera reads, result before the bag reload, no bag-list reload on scans (~0.4 s and one call saved), scan button blocked while busy; camera: native BarcodeDetector when supported, wider scan box, vibrate on read. DB lookup measured ~40 ms.
