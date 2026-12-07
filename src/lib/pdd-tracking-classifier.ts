@@ -4,7 +4,10 @@ const PDD_ORDER_RE = /^\d{6}-\d{12,18}$/;
 const SHOPEE_ORDER_RE = /^\d{6}[A-Z0-9]{8}$/;
 const PH_JNT_12_RE = /^91\d{10}$/;
 const PH_OTHER_11_13_RE = /^(11|75|78|82)\d{9,11}$/;
-const CHINA_POST_98_RE = /^98\d{10,12}$/;
+// 12-digit 98… = the consolidator's number, shared by a batch of boxes (owner, 2026-12-07).
+// 13-14 digit 98… = a China box (printed among the boxes on the J&T bag sticker).
+const CONSOLIDATOR_98_RE = /^98\d{10}$/;
+const CHINA_POST_98_RE = /^98\d{11,12}$/;
 const PH_SPX_RE = /^(SPEPH|PH)[A-Z0-9]{8,}$/;
 const PH_FLASH_RE = /^(FE[A-Z0-9]{8,}|P\d{11,14})$/;
 const PH_NINJA_RE = /^NV[A-Z0-9]{8,}$/;
@@ -38,6 +41,9 @@ export function classifyTrackingCode(raw: string): TrackingClassification {
   }
   if (PH_OTHER_11_13_RE.test(normalized)) {
     return { kind: 'ph_waybill', normalized, courier: 'J&T / PH Courier', label: 'PH Waybill' };
+  }
+  if (CONSOLIDATOR_98_RE.test(normalized)) {
+    return { kind: 'ph_waybill', normalized, courier: 'Consolidator', label: 'Consolidator #' };
   }
   if (CHINA_POST_98_RE.test(normalized)) {
     return { kind: 'china_express', normalized, courier: 'China Post', label: 'China Tracking # (China Post)' };

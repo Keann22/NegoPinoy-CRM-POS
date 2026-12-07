@@ -123,7 +123,7 @@ Receipts:
   - **Combined Chrome Extension (`extensions/pdd-sync/` v2.0.0 — "NegoPinoy PDD & Shopee Sync"):** Passively reads Shopee PH v4 order & tracking JSON (`fetch`/`XHR`) while you browse `shopee.ph/user/purchase` (zero automated clicks/polling). Captures `order_sn`, `item_id`, `model_id`, PHP unit/total prices (`1/100000` PHP), PH courier waybills (`SPEPH...`, J&T, Flash, NinjaVan), `ctime`, and delivery/cancel/return-refund status.
   - **7-Stage Local Status Sync & PHP Price Check (`src/lib/shopee-status-mapper.ts`, `shopee-extension-sync-service.ts`, `shopee-price-match-service.ts`):** Updates `tracking_route = 'local'` POs forward-only across `ordered → packed → shipped_by_seller → in_transit → arrived_hub → out_for_delivery → delivered`. Compares PHP prices directly (no FX rate) against the PO item and `Shopee` supplier price, auto-learning `(Shopee, item_id, model_id) → product_id` in `pdd_product_links` and flagging mismatches/unmatched items/missed orders (>30 days skipped) on `/dashboard/inventory/pdd-prices`.
   - **Direct to 3C (`UNIT1`) — no 4A handoff (owner, 2026-12-05):** Shopee packages deliver straight to the 3C warehouse (`UNIT1`), so `lookup_or_start_package_unbox` and `syncCapturedShopeeOrders` assign `platform = 'Shopee'` + `warehouse_id = UNIT1` (never overwritten by the 4A picker) and `complete_package_unbox` leaves `handoff_status = 'none'`. Shared dashboard pages (`/dashboard/inventory/pdd-{unbox,prices,disputes,aging}`) provide an **All / PDD / Shopee** filter and English Shopee dispute packets.
-- **Outer Bag Sticker OCR Auto-Link & `98...` China Post Fix (2026-12-07):** Snapping the outer J&T consolidated sticker via **Snap Outer Sticker & Load Contents** (`pdd-bag-sticker-ocr-service.ts`) saves the outer proof photo, reads the printed China tracking #s via Google Vision OCR (Tesseract fallback), and pre-links matching open POs into the bag before cutting it open (keeping `scanned_at = null` until physical inner-box scan). `98\d{10,12}` (China Post) is classified as `china_express` rather than a PH waybill.
+- **Outer Bag Sticker OCR Auto-Link & `98...` China Post Fix (2026-12-07):** Snapping the outer J&T consolidated sticker via **Snap Outer Sticker & Load Contents** (`pdd-bag-sticker-ocr-service.ts`) saves the outer proof photo, reads the printed China tracking #s via Google Vision OCR (Tesseract fallback), and pre-links matching open POs into the bag before cutting it open (keeping `scanned_at = null` until physical inner-box scan). 13-14 digit `98…` (China Post) is classified as `china_express`; 12-digit `98…` is the consolidator's number (see below).
 - **Bag shows nothing / box "not linked" (owner report, 2026-12-07; fixed same day).**
   Bag J&T 910664264646 opened empty and a known box scanned as "not linked". Why:
   - **Pinduoduo often never shows the J&T 91… bag number**, only the consolidator's number,
@@ -146,8 +146,12 @@ Receipts:
     on, then Sync Now.
   - Two syncs at once had saved the same China box twice on 3 POs (the item would show
     twice in a bag): merged, and a box can now be saved only once per PO.
-  - Not changed: 12-digit `98…` numbers (e.g. 980332297729 on 4 orders) look like
-    consolidator numbers but are filed as China boxes since 2026-12-07; owner to confirm.
+  - **12-digit `98…` numbers are the consolidator's number (owner, 2026-12-07)**, one per
+    batch of boxes (980332297729 was on 3 orders), so they count as a bag-type number like
+    J&T's 91…, never as a China box. Only **13-14 digit** `98…` numbers are China boxes
+    (they're printed among the boxes on the J&T bag sticker). That morning's change had
+    filed every 98… number as a box: 7 extra "boxes" with the consolidator number were
+    deleted and 2 boxes had the number cleared (backup local only).
   - **Review fixes (2026-12-05, before the first Shopee sync; extension v2.0.1):**
     - **One Shopee order can hold several items** (one cart). An item is linked to a CRM
       product from the PO only when the order has one item and the PO one product; with
