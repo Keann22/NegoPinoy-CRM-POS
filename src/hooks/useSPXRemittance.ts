@@ -8,7 +8,7 @@ import {
   fetchRecordedSPXFeeOrders,
 } from '@/lib/services/spx-remittance-service';
 import { processSPXRemittanceBatch } from '@/lib/services/spx-remittance-processor';
-import { logReturnedParcel, openCasesForCourierReturns } from '@/hooks/useCustomerReturns';
+import { closeRtsCasesForDeliveredOrders, logReturnedParcel, openCasesForCourierReturns } from '@/hooks/useCustomerReturns';
 
 export type { RemittanceCategory, RemittanceResult };
 
@@ -68,6 +68,18 @@ export function useSPXRemittance() {
       const successes = syncResults.filter((r) => r.category === 'success').length;
       const rtsCount = syncResults.filter((r) => r.category === 'rts_detected').length;
 
+      const settledOrderIds = syncResults
+        .filter((r) => r.category === 'success' && r.fullOrderId && (r.codAmount ?? 0) > 0)
+        .map((r) => r.fullOrderId!);
+      let casesClosed = 0;
+      if (settledOrderIds.length > 0) {
+        try {
+          casesClosed = await closeRtsCasesForDeliveredOrders(settledOrderIds);
+        } catch (e) {
+          console.error('Could not close superseded RTS cases after remittance:', e);
+        }
+      }
+
       fetch('/api/owner-todo', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -76,7 +88,7 @@ export function useSPXRemittance() {
 
       toast({
         title: 'Remittance Synced',
-        description: `Processed ${successes} payments.${rtsCount > 0 ? ` Detected ${rtsCount} RTS refund order(s) for review.` : ''}`,
+        description: `Processed ${successes} payments.${rtsCount > 0 ? ` Detected ${rtsCount} RTS refund order(s) for review.` : ''}${casesClosed > 0 ? ` Auto-closed ${casesClosed} old RTS case(s).` : ''}`,
       });
     } catch (err) {
       console.error('Error processing remittance:', err);

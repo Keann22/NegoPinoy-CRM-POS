@@ -3,8 +3,9 @@ import { useToast } from '@/hooks/use-toast';
 import { useSupabase } from '@/lib/supabase/hooks';
 import ExcelJS from 'exceljs';
 import { useUserProfile } from '@/hooks/useUserProfile';
-import { openCasesForCourierReturns } from '@/hooks/useCustomerReturns';
+import { closeRtsCasesForDeliveredOrders, openCasesForCourierReturns } from '@/hooks/useCustomerReturns';
 import { extractCourierWaybills } from '@/lib/services/shipping/tracking-validation';
+import { staleCourierRowReason } from '@/lib/services/shipping/courier-sync-guards';
 
 export type SyncCategory = 'success' | 'already_updated' | 'partial_match' | 'not_found' | 'error';
 
@@ -145,6 +146,16 @@ export function useCourierSync() {
       const updatePromises: PromiseLike<any>[] = [];
       // Orders the courier just sent back: each gets a customer return case.
       const newlyReturnedIds: string[] = [];
+      // Orders that just synced as delivered/paid: auto-close any un-arrived whole-order RTS case.
+      const newlyDeliveredIds: string[] = [];
+      const findOrder = (raw: string) => orderMap.get(raw.replace(/-b\d+$/i, '').toLowerCase()) || orderMap.get(raw.toLowerCase());
+      // Orders a row of this file says were delivered (an old waybill's "Returned" row must not undo that).
+      const deliveredInFile = new Set<string>();
+      worksheet.eachRow((row, rowNumber) => {
+        const raw = rowNumber > headerRowNumber ? row.getCell(orderCol).value?.toString().trim() : '';
+        const o = raw ? findOrder(raw) : null;
+        if (o && mapCourierStatus(row.getCell(statusCol).value?.toString().trim() || '') === 'Completed') deliveredInFile.add(o.id);
+      });
 
       worksheet.eachRow((row, rowNumber) => {
         if (rowNumber <= headerRowNumber) return;
@@ -155,8 +166,7 @@ export function useCourierSync() {
 
         if (!rawOrderId) return;
 
-        const cleanOrderId = rawOrderId.replace(/-b\d+$/i, '').toLowerCase();
-        const matchedOrder = orderMap.get(cleanOrderId) || orderMap.get(rawOrderId.toLowerCase());
+        const matchedOrder = findOrder(rawOrderId);
 
         if (!matchedOrder) {
           const partialMatch = rawTracking ? allOrders?.find(o => o.tracking_number?.includes(rawTracking)) : null;
@@ -219,6 +229,20 @@ export function useCourierSync() {
                 newStatus: matchedOrder.status,
                 category: 'partial_match',
                 message: `Shipped as ${matchedOrder.boxes_config.length} boxes and one came back: not marked Returned. When it arrives, log it on Returns ("Log returned parcel") and pick the box.`
+            });
+            return;
+        }
+
+        // A rebooked order's old waybill must not undo the delivery (return #52, 2026-12-07).
+        const staleReason = staleCourierRowReason(matchedOrder, systemStatus, rawTracking, deliveredInFile);
+        if (staleReason) {
+            syncResults.push({
+                orderId: matchedOrder.id.substring(0,7).toUpperCase(),
+                trackingNumber: rawTracking,
+                originalStatus: matchedOrder.status,
+                newStatus: matchedOrder.status,
+                category: 'partial_match',
+                message: staleReason,
             });
             return;
         }
@@ -312,6 +336,9 @@ export function useCourierSync() {
                     });
                 } else {
                     if (systemStatus === 'Returned' && matchedOrder.status !== 'Returned') newlyReturnedIds.push(matchedOrder.id);
+                    if (['Completed', 'Payment Received (COD)'].includes(systemStatus) && matchedOrder.status !== systemStatus) {
+                      newlyDeliveredIds.push(matchedOrder.id);
+                    }
                     syncResults.push({
                         orderId: matchedOrder.id.substring(0,7).toUpperCase(),
                         trackingNumber: newTracking,
@@ -334,6 +361,13 @@ export function useCourierSync() {
       } catch (e) {
         console.error('Could not open return cases for courier returns:', e);
       }
+
+      let casesClosed = 0;
+      try {
+        casesClosed = await closeRtsCasesForDeliveredOrders(newlyDeliveredIds);
+      } catch (e) {
+        console.error('Could not close superseded RTS cases for delivered orders:', e);
+      }
       
       setResults(syncResults);
       
@@ -342,7 +376,7 @@ export function useCourierSync() {
       
       toast({
         title: 'Courier Sync Complete',
-        description: `Successfully updated ${successes} records. ${alreadyUpdated} were already up to date.${casesOpened ? ` ${casesOpened} return case(s) opened for parcels coming back.` : ''}`,
+        description: `Successfully updated ${successes} records. ${alreadyUpdated} were already up to date.${casesOpened ? ` ${casesOpened} return case(s) opened for parcels coming back.` : ''}${casesClosed ? ` ${casesClosed} old RTS case(s) auto-closed.` : ''}`,
       });
 
     } catch (err: any) {

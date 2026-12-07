@@ -10,7 +10,7 @@ import {
 } from '@/lib/services/customer-returns/customer-return-service';
 import { applyCustomerReturnAction } from '@/lib/services/customer-returns/customer-return-actions';
 import { wakeDueHeldReturns } from '@/lib/services/customer-returns/customer-return-hold';
-import { listRtsPrompts, logCustomerParcel, logReturnedParcel, searchOrdersForParcel } from '@/lib/services/customer-returns/customer-return-rts';
+import { closeDeliveredCourierRtsCases, listRtsPrompts, logCustomerParcel, logReturnedParcel, searchOrdersForParcel } from '@/lib/services/customer-returns/customer-return-rts';
 import type { CustomerReturnAction, NewCustomerReturn } from '@/types/customer-returns.types';
 
 export const dynamic = 'force-dynamic';
@@ -69,6 +69,14 @@ export async function POST(req: Request) {
     if (body?.action === 'courier_rts') {
       const opened = await openCasesForCourierReturns(supabase, Array.isArray(body.orderIds) ? body.orderIds : [], `${caller.name} (courier sync)`);
       return NextResponse.json({ opened });
+    }
+    if (body?.action === 'courier_delivered') {
+      const closed = await closeDeliveredCourierRtsCases(
+        supabase,
+        Array.isArray(body.orderIds) ? body.orderIds : [],
+        `${caller.name} (courier sync)`
+      );
+      return NextResponse.json({ closed });
     }
     return NextResponse.json(await createCustomerReturn(supabase, body as NewCustomerReturn, caller.name));
   } catch (e) {

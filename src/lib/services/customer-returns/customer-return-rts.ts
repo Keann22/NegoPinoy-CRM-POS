@@ -264,8 +264,95 @@ export async function waitForCustomer(
 }
 
 // ---------------------------------------------------------------------------
-// The pop-up: courier returns waiting on this person's answer
+// The pop-up & delivered-order safeguard
 // ---------------------------------------------------------------------------
+
+export const DELIVERED_ORDER_STATUSES = new Set(['Delivered', 'Completed', 'Payment Received (COD)']);
+
+/**
+ * True when an open whole-order courier RTS case has had no physical parcel
+ * arrival, inspection, decision, or stock/order action, while its order is
+ * already delivered/paid (e.g. rebooked under a new waybill and delivered).
+ * Never matches partial multi-box RTS cases or non-RTS customer returns.
+ */
+export function isSupersededWholeOrderRts(
+  r: {
+    status?: string | null;
+    source?: string | null;
+    partial?: boolean | null;
+    arrived_at?: string | null;
+    checked_at?: string | null;
+    decided_at?: string | null;
+    restocked_at?: string | null;
+    outcome_done_at?: string | null;
+    replacement_order_id?: string | null;
+  },
+  orderStatus?: string | null
+): boolean {
+  return (
+    r.status === 'open' &&
+    r.source === 'rts' &&
+    !r.partial &&
+    !r.arrived_at &&
+    !r.checked_at &&
+    !r.decided_at &&
+    !r.restocked_at &&
+    !r.outcome_done_at &&
+    !r.replacement_order_id &&
+    !!orderStatus &&
+    DELIVERED_ORDER_STATUSES.has(orderStatus)
+  );
+}
+
+/**
+ * Closes open, un-arrived whole-order RTS cases whose orders have since
+ * synced as Delivered, Completed, or Payment Received (COD).
+ */
+export async function closeDeliveredCourierRtsCases(
+  supabase: SupabaseClient,
+  orderIds: string[],
+  actorName: string
+): Promise<number> {
+  const uniqueIds = Array.from(new Set(orderIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)));
+  if (uniqueIds.length === 0) return 0;
+
+  let closed = 0;
+  for (let i = 0; i < uniqueIds.length; i += 200) {
+    const chunk = uniqueIds.slice(i, i + 200);
+    const { data, error } = await supabase
+      .from('customer_returns')
+      .select('id, order_id, status, source, partial, arrived_at, checked_at, decided_at, restocked_at, outcome_done_at, replacement_order_id, orders!customer_returns_order_id_fkey(status)')
+      .in('order_id', chunk)
+      .eq('status', 'open')
+      .eq('source', 'rts');
+    if (error) throw error;
+
+    for (const r of (data || []) as any[]) {
+      const orderStatus = r.orders?.status ?? null;
+      if (!isSupersededWholeOrderRts(r, orderStatus)) continue;
+      const now = new Date().toISOString();
+      const { data: updated, error: uErr } = await supabase
+        .from('customer_returns')
+        .update({ status: 'closed', closed_at: now, hold_until: null, updated_at: now })
+        .eq('id', r.id)
+        .eq('status', 'open')
+        .eq('source', 'rts')
+        .eq('partial', false)
+        .is('arrived_at', null)
+        .is('checked_at', null)
+        .is('decided_at', null)
+        .is('restocked_at', null)
+        .is('outcome_done_at', null)
+        .is('replacement_order_id', null)
+        .select('id');
+      if (!uErr && updated && updated.length > 0) {
+        await logEvent(supabase, r.id, 'cancelled', actorName, `Auto-closed: order synced as ${orderStatus} (rebooked / delivered)`);
+        closed++;
+      }
+    }
+  }
+  return closed;
+}
 
 export async function listRtsPrompts(
   supabase: SupabaseClient,
@@ -273,13 +360,14 @@ export async function listRtsPrompts(
 ): Promise<RtsDecisionPrompt[]> {
   const { data, error } = await supabase
     .from('customer_returns')
-    .select('*, customer_return_items(product_name, qty), orders!customer_returns_order_id_fkey(sales_person_name, customers(full_name, assigned_agent_name))')
+    .select('*, customer_return_items(product_name, qty), orders!customer_returns_order_id_fkey(status, sales_person_name, customers(full_name, assigned_agent_name))')
     .eq('status', 'open').eq('source', 'rts').is('decided_at', null);
   if (error) throw error;
   const now = Date.now();
   const me = caller.name.trim().toLowerCase();
   return (data || [])
     .filter((r: any) => !isHoldActive(r, now))
+    .filter((r: any) => !isSupersededWholeOrderRts(r, r.orders?.status))
     .filter((r: any) => !r.ask_again_at || new Date(r.ask_again_at).getTime() <= now)
     .filter((r: any) => {
       const agent = String(r.orders?.customers?.assigned_agent_name || r.orders?.sales_person_name || '').trim().toLowerCase();

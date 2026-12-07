@@ -97,6 +97,13 @@ export async function openCasesForCourierReturns(orderIds: string[]) {
   return Number(json.opened) || 0;
 }
 
+/** After courier/remittance sync: close un-arrived whole-order RTS cases whose order is now delivered/paid. */
+export async function closeRtsCasesForDeliveredOrders(orderIds: string[]) {
+  if (orderIds.length === 0) return 0;
+  const json = await send('POST', { action: 'courier_delivered', orderIds });
+  return Number(json.closed) || 0;
+}
+
 export interface OldReturnRecord {
   id: string;
   order_id: string;

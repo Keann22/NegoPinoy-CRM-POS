@@ -544,6 +544,17 @@ Only one box came back (owner, 2026-11-04; built 2026-11-04):
   shows as overpaid and the **owners are alerted** to refund or give store credit.
 - Courier sync no longer marks a multi-box order Returned when one box comes back;
   staff log the parcel and pick the box.
+- **A delivered order is never undone by courier sync (2026-12-07).** A rebooked
+  order keeps its old waybill, and the courier file can still say "Returned" for
+  it after the new waybill was delivered. Sync skips (and says why in the results):
+  any earlier status on a Delivered / Completed / COD-paid order, a "Returned" row
+  when the same file shows the order delivered, and a "Returned" row for a waybill
+  that has a newer one after it on the order. A parcel that really comes back after
+  delivery is a customer return: log it on Returns under "Customer".
+- **An untouched courier-return case closes when the order is delivered** (rebooked
+  and delivered; Antigravity, 2026-12-07): only whole-order cases with no arrival,
+  check or decision. Found on return #52 (#B3B3663): a Dec 2 remittance audit had
+  marked the order Returned, then the rebooked parcel was delivered.
 
 What the customer can get: a **replacement shipped**, a **full refund**, a
 **partial refund / discount** (they keep the item), or **store credit**. The
