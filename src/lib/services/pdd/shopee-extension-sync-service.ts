@@ -4,6 +4,7 @@ import { detectShopeeTrackingStage, isLocalStageForward } from '@/lib/shopee-sta
 import {
   addPoEventOnce,
   addPoNoteOnce,
+  collectPackageInputs,
   prefetchInboundPackages,
   prefetchPurchaseOrdersByOrderNo,
   resolvePlatformSupplier,
@@ -76,25 +77,11 @@ export async function syncCapturedShopeeOrders(
     })
     .filter((x): x is NonNullable<typeof x> => Boolean(x));
 
-  const phPackageInputs = new Map<string, { courier: string; isDelivered: boolean; deliveredIso: string | null }>();
   const allPhNos = new Set<string>();
-  for (const item of prepared) {
-    const isDeliveredNow = item.detected.stage === 'delivered';
-    const deliveredIso = isDeliveredNow ? item.rawOrder.deliveredAt || new Date().toISOString() : null;
-    for (const [phNo, courier] of item.phEntries) {
-      allPhNos.add(phNo);
-      const prev = phPackageInputs.get(phNo);
-      phPackageInputs.set(phNo, {
-        courier: prev?.courier || courier,
-        isDelivered: Boolean(prev?.isDelivered || isDeliveredNow),
-        deliveredIso: prev?.deliveredIso || deliveredIso,
-      });
-    }
-  }
+  for (const item of prepared) for (const n of item.phNos) allPhNos.add(n);
 
-  const [poByOrderNo, pkgIdByPh, trackFallbackRes] = await Promise.all([
+  const [poByOrderNo, trackFallbackRes] = await Promise.all([
     prefetchPurchaseOrdersByOrderNo(supabase, prepared.map((p) => p.orderNo)),
-    prefetchInboundPackages(supabase, phPackageInputs, 'Shopee', unit1Id),
     allPhNos.size > 0
       ? supabase
           .from('purchase_orders')
@@ -113,6 +100,15 @@ export async function syncCapturedShopeeOrders(
     list.push(tm);
     fallbackByTrack.set(key, list);
   }
+
+  // Bags only for orders with a PO (by order # or by waybill), as before.
+  const phPackageInputs = collectPackageInputs(
+    prepared,
+    (item) =>
+      poByOrderNo.has(item.orderNo.toLowerCase()) ||
+      item.phNos.some((n) => fallbackByTrack.has(n.toUpperCase()))
+  );
+  const pkgIdByPh = await prefetchInboundPackages(supabase, phPackageInputs, 'Shopee', unit1Id);
 
   for (const [phNo, pkgId] of pkgIdByPh.entries()) {
     if (phPackageInputs.has(phNo) && !seenPackages.has(pkgId)) {

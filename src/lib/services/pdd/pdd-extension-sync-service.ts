@@ -4,6 +4,7 @@ import { detectPddTrackingStage, isStageForward } from '@/lib/pdd-status-mapper'
 import {
   addPoEventOnce,
   addPoNoteOnce,
+  collectPackageInputs,
   prefetchInboundPackages,
   prefetchPurchaseOrdersByOrderNo,
   runWithConcurrency,
@@ -96,24 +97,20 @@ export async function syncCapturedPddOrders(
     })
     .filter((x): x is NonNullable<typeof x> => Boolean(x));
 
-  const phPackageInputs = new Map<string, { courier: string; isDelivered: boolean; deliveredIso: string | null }>();
-  for (const item of pddPrepared) {
-    const isDeliveredNow = item.detected.stage === 'delivered';
-    const deliveredIso = isDeliveredNow ? item.rawOrder.deliveredAt || new Date().toISOString() : null;
-    for (const [phNo, courier] of item.phEntries) {
-      const prev = phPackageInputs.get(phNo);
-      phPackageInputs.set(phNo, {
-        courier: prev?.courier || courier,
-        isDelivered: Boolean(prev?.isDelivered || isDeliveredNow),
-        deliveredIso: prev?.deliveredIso || deliveredIso,
-      });
-    }
-  }
-
-  const [poByOrderNo, pkgIdByPh] = await Promise.all([
-    prefetchPurchaseOrdersByOrderNo(supabase, pddPrepared.map((p) => p.orderNo)),
-    prefetchInboundPackages(supabase, phPackageInputs, 'Pinduoduo', defaultWarehouseId),
-  ]);
+  const poByOrderNo = await prefetchPurchaseOrdersByOrderNo(
+    supabase,
+    pddPrepared.map((p) => p.orderNo)
+  );
+  // Bags only for orders with a PO (the old per-order loop skipped the rest too).
+  const phPackageInputs = collectPackageInputs(pddPrepared, (item) =>
+    poByOrderNo.has(item.orderNo.toLowerCase())
+  );
+  const pkgIdByPh = await prefetchInboundPackages(
+    supabase,
+    phPackageInputs,
+    'Pinduoduo',
+    defaultWarehouseId
+  );
 
   for (const [phNo, pkgId] of pkgIdByPh.entries()) {
     if (phPackageInputs.has(phNo) && !seenPackages.has(pkgId)) {

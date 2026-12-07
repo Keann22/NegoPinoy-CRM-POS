@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { OnlinePlatform } from '@/types';
+import type { CapturedPddOrder, OnlinePlatform } from '@/types';
 
 export async function resolvePlatformSupplier(
   supabase: SupabaseClient,
@@ -166,9 +166,36 @@ export async function prefetchPurchaseOrdersByOrderNo(
   return map;
 }
 
+export type PackageInput = { courier: string; isDelivered: boolean; deliveredIso: string | null };
+
+/**
+ * PH bags to create/update, only from orders that matched a PO: a waybill of an
+ * order not in the CRM (personal, not encoded yet, cancelled) must not become an
+ * empty bag on Unbox / Aging.
+ */
+export function collectPackageInputs<
+  T extends { rawOrder: CapturedPddOrder; phEntries: [string, string][]; detected: { stage: string | null } },
+>(items: T[], isMatched: (item: T) => boolean): Map<string, PackageInput> {
+  const inputs = new Map<string, PackageInput>();
+  for (const item of items) {
+    if (!isMatched(item)) continue;
+    const isDeliveredNow = item.detected.stage === 'delivered';
+    const deliveredIso = isDeliveredNow ? item.rawOrder.deliveredAt || new Date().toISOString() : null;
+    for (const [phNo, courier] of item.phEntries) {
+      const prev = inputs.get(phNo);
+      inputs.set(phNo, {
+        courier: prev?.courier || courier,
+        isDelivered: Boolean(prev?.isDelivered || isDeliveredNow),
+        deliveredIso: prev?.deliveredIso || deliveredIso,
+      });
+    }
+  }
+  return inputs;
+}
+
 export async function prefetchInboundPackages(
   supabase: SupabaseClient,
-  entries: Map<string, { courier: string; isDelivered: boolean; deliveredIso: string | null }>,
+  entries: Map<string, PackageInput>,
   platform: OnlinePlatform,
   warehouseId: string | null
 ): Promise<Map<string, string>> {
@@ -188,7 +215,9 @@ export async function prefetchInboundPackages(
   }
 
   const toInsert: any[] = [];
-  const toDeliverIds: string[] = [];
+  // delivered_at starts the 7-day Refund Guard clock, so it is filled whenever a
+  // bag turns Delivered (and kept if it already has one).
+  const toDeliver: { id: string; deliveredAt: string }[] = [];
 
   for (const [phNo, info] of entries.entries()) {
     const ex = existingByPh.get(phNo);
@@ -204,8 +233,9 @@ export async function prefetchInboundPackages(
       });
     } else {
       pkgIdByPh.set(phNo, ex.id);
-      if (info.isDelivered && ['in_transit', 'delivered'].includes(ex.status)) {
-        toDeliverIds.push(ex.id);
+      const needsDelivered = ex.status === 'in_transit' || (ex.status === 'delivered' && !ex.delivered_at);
+      if (info.isDelivered && needsDelivered) {
+        toDeliver.push({ id: ex.id, deliveredAt: ex.delivered_at || info.deliveredIso || new Date().toISOString() });
       }
     }
   }
@@ -213,21 +243,31 @@ export async function prefetchInboundPackages(
   if (toInsert.length > 0) {
     const { data: inserted, error: insErr } = await supabase
       .from('inbound_packages')
-      .upsert(toInsert, { onConflict: 'ph_tracking_no' })
+      .upsert(toInsert, { onConflict: 'ph_tracking_no', ignoreDuplicates: true })
       .select('id, ph_tracking_no');
     if (insErr) throw insErr;
     for (const r of inserted || []) {
       pkgIdByPh.set(String(r.ph_tracking_no || '').trim(), r.id);
     }
+    // A bag another sync created in the meantime is skipped above (never
+    // overwritten): look up its id instead.
+    const missing = toInsert.map((r) => r.ph_tracking_no).filter((n) => !pkgIdByPh.has(n));
+    if (missing.length > 0) {
+      const { data: raced } = await supabase
+        .from('inbound_packages')
+        .select('id, ph_tracking_no')
+        .in('ph_tracking_no', missing);
+      for (const r of raced || []) pkgIdByPh.set(String(r.ph_tracking_no || '').trim(), r.id);
+    }
   }
 
-  if (toDeliverIds.length > 0) {
+  await runWithConcurrency(toDeliver, 8, async ({ id, deliveredAt }) => {
     await supabase
       .from('inbound_packages')
-      .update({ status: 'delivered', updated_at: new Date().toISOString() })
-      .in('id', toDeliverIds)
-      .eq('status', 'in_transit');
-  }
+      .update({ status: 'delivered', delivered_at: deliveredAt, updated_at: new Date().toISOString() })
+      .eq('id', id)
+      .in('status', ['in_transit', 'delivered']);
+  });
 
   return pkgIdByPh;
 }

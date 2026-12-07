@@ -3,6 +3,7 @@ const CHUNK_SIZE = 25;
 let syncTimer = null;
 let syncInFlight = null;
 let resyncPending = false;
+let resyncForce = false;
 
 function orderStorageKey(o) {
   const platform = o.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo';
@@ -28,6 +29,39 @@ function orderFingerprint(o) {
     o.unitPricePhp || 0,
     o.totalAmountPhp || 0,
   ]);
+}
+
+// One Shopee cart is one row per item, and the CRM decides "one item = link it to
+// the PO's product" from the rows in the same request. So every row of an order
+// goes in the same chunk, and a changed row brings its whole order along.
+function buildSyncChunks(sortedOrders, fingerprints) {
+  const groups = new Map();
+  for (const o of sortedOrders) {
+    const key = `${o.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo'}:${o.platformOrderNo}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(o);
+  }
+  let groupList = Array.from(groups.values());
+  if (fingerprints) {
+    groupList = groupList.filter((g) =>
+      g.some((o) => fingerprints[orderStorageKey(o)] !== orderFingerprint(o))
+    );
+  }
+
+  const chunks = [];
+  let current = [];
+  let total = 0;
+  for (const g of groupList) {
+    if (total > 0 && total + g.length > 200) break; // CRM limit per request
+    if (current.length > 0 && current.length + g.length > CHUNK_SIZE) {
+      chunks.push(current);
+      current = [];
+    }
+    current.push(...g);
+    total += g.length;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
 }
 
 function mergeOrders(existingMap, incoming) {
@@ -195,6 +229,7 @@ async function runSyncToCrm(opts = {}) {
     'syncedFingerprints',
     'fxRate',
     'fxRatePending',
+    'lastSyncResult',
   ]);
   const crmUrl = state.crmUrl || DEFAULT_CRM_URL;
   const fingerprints = { ...(state.syncedFingerprints || {}) };
@@ -206,11 +241,8 @@ async function runSyncToCrm(opts = {}) {
   }
 
   const sendAll = forceAll || Boolean(state.fxRatePending && state.fxRate);
-  const toSend = (
-    sendAll
-      ? allOrders
-      : allOrders.filter((o) => fingerprints[orderStorageKey(o)] !== orderFingerprint(o))
-  ).slice(0, 200);
+  const chunks = buildSyncChunks(allOrders, sendAll ? null : fingerprints);
+  const toSend = chunks.flat();
 
   if (toSend.length === 0) {
     return state.lastSyncResult || { skipped: true, message: 'Already up to date.' };
@@ -237,9 +269,9 @@ async function runSyncToCrm(opts = {}) {
 
   try {
     let sent = 0;
-    for (let i = 0; i < toSend.length; i += CHUNK_SIZE) {
-      const chunk = toSend.slice(i, i + CHUNK_SIZE);
-      if (toSend.length > CHUNK_SIZE) {
+    for (let i = 0; i < chunks.length; i += 1) {
+      const chunk = chunks[i];
+      if (chunks.length > 1) {
         await chrome.action.setBadgeText({ text: `${sent}/${toSend.length}` });
         await chrome.action.setBadgeBackgroundColor({ color: '#4f46e5' });
       }
@@ -296,7 +328,9 @@ async function runSyncToCrm(opts = {}) {
 
 async function syncToCrm(opts = {}) {
   if (syncInFlight) {
+    // A Sync Now pressed during an auto-sync still gets its full sync afterwards.
     resyncPending = true;
+    resyncForce = resyncForce || Boolean(opts.forceAll);
     return await syncInFlight;
   }
   syncInFlight = (async () => {
@@ -306,8 +340,10 @@ async function syncToCrm(opts = {}) {
     } finally {
       syncInFlight = null;
       if (resyncPending) {
+        const forceAll = resyncForce;
         resyncPending = false;
-        syncToCrm({ forceAll: false }).catch(() => {});
+        resyncForce = false;
+        syncToCrm({ forceAll }).catch(() => {});
       }
     }
   })();

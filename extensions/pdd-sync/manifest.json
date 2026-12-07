@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "NegoPinoy PDD & Shopee Sync",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Passively captures Pinduoduo and Shopee PH Order #s, tracking numbers, status, and prices while you browse and syncs them to NegoPinoy CRM.",
   "permissions": ["storage", "tabs", "scripting"],
   "host_permissions": [
