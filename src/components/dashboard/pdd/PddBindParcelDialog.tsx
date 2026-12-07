@@ -175,8 +175,22 @@ export function PddBindParcelDialog({
 
             {error && <p className="text-xs font-medium text-red-600">{error}</p>}
 
-            {initialTrackingNo && trackingInput.trim() && (
-              <PddLikelyOrdersList boxNo={trackingInput.trim()} busy={busy} onPick={handleBindPo} />
+            {trackingInput.trim().length >= 8 && (
+              <PddLikelyOrdersList
+                boxNo={trackingInput.trim()}
+                packageId={packageId}
+                busy={busy}
+                onPick={handleBindPo}
+                onGoToBagItem={
+                  onGoToBagItem
+                    ? (parcelId) => {
+                        setTrackingInput('');
+                        onOpenChange(false);
+                        onGoToBagItem(parcelId);
+                      }
+                    : undefined
+                }
+              />
             )}
 
             <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-slate-100 p-1">

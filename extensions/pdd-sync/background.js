@@ -1,3 +1,6 @@
+// Consolidated-bag storage helpers: bagStorageKey, bagFingerprint, mergeBags.
+importScripts('bag-store.js');
+
 const DEFAULT_CRM_URL = 'http://localhost:9002';
 const CHUNK_SIZE = 25;
 let syncTimer = null;
@@ -17,6 +20,7 @@ function orderFingerprint(o) {
     o.platform || 'Pinduoduo',
     o.chinaTrackingNos || [],
     o.phTrackingNos || [],
+    o.traceEvents || [],
     o.statusText || '',
     o.latestEvent || '',
     Boolean(o.isDelivered),
@@ -31,9 +35,6 @@ function orderFingerprint(o) {
   ]);
 }
 
-// One Shopee cart is one row per item, and the CRM decides "one item = link it to
-// the PO's product" from the rows in the same request. So every row of an order
-// goes in the same chunk, and a changed row brings its whole order along.
 function buildSyncChunks(sortedOrders, fingerprints) {
   const groups = new Map();
   for (const o of sortedOrders) {
@@ -226,25 +227,35 @@ async function runSyncToCrm(opts = {}) {
   const state = await chrome.storage.local.get([
     'crmUrl',
     'capturedOrders',
+    'capturedBags',
     'syncedFingerprints',
+    'syncedBagFingerprints',
     'fxRate',
     'fxRatePending',
     'lastSyncResult',
   ]);
   const crmUrl = state.crmUrl || DEFAULT_CRM_URL;
   const fingerprints = { ...(state.syncedFingerprints || {}) };
+  const bagFingerprints = { ...(state.syncedBagFingerprints || {}) };
   const allOrders = Object.values(state.capturedOrders || {}).sort((a, b) =>
     String(b.lastSeenAt || '').localeCompare(String(a.lastSeenAt || ''))
   );
-  if (allOrders.length === 0) {
+  const allBags = Object.values(state.capturedBags || {}).sort((a, b) =>
+    String(b.lastSeenAt || '').localeCompare(String(a.lastSeenAt || ''))
+  );
+  if (allOrders.length === 0 && allBags.length === 0) {
     return { skipped: true, message: 'No captured orders yet.' };
   }
 
   const sendAll = forceAll || Boolean(state.fxRatePending && state.fxRate);
   const chunks = buildSyncChunks(allOrders, sendAll ? null : fingerprints);
   const toSend = chunks.flat();
+  const dirtyBags = (sendAll
+    ? allBags
+    : allBags.filter((b) => bagFingerprints[bagStorageKey(b)] !== bagFingerprint(b))
+  ).slice(0, 100);
 
-  if (toSend.length === 0) {
+  if (toSend.length === 0 && dirtyBags.length === 0) {
     return state.lastSyncResult || { skipped: true, message: 'Already up to date.' };
   }
 
@@ -263,26 +274,34 @@ async function runSyncToCrm(opts = {}) {
     unmatchedProductsQueued: 0,
     newlyMissingOrdersCount: 0,
     pendingMissingOrdersTotal: 0,
+    consolidatedBagsMatched: 0,
     fxRate: state.fxRate || 8.2,
     unmatchedOrders: [],
   };
 
   try {
     let sent = 0;
-    for (let i = 0; i < chunks.length; i += 1) {
-      const chunk = chunks[i];
+    const totalChunks = chunks.length > 0 ? chunks.length : 1;
+    for (let i = 0; i < totalChunks; i += 1) {
+      const chunk = chunks[i] || [];
       if (chunks.length > 1) {
         await chrome.action.setBadgeText({ text: `${sent}/${toSend.length}` });
         await chrome.action.setBadgeBackgroundColor({ color: '#4f46e5' });
       }
       const res = await requestCrm(crmUrl, '/api/inventory/pdd/extension-sync', 'POST', {
         orders: chunk,
+        bags: i === 0 && dirtyBags.length > 0 ? dirtyBags : undefined,
         fxRate: i === 0 && state.fxRatePending && state.fxRate ? Number(state.fxRate) : undefined,
         fxRateEdited: i === 0 && Boolean(state.fxRatePending && state.fxRate),
       });
       sent += chunk.length;
       for (const o of chunk) {
         fingerprints[orderStorageKey(o)] = orderFingerprint(o);
+      }
+      if (i === 0 && dirtyBags.length > 0) {
+        for (const b of dirtyBags) {
+          bagFingerprints[bagStorageKey(b)] = bagFingerprint(b);
+        }
       }
       merged.receivedCount += res.receivedCount || 0;
       merged.matchedPoCount += res.matchedPoCount || 0;
@@ -298,12 +317,14 @@ async function runSyncToCrm(opts = {}) {
       merged.unmatchedProductsQueued += res.unmatchedProductsQueued || 0;
       merged.newlyMissingOrdersCount += res.newlyMissingOrdersCount || 0;
       merged.pendingMissingOrdersTotal = res.pendingMissingOrdersTotal || 0;
+      merged.consolidatedBagsMatched += res.consolidatedBagsMatched || 0;
       merged.fxRate = res.fxRate || merged.fxRate;
       if (Array.isArray(res.unmatchedOrders)) {
         merged.unmatchedOrders.push(...res.unmatchedOrders);
       }
       await chrome.storage.local.set({
         syncedFingerprints: fingerprints,
+        syncedBagFingerprints: bagFingerprints,
         fxRate: merged.fxRate,
         fxRatePending: false,
       });
@@ -354,22 +375,26 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg) return;
 
   if (msg.type === 'PDD_CAPTURED') {
-    chrome.storage.local.get(['capturedOrders', 'inspectorLogs', 'autoSync']).then(async (state) => {
+    chrome.storage.local.get(['capturedOrders', 'capturedBags', 'inspectorLogs', 'autoSync']).then(async (state) => {
       const updated = mergeOrders({ ...(state.capturedOrders || {}) }, msg.orders);
+      const updatedBags = mergeBags({ ...(state.capturedBags || {}) }, msg.bags);
       const logs = Array.isArray(state.inspectorLogs) ? state.inspectorLogs : [];
       if (msg.inspector) {
         logs.unshift(msg.inspector);
       }
       await chrome.storage.local.set({
         capturedOrders: updated,
+        capturedBags: updatedBags,
         inspectorLogs: logs.slice(0, 10),
       });
       const count = Object.keys(updated).length;
-      if (count > 0) {
-        await chrome.action.setBadgeText({ text: String(count) });
+      const bagCount = Object.keys(updatedBags).length;
+      const badgeTotal = count + bagCount;
+      if (badgeTotal > 0) {
+        await chrome.action.setBadgeText({ text: String(badgeTotal) });
         await chrome.action.setBadgeBackgroundColor({ color: '#4f46e5' });
       }
-      if (state.autoSync !== false && count > 0) {
+      if (state.autoSync !== false && badgeTotal > 0) {
         if (syncTimer) clearTimeout(syncTimer);
         syncTimer = setTimeout(() => {
           syncToCrm().catch(() => {});

@@ -10,6 +10,7 @@ const missingAlertTextEl = document.getElementById('missingAlertText');
 const cntOrdersEl = document.getElementById('cntOrders');
 const cntChinaEl = document.getElementById('cntChina');
 const cntPhEl = document.getElementById('cntPh');
+const cntBagsEl = document.getElementById('cntBags');
 const ordersListEl = document.getElementById('ordersList');
 const inspectorListEl = document.getElementById('inspectorList');
 
@@ -19,12 +20,14 @@ function renderState(state) {
   autoSyncEl.checked = state.autoSync !== false;
 
   const orders = Object.values(state.capturedOrders || {});
+  const bags = Object.values(state.capturedBags || {});
   const chinaTotal = orders.reduce((s, o) => s + (o.chinaTrackingNos?.length || 0), 0);
   const phTotal = orders.reduce((s, o) => s + (o.phTrackingNos?.length || 0), 0);
 
   cntOrdersEl.textContent = String(orders.length);
   cntChinaEl.textContent = String(chinaTotal);
   cntPhEl.textContent = String(phTotal);
+  if (cntBagsEl) cntBagsEl.textContent = String(bags.length);
 
   if (state.lastSyncError) {
     syncStatusEl.className = 'status err';
@@ -85,7 +88,7 @@ function renderState(state) {
         .map(
           (l) => `<div class="item">
             <div class="mono"><strong>${l.endpoint}</strong></div>
-            <div>orders: ${l.orderCount}, with tracking: ${l.withTrackingCount}</div>
+            <div>orders: ${l.orderCount}, with tracking: ${l.withTrackingCount}, bags: ${l.bagCount || 0}, traces: ${l.traceCount || 0}</div>
             <div style="color:#64748b;">keys: ${(l.keys || []).slice(0, 12).join(', ')}</div>
           </div>`
         )
@@ -98,6 +101,7 @@ async function loadState() {
     'fxRate',
     'autoSync',
     'capturedOrders',
+    'capturedBags',
     'inspectorLogs',
     'lastSyncResult',
     'lastSyncError',
@@ -162,7 +166,9 @@ document.getElementById('syncBtn').addEventListener('click', () => {
 document.getElementById('clearBtn').addEventListener('click', async () => {
   await chrome.storage.local.set({
     capturedOrders: {},
+    capturedBags: {},
     syncedFingerprints: {},
+    syncedBagFingerprints: {},
     inspectorLogs: [],
     lastSyncResult: null,
     lastSyncError: null,

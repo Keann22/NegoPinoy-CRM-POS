@@ -16,8 +16,9 @@ import {
   setPddFxRate,
 } from './pdd-price-match-service';
 import { notifyOwnersOfMissingPddOrders } from './pdd-missing-order-service';
+import { syncCapturedConsolidatedBags } from './pdd-bag-sync-service';
 import { syncCapturedShopeeOrders } from './shopee-extension-sync-service';
-import type { CapturedPddOrder, PddExtensionSyncResult } from '@/types';
+import type { CapturedConsolidatedBag, CapturedPddOrder, PddExtensionSyncResult } from '@/types';
 
 function classifyOrderTrackings(order: CapturedPddOrder) {
   const phMap = new Map<string, string>();
@@ -57,7 +58,8 @@ export async function syncCapturedPddOrders(
   supabase: SupabaseClient,
   orders: CapturedPddOrder[],
   actorName: string,
-  fxRateOverride?: number | null
+  fxRateOverride?: number | null,
+  bags: CapturedConsolidatedBag[] = []
 ): Promise<PddExtensionSyncResult> {
   const [{ data: u1 }, pddSupplier, resolvedFxRate] = await Promise.all([
     supabase.from('warehouses').select('id').eq('code', 'UNIT1').maybeSingle(),
@@ -158,7 +160,7 @@ export async function syncCapturedPddOrders(
 
       const { data: existingParcels, error: parErr } = await supabase
         .from('inbound_parcels')
-        .select('id, china_tracking_no, package_id, status')
+        .select('id, china_tracking_no, package_id, status, inbound_packages(status)')
         .eq('po_id', po.id)
         .order('created_at', { ascending: true });
       if (parErr) throw parErr;
@@ -183,7 +185,10 @@ export async function syncCapturedPddOrders(
         const target = exact || blank;
 
         if (target) {
-          const nextPkgId = primaryPkgId || target.package_id || null;
+          // A box in a bag that was opened (unboxing, completed, at 3C) stays there: it was counted there.
+          const curPkg = Array.isArray(target.inbound_packages) ? target.inbound_packages[0] : target.inbound_packages;
+          const inOpenedBag = Boolean(target.package_id) && !['in_transit', 'delivered'].includes(curPkg?.status || '');
+          const nextPkgId = inOpenedBag ? target.package_id : primaryPkgId || target.package_id || null;
           const nextStatus =
             target.status === 'expected' && nextPkgId ? 'in_bag' : target.status;
           const needsUpdate =
@@ -339,6 +344,11 @@ export async function syncCapturedPddOrders(
       ? await syncCapturedShopeeOrders(supabase, shopeeOrders, actorName)
       : null;
 
+  const bagRes =
+    bags.length > 0
+      ? await syncCapturedConsolidatedBags(supabase, bags, actorName, defaultWarehouseId)
+      : null;
+
   const totalNewlyMissing = newlyMissingOrdersCount + (shopeeRes?.newlyMissingOrdersCount || 0);
   const { count: pendingMissingCount } = await supabase
     .from('pdd_sync_price_reviews')
@@ -352,12 +362,12 @@ export async function syncCapturedPddOrders(
 
   return {
     receivedCount: orders.length,
-    matchedPoCount: matchedPoCount + (shopeeRes?.matchedPoCount || 0),
-    linkedPackagesCount: linkedPackagesCount + (shopeeRes?.linkedPackagesCount || 0),
-    linkedParcelsCount: linkedParcelsCount + (shopeeRes?.linkedParcelsCount || 0),
-    splitBoxesAdded: splitBoxesAdded + (shopeeRes?.splitBoxesAdded || 0),
-    statusUpdatedCount: statusUpdatedCount + (shopeeRes?.statusUpdatedCount || 0),
-    deliveredCount: deliveredCount + (shopeeRes?.deliveredCount || 0),
+    matchedPoCount: matchedPoCount + (shopeeRes?.matchedPoCount || 0) + (bagRes?.matchedPoCount || 0),
+    linkedPackagesCount: linkedPackagesCount + (shopeeRes?.linkedPackagesCount || 0) + (bagRes?.linkedPackagesCount || 0),
+    linkedParcelsCount: linkedParcelsCount + (shopeeRes?.linkedParcelsCount || 0) + (bagRes?.linkedParcelsCount || 0),
+    splitBoxesAdded: splitBoxesAdded + (shopeeRes?.splitBoxesAdded || 0) + (bagRes?.splitBoxesAdded || 0),
+    statusUpdatedCount: statusUpdatedCount + (shopeeRes?.statusUpdatedCount || 0) + (bagRes?.statusUpdatedCount || 0),
+    deliveredCount: deliveredCount + (shopeeRes?.deliveredCount || 0) + (bagRes?.deliveredCount || 0),
     cancelledCount: cancelledCount + (shopeeRes?.cancelledCount || 0),
     autoLearnedLinksCount: autoLearnedLinksCount + (shopeeRes?.autoLearnedLinksCount || 0),
     autoFilledPricesCount: autoFilledPricesCount + (shopeeRes?.autoFilledPricesCount || 0),
@@ -365,6 +375,7 @@ export async function syncCapturedPddOrders(
     unmatchedProductsQueued: unmatchedProductsQueued + (shopeeRes?.unmatchedProductsQueued || 0),
     newlyMissingOrdersCount: totalNewlyMissing,
     pendingMissingOrdersTotal: pendingMissingCount || 0,
+    consolidatedBagsMatched: bagRes?.consolidatedBagsMatched || 0,
     fxRate: resolvedFxRate,
     unmatchedOrders: [...unmatchedOrders, ...(shopeeRes?.unmatchedOrders || [])],
   };

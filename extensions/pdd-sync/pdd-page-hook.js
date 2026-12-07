@@ -2,7 +2,7 @@
   if (typeof window !== 'undefined' && window.__NEGO_PDD_HOOK_INSTALLED__) return;
   if (typeof window !== 'undefined') window.__NEGO_PDD_HOOK_INSTALLED__ = true;
 
-  const TARGET_URL_RE = /(order_list|order_detail|express|logistics|track|shipping|package|consolidat|aristotle|goods_order)/i;
+  const TARGET_URL_RE = /(order_list|order_detail|express|logistics|track|shipping|package|consolidat|aristotle|goods_order|cross_border|overseas|parcel|waybill|transship|transit|combine|merge|jiyun|intl|trace|delivery|warehouse)/i;
   const PDD_ORDER_RE = /\b(\d{6}-\d{12,18})\b/g;
   // 12-digit 98… = consolidator number (with the PH numbers); 13-14 digit 98… = China box.
   const PH_WAYBILL_RE = /^(91\d{10}|98\d{10}|(11|75|78|82)\d{9,11}|(SPEPH|PH)[A-Z0-9]{8,})$/i;
@@ -275,25 +275,38 @@
     return { orders, interestingKeys: Array.from(interestingKeys).slice(0, 30) };
   }
 
+  // Bag capture lives in pdd-bag-extract.js (loaded first); it borrows these helpers.
+  const bagHelpers = { collectCodesFromValue, collectTraceEvents, DELIVERED_RE, CANCELLED_RE };
+
   if (typeof globalThis !== 'undefined') {
     globalThis.__extractPddOrdersForTest = extractOrders;
+    globalThis.__extractPddBagsForTest = (root) =>
+      globalThis.__negoPddBags ? globalThis.__negoPddBags.extractConsolidatedBags(root, bagHelpers) : [];
   }
   if (typeof window === 'undefined') return;
 
   function handlePayload(url, json) {
     if (!url || !TARGET_URL_RE.test(url) || !json || typeof json !== 'object') return;
     const { orders, interestingKeys } = extractOrders(json);
+    const bagLib = globalThis.__negoPddBags;
+    const bags = bagLib ? bagLib.extractConsolidatedBags(json, bagHelpers) : [];
+    if (bagLib) bagLib.propagateBagsToOrders(bags, orders);
+
     const shortEndpoint = String(url).split('?')[0].replace(/^https?:\/\/[^/]+/, '');
+    const traceCount = bags.reduce((s, b) => s + (b.traceEvents?.length || 0), 0);
     window.postMessage(
       {
         source: 'negopinoy-pdd-hook',
         endpoint: shortEndpoint,
         orders,
+        bags,
         inspector: {
           endpoint: shortEndpoint,
           capturedAt: new Date().toISOString(),
           orderCount: orders.length,
           withTrackingCount: orders.filter((o) => o.chinaTrackingNos.length > 0 || o.phTrackingNos.length > 0).length,
+          bagCount: bags.length,
+          traceCount,
           keys: interestingKeys,
         },
       },

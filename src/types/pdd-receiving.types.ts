@@ -168,6 +168,15 @@ export interface UnboxBindablePo {
   openQty: number;
 }
 
+export interface UnboxLikelyOrder extends UnboxBindablePo {
+  matchKind: 'sibling_prefix' | 'partial_split' | 'missing_box';
+  matchedPrefix?: string | null;
+  siblingBoxNo?: string | null;
+  inCurrentBagParcelId?: string | null;
+  inCurrentBagPending?: boolean;
+  alreadyReceivedQty?: number;
+}
+
 export interface UnboxSearchProduct {
   id: string;
   name: string;
@@ -302,6 +311,18 @@ export interface CapturedPddOrder {
   isCancelledOrRefunded?: boolean;
 }
 
+export interface CapturedConsolidatedBag {
+  phTrackingNos: string[];
+  chinaTrackingNos: string[];
+  platformOrderNos: string[];
+  courier?: string | null;
+  statusText?: string | null;
+  latestEvent?: string | null;
+  traceEvents?: string[];
+  isDelivered?: boolean;
+  deliveredAt?: string | null;
+}
+
 export interface PddExtensionSyncResult {
   receivedCount: number;
   matchedPoCount: number;
@@ -318,6 +339,7 @@ export interface PddExtensionSyncResult {
   newlyMissingOrdersCount: number;
   pendingMissingOrdersTotal: number;
   fxRate: number;
+  consolidatedBagsMatched?: number;
   unmatchedOrders: { platformOrderNo: string; itemTitle: string | null }[];
 }
 

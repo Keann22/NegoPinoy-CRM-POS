@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { getPddCaller, serviceSupabase } from '@/lib/services/pdd/pdd-auth';
 import { syncCapturedPddOrders } from '@/lib/services/pdd/pdd-extension-sync-service';
 import { getPddFxRate } from '@/lib/services/pdd/pdd-price-match-service';
-import type { CapturedPddOrder } from '@/types';
+import type { CapturedConsolidatedBag, CapturedPddOrder } from '@/types';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -35,11 +35,15 @@ export async function POST(req: Request) {
 
     const body = await req.json();
     const rawOrders = Array.isArray(body?.orders) ? body.orders : [];
-    if (rawOrders.length === 0) {
-      return NextResponse.json({ error: 'No captured orders provided.' }, { status: 400 });
+    const rawBags = Array.isArray(body?.bags) ? body.bags : [];
+    if (rawOrders.length === 0 && rawBags.length === 0) {
+      return NextResponse.json({ error: 'No captured orders or bags provided.' }, { status: 400 });
     }
     if (rawOrders.length > 200) {
       return NextResponse.json({ error: 'Max 200 orders per sync batch.' }, { status: 400 });
+    }
+    if (rawBags.length > 100) {
+      return NextResponse.json({ error: 'Max 100 bags per sync batch.' }, { status: 400 });
     }
 
     const orders: CapturedPddOrder[] = rawOrders.map((o: any) => ({
@@ -67,6 +71,18 @@ export async function POST(req: Request) {
       isCancelledOrRefunded: Boolean(o?.isCancelledOrRefunded),
     }));
 
+    const bags: CapturedConsolidatedBag[] = rawBags.map((b: any) => ({
+      phTrackingNos: Array.isArray(b?.phTrackingNos) ? b.phTrackingNos.map(String) : [],
+      chinaTrackingNos: Array.isArray(b?.chinaTrackingNos) ? b.chinaTrackingNos.map(String) : [],
+      platformOrderNos: Array.isArray(b?.platformOrderNos) ? b.platformOrderNos.map(String) : [],
+      courier: b?.courier ? String(b.courier) : null,
+      statusText: b?.statusText ? String(b.statusText) : null,
+      latestEvent: b?.latestEvent ? String(b.latestEvent) : null,
+      traceEvents: Array.isArray(b?.traceEvents) ? b.traceEvents.map(String) : [],
+      isDelivered: Boolean(b?.isDelivered),
+      deliveredAt: b?.deliveredAt ? String(b.deliveredAt) : null,
+    }));
+
     // Save the extension's rate only when the owner just typed it in the popup.
     // Otherwise every passive sync would put back the extension's old copy over
     // a rate changed on the PDD Prices page (older extension builds always send it).
@@ -74,7 +90,7 @@ export async function POST(req: Request) {
       body?.fxRateEdited === true && body?.fxRate !== undefined && body?.fxRate !== null
         ? Number(body.fxRate)
         : null;
-    const result = await syncCapturedPddOrders(serviceSupabase, orders, caller.editor.name, fxRate);
+    const result = await syncCapturedPddOrders(serviceSupabase, orders, caller.editor.name, fxRate, bags);
     return NextResponse.json(result);
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Extension sync failed';

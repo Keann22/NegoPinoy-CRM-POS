@@ -7,6 +7,7 @@ window.addEventListener('message', (event) => {
       type: 'PDD_CAPTURED',
       endpoint: msg.endpoint,
       orders: Array.isArray(msg.orders) ? msg.orders : [],
+      bags: Array.isArray(msg.bags) ? msg.bags : [],
       inspector: msg.inspector || null,
     });
   } catch {

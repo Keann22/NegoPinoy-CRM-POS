@@ -1,4 +1,4 @@
-import type { UnboxBindablePo, UnboxOpenPoMatch, UnboxSearchProduct } from '@/types';
+import type { UnboxBindablePo, UnboxLikelyOrder, UnboxOpenPoMatch, UnboxSearchProduct } from '@/types';
 
 async function postUnboxAction<T>(body: Record<string, unknown>, fallbackMsg: string): Promise<T> {
   const res = await fetch('/api/inventory/pdd/unbox', {
@@ -111,6 +111,19 @@ export async function fetchPosMissingBoxApi(): Promise<UnboxBindablePo[]> {
   const data = await res.json();
   if (!res.ok) return [];
   return (data.missingBoxPos || []) as UnboxBindablePo[];
+}
+
+/** Ranked likely orders for an unknown China box (sibling-prefix, partial-split, missing-box). */
+export async function fetchLikelyOrdersForBoxApi(
+  boxNo: string,
+  packageId?: string | null
+): Promise<UnboxLikelyOrder[]> {
+  const qs = new URLSearchParams({ likelyForBox: boxNo });
+  if (packageId) qs.set('packageId', packageId);
+  const res = await fetch(`/api/inventory/pdd/unbox?${qs.toString()}`, { cache: 'no-store' });
+  const data = await res.json();
+  if (!res.ok) return [];
+  return (data.likelyOrders || []) as UnboxLikelyOrder[];
 }
 
 export async function searchBindablePosApi(q: string) {

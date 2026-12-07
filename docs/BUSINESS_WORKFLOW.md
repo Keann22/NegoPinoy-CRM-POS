@@ -146,6 +146,17 @@ Receipts:
     on, then Sync Now.
   - Two syncs at once had saved the same China box twice on 3 POs (the item would show
     twice in a bag): merged, and a box can now be saved only once per PO.
+  - **Bags from the PDD consolidation pages (extension v2.2.1, 2026-12-07).** When Pinduoduo shows
+    a J&T bag with its boxes and orders, PDD Sync files those boxes into that bag and moves the
+    orders' stage forward together. A bag is only a place with exactly **one** PH number: a page
+    listing several bags, or a consolidator 98… number, is never one bag (the first build merged
+    a whole order page into one bag). An order already showing a J&T number keeps it. A box in a
+    bag that was already opened is never moved by a sync. Only the J&T number is written onto an
+    order, never a box number from the bag list (it can be another order's box).
+  - **Linking a 2nd or 3rd box to an order adds a new box** (it used to take over box #1, even out
+    of the bag it was really in). **Likely orders** lists orders whose known box shares a long
+    start with the scanned one first ("Batch prefix", e.g. 98407544…; same courier batch, a hint
+    only), then orders already partly received ("Split waiting"), then orders with no box # yet.
   - **"Autofill stopped" (owner, 2026-12-07 afternoon): it never depended on the code.** A bag
     fills itself on the outer scan only when its J&T 91… number is already on the orders. The
     bag that worked (910661361587, Dec 3) had it on 5 POs; none of the 7 bags opened on Dec 7
@@ -187,6 +198,9 @@ Receipts:
     review doesn't come back on the next sync; a new PDD order of the item makes a new one.
   - **Picking a suggested PO** on Match New PDD Products also puts the PDD order # on that
     PO (if it has none), so its tracking syncs from then on.
+  - **Split-box batch prefix matching & Consolidated Bag Sync (2026-12-07, extension v2.2.0):**
+    - Bulky Pinduoduo orders often ship in multiple cartons sharing an 8–9 digit courier batch prefix (e.g. `98407544…`, `465826076…`, `465827488…`) while PDD only lists box #1. When an unknown inner box is scanned, **Likely orders** (`listLikelyOrdersForBox`) ranks **Batch prefix matches** first, then **Split waiting** POs, then **No box # yet** POs, and `bind_parcel_to_package` inserts a new split `inbound_parcels` row instead of overwriting box #1.
+    - Opening a consolidated bag / logistics page in Pinduoduo passively captures bag-level PH waybills, inner China box #s, and customs/sea/PH port/J&T trace events (`extractConsolidatedBags`) and fans out forward stage updates to all matched open POs via `syncCapturedConsolidatedBags`. `orderFingerprint` also includes `traceEvents` so newly captured logistics traces always trigger auto-sync.
 
 ## Unallocated stock (owner rule, 2026-10-30, do not change)
 
