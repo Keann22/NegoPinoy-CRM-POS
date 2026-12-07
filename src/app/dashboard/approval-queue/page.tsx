@@ -1,15 +1,19 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Bot, CheckCheck, ChevronRight, RefreshCw, Sparkles, Info, Power, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
 import { useMessengerAiDashboard } from '@/hooks/useMessengerAiActions';
 import type { MessengerAiActionType } from '@/types';
 import { MessengerAiAccuracyPanel } from '@/components/dashboard/messenger-ai/messenger-ai-accuracy-panel';
-import { MessengerAiAgentStatsStrip } from '@/components/dashboard/messenger-ai/messenger-ai-agent-stats-strip';
+import {
+  MessengerAiAgentStatsStrip,
+  type ActiveAgentStatFilter,
+  type AgentStatFocus,
+} from '@/components/dashboard/messenger-ai/messenger-ai-agent-stats-strip';
 import { MessengerAiCheckedPanel } from '@/components/dashboard/messenger-ai/messenger-ai-checked-panel';
-import { MessengerAiQueuePanel } from '@/components/dashboard/messenger-ai/messenger-ai-queue-panel';
+import { MessengerAiQueuePanel, type QueueFilterKey } from '@/components/dashboard/messenger-ai/messenger-ai-queue-panel';
 
 type TabKey = 'pending' | 'checked' | 'rules' | 'lessons';
 
@@ -24,6 +28,10 @@ export default function ApprovalQueuePage() {
   const [checkedActionFilter, setCheckedActionFilter] = useState<MessengerAiActionType | 'all'>('all');
   const [checkedErrorFilter, setCheckedErrorFilter] = useState<string | 'all'>('all');
   const [lessonsFocus, setLessonsFocus] = useState<'lessons' | 'aliases' | null>(null);
+  const [pendingAgentFilter, setPendingAgentFilter] = useState<string | null>(null);
+  const [checkedAgentFilter, setCheckedAgentFilter] = useState<string | null>(null);
+  const [queueFilter, setQueueFilter] = useState<QueueFilterKey>('all');
+  const tabsRef = useRef<HTMLDivElement | null>(null);
   const [togglingScan, setTogglingScan] = useState(false);
   const [clearingStale, setClearingStale] = useState(false);
   const [gradingSales, setGradingSales] = useState(false);
@@ -122,6 +130,43 @@ export default function ApprovalQueuePage() {
   const totalCorrect = data?.accuracyByAction.reduce((s, r) => s + r.correctCount, 0) ?? 0;
   const overallPct = totalReviewed > 0 ? `${Math.round((totalCorrect / totalReviewed) * 100)}%` : '—';
 
+  const activeAgentStatFilter: ActiveAgentStatFilter | null =
+    tab === 'pending' && pendingAgentFilter
+      ? { assigneeName: pendingAgentFilter, focus: queueFilter === 'urgent' ? 'urgent' : 'pending' }
+      : tab === 'checked' && checkedAgentFilter
+        ? { assigneeName: checkedAgentFilter, focus: 'checked' }
+        : null;
+
+  const handleSelectAgentStat = (assigneeName: string, focus: AgentStatFocus) => {
+    if (activeAgentStatFilter?.assigneeName === assigneeName && activeAgentStatFilter.focus === focus) {
+      setPendingAgentFilter(null);
+      setCheckedAgentFilter(null);
+      return;
+    }
+    if (focus === 'checked') {
+      setCheckedAgentFilter(assigneeName);
+      setCheckedActionFilter('all');
+      setCheckedErrorFilter('all');
+      setTab('checked');
+    } else {
+      setPendingAgentFilter(assigneeName);
+      setQueueFilter(focus === 'urgent' ? 'urgent' : 'all');
+      setTab('pending');
+    }
+    tabsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
+
+  const handleClearAgentStat = () => {
+    setPendingAgentFilter(null);
+    setCheckedAgentFilter(null);
+  };
+
+  const pendingActionsForPanel = useMemo(() => {
+    const list = data?.pendingActions ?? [];
+    if (!pendingAgentFilter) return list;
+    return list.filter((a) => ((a.assigneeName ?? '').trim() || 'Unassigned') === pendingAgentFilter);
+  }, [data?.pendingActions, pendingAgentFilter]);
+
   return (
     <div className="max-w-6xl mx-auto py-6 space-y-5">
       {/* Header */}
@@ -188,13 +233,24 @@ export default function ApprovalQueuePage() {
         </div>
       )}
 
-      {data && <MessengerAiAgentStatsStrip stats={data.agentStats ?? []} />}
+      {data && (
+        <MessengerAiAgentStatsStrip
+          stats={data.agentStats ?? []}
+          activeFilter={activeAgentStatFilter}
+          onSelect={handleSelectAgentStat}
+          onClear={handleClearAgentStat}
+        />
+      )}
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <button
           type="button"
-          onClick={() => setTab('pending')}
+          onClick={() => {
+            setPendingAgentFilter(null);
+            setQueueFilter('all');
+            setTab('pending');
+          }}
           className={`text-left border rounded-2xl p-3 bg-card cursor-pointer transition-all hover:border-primary/50 hover:bg-muted/20 ${
             tab === 'pending' ? 'border-primary ring-1 ring-primary/30 bg-primary/5' : 'border-border'
           }`}
@@ -209,6 +265,7 @@ export default function ApprovalQueuePage() {
         <button
           type="button"
           onClick={() => {
+            setCheckedAgentFilter(null);
             setCheckedActionFilter('all');
             setCheckedErrorFilter('all');
             setTab('checked');
@@ -262,7 +319,7 @@ export default function ApprovalQueuePage() {
       </div>
 
       {/* Tabs */}
-      <div className="flex flex-wrap gap-1.5 border-b border-border pb-2">
+      <div ref={tabsRef} className="flex flex-wrap gap-1.5 border-b border-border pb-2">
         {[
           { key: 'pending' as const, label: `Pending Checks (${data?.pendingActions.length ?? 0})` },
           { key: 'checked' as const, label: `Checked (${totalReviewed})` },
@@ -289,11 +346,15 @@ export default function ApprovalQueuePage() {
         <div className="py-16 text-center text-xs text-muted-foreground">Loading Copilot dashboard...</div>
       ) : tab === 'pending' ? (
         <MessengerAiQueuePanel
-          actions={data?.pendingActions ?? []}
+          actions={pendingActionsForPanel}
           busyId={busyId}
           onReview={reviewAction}
           audience="owner"
           emptyHint="Click Scan Recent Chats above to analyze recent unanalyzed Messenger bursts and review what the Copilot proposes."
+          filter={queueFilter}
+          onFilterChange={setQueueFilter}
+          activeAgentFilter={pendingAgentFilter}
+          onClearAgentFilter={() => setPendingAgentFilter(null)}
         />
       ) : tab === 'checked' && data ? (
         <MessengerAiCheckedPanel
@@ -305,6 +366,9 @@ export default function ApprovalQueuePage() {
           onActionFilterChange={setCheckedActionFilter}
           onErrorFilterChange={setCheckedErrorFilter}
           onOpenRules={() => setTab('rules')}
+          agentCheckedLast7d={data.agentCheckedLast7d}
+          agentFilter={checkedAgentFilter}
+          onClearAgentFilter={() => setCheckedAgentFilter(null)}
         />
       ) : data ? (
         <MessengerAiAccuracyPanel

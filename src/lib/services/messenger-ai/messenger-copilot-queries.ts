@@ -69,6 +69,7 @@ export function toAction(r: Record<string, unknown>): MessengerAiAction {
     diffFields: Array.isArray(r.diff_fields) ? r.diff_fields.map(String) : null,
     staffNote: r.staff_note ? String(r.staff_note) : null,
     appliedSummary: r.applied_summary ? String(r.applied_summary) : null,
+    reviewedById: r.reviewed_by_id ? String(r.reviewed_by_id) : null,
     reviewedByName: r.reviewed_by_name ? String(r.reviewed_by_name) : null,
     reviewedAt: r.reviewed_at ? String(r.reviewed_at) : null,
     createdAt: String(r.created_at),
@@ -77,6 +78,16 @@ export function toAction(r: Record<string, unknown>): MessengerAiAction {
     guardNotes: Array.isArray(r.guard_notes) ? r.guard_notes.map(String) : [],
     guardCheckedAt: r.guard_checked_at ? String(r.guard_checked_at) : null,
   };
+}
+
+function isSelfCheckedByAgent(r: {
+  reviewed_by_id?: unknown;
+  reviewed_by_name?: unknown;
+  assignee_ids?: unknown;
+}): boolean {
+  const reviewerId = r.reviewed_by_id ? String(r.reviewed_by_id) : '';
+  const ids = Array.isArray(r.assignee_ids) ? r.assignee_ids.map(String) : [];
+  return Boolean(reviewerId && ids.includes(reviewerId) && r.reviewed_by_name);
 }
 
 /**
@@ -92,7 +103,7 @@ export function buildAgentStats(
     const key = name.trim() || 'Unassigned';
     let s = stats.get(key);
     if (!s) {
-      s = { assigneeName: key, pendingCount: 0, urgentCount: 0, checkedLast7dCount: 0 };
+      s = { assigneeName: key, pendingCount: 0, urgentCount: 0, checkedLast7dCount: 0, oldestPendingAt: null };
       stats.set(key, s);
     }
     return s;
@@ -101,11 +112,12 @@ export function buildAgentStats(
     const s = statOf(a.assigneeName || 'Unassigned');
     s.pendingCount++;
     if (evaluateCopilotUrgency(a).isUrgent) s.urgentCount++;
+    if (a.createdAt && (!s.oldestPendingAt || new Date(a.createdAt).getTime() < new Date(s.oldestPendingAt).getTime())) {
+      s.oldestPendingAt = a.createdAt;
+    }
   }
   for (const r of checkedRows) {
-    const reviewerId = r.reviewed_by_id ? String(r.reviewed_by_id) : '';
-    const ids = Array.isArray(r.assignee_ids) ? r.assignee_ids.map(String) : [];
-    if (!reviewerId || !ids.includes(reviewerId) || !r.reviewed_by_name) continue;
+    if (!isSelfCheckedByAgent(r)) continue;
     statOf(String(r.reviewed_by_name)).checkedLast7dCount++;
   }
   return [...stats.values()].sort(
@@ -150,7 +162,7 @@ export async function getCopilotDashboardData(supabase: SupabaseClient): Promise
       .limit(100),
     supabase
       .from('messenger_ai_actions')
-      .select('reviewed_by_id, reviewed_by_name, assignee_ids')
+      .select('id, reviewed_by_id, reviewed_by_name, assignee_ids')
       .not('verdict', 'is', null)
       .gte('reviewed_at', sevenDaysAgoIso)
       .limit(5000),
@@ -172,6 +184,27 @@ export async function getCopilotDashboardData(supabase: SupabaseClient): Promise
   );
 
   const pendingActions = pendingRows.map((r) => toAction(r));
+  const checked7dRows = (checked7dRes.data ?? []) as Array<Record<string, unknown>>;
+  const recentReviewed = (reviewedRes.data ?? []).map((r) => toAction(r as Record<string, unknown>));
+  const recentById = new Map(recentReviewed.map((a) => [a.id, a]));
+  const selfCheckedIds = checked7dRows
+    .filter((r) => isSelfCheckedByAgent(r))
+    .map((r) => String(r.id));
+  const missingSelfCheckedIds = selfCheckedIds.filter((id) => !recentById.has(id));
+  const extraSelfChecked: MessengerAiAction[] = [];
+  for (let i = 0; i < missingSelfCheckedIds.length; i += 200) {
+    const { data: extraRows } = await supabase
+      .from('messenger_ai_actions')
+      .select('*')
+      .in('id', missingSelfCheckedIds.slice(i, i + 200));
+    for (const r of extraRows ?? []) extraSelfChecked.push(toAction(r as Record<string, unknown>));
+  }
+  const extraById = new Map(extraSelfChecked.map((a) => [a.id, a]));
+  const agentCheckedLast7d = selfCheckedIds
+    .map((id) => recentById.get(id) ?? extraById.get(id))
+    .filter((a): a is MessengerAiAction => Boolean(a))
+    .sort((a, b) => new Date(b.reviewedAt ?? 0).getTime() - new Date(a.reviewedAt ?? 0).getTime());
+
   return {
     autoScanEnabled,
     lastAutoScanAt,
@@ -179,11 +212,12 @@ export async function getCopilotDashboardData(supabase: SupabaseClient): Promise
     accuracyByAction,
     topErrorCategories,
     pendingActions,
-    recentReviewed: (reviewedRes.data ?? []).map((r) => toAction(r as Record<string, unknown>)),
+    recentReviewed,
     recentHandled: (handledRes.data ?? []).map((r) => toAction(r as Record<string, unknown>)),
+    agentCheckedLast7d,
     lessons: (lessonsRes.data ?? []).map((r) => mapLessonRow(r as Record<string, unknown>)),
     aliases: (aliasesRes.data ?? []).map((r) => mapAliasRow(r as Record<string, unknown>)),
-    agentStats: buildAgentStats(pendingActions, (checked7dRes.data ?? []) as Array<Record<string, unknown>>),
+    agentStats: buildAgentStats(pendingActions, checked7dRows),
   };
 }
 

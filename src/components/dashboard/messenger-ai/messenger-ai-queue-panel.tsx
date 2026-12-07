@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2 } from 'lucide-react';
+import { CheckCircle2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { ReviewActionInput } from '@/hooks/useMessengerAiActions';
 import { evaluateCopilotUrgency, sortByCopilotUrgency } from '@/lib/messenger-ai/urgency';
@@ -30,6 +30,10 @@ interface MessengerAiQueuePanelProps {
   audience?: CopilotCardAudience;
   emptyTitle?: string;
   emptyHint?: string;
+  filter?: QueueFilterKey;
+  onFilterChange?: (next: QueueFilterKey) => void;
+  activeAgentFilter?: string | null;
+  onClearAgentFilter?: () => void;
 }
 
 export function MessengerAiQueuePanel({
@@ -39,9 +43,19 @@ export function MessengerAiQueuePanel({
   audience = 'sales',
   emptyTitle = 'No pending Messenger AI checks',
   emptyHint = 'Incoming customer messages and GCash/bank payment screenshots will appear here once scanned.',
+  filter: controlledFilter,
+  onFilterChange,
+  activeAgentFilter,
+  onClearAgentFilter,
 }: MessengerAiQueuePanelProps) {
-  const [filter, setFilter] = useState<QueueFilterKey>('all');
+  const [internalFilter, setInternalFilter] = useState<QueueFilterKey>('all');
+  const filter = controlledFilter ?? internalFilter;
   const [displayLimit, setDisplayLimit] = useState(60);
+  const setFilter = (next: QueueFilterKey) => {
+    setDisplayLimit(60);
+    if (onFilterChange) onFilterChange(next);
+    else setInternalFilter(next);
+  };
   const { cardProps, dialogs } = useCopilotReviewHandlers({ onReview, busyId, audience });
 
   const urgentIds = useMemo(
@@ -86,9 +100,9 @@ export function MessengerAiQueuePanel({
 
   return (
     <div className="space-y-4">
-      {actions.length > 0 && (
+      {(actions.length > 0 || activeAgentFilter) && (
         <div className="flex flex-wrap items-center gap-1.5">
-          {chips.map((ch) => {
+          {actions.length > 0 && chips.map((ch) => {
             const active = filter === ch.key;
             return (
               <button
@@ -110,6 +124,16 @@ export function MessengerAiQueuePanel({
               </button>
             );
           })}
+          {activeAgentFilter && onClearAgentFilter && (
+            <button
+              type="button"
+              onClick={onClearAgentFilter}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-primary/10 text-primary border border-primary/30 hover:bg-primary/20"
+            >
+              <span>Agent: {activeAgentFilter}</span>
+              <X className="w-3 h-3" />
+            </button>
+          )}
         </div>
       )}
 
@@ -117,9 +141,20 @@ export function MessengerAiQueuePanel({
         <div className="border-2 border-dashed border-border rounded-2xl p-10 text-center space-y-2">
           <CheckCircle2 className="w-9 h-9 text-emerald-500 mx-auto opacity-80" />
           <div className="font-bold text-sm">
-            {actions.length === 0 ? emptyTitle : 'No checks in this filter'}
+            {actions.length === 0
+              ? activeAgentFilter
+                ? `No pending checks for ${activeAgentFilter}`
+                : emptyTitle
+              : 'No checks in this filter'}
           </div>
-          <p className="text-xs text-muted-foreground max-w-md mx-auto">{emptyHint}</p>
+          <p className="text-xs text-muted-foreground max-w-md mx-auto">
+            {activeAgentFilter ? 'Try clearing the agent filter to see all pending checks.' : emptyHint}
+          </p>
+          {actions.length === 0 && activeAgentFilter && onClearAgentFilter && (
+            <Button type="button" variant="outline" size="sm" onClick={onClearAgentFilter}>
+              Show all agents
+            </Button>
+          )}
         </div>
       ) : (
         <div className="space-y-4">

@@ -233,6 +233,7 @@ export interface MessengerAiAction {
   diffFields: string[] | null;
   staffNote: string | null;
   appliedSummary: string | null;
+  reviewedById?: string | null;
   reviewedByName: string | null;
   reviewedAt: string | null;
   createdAt: string;
@@ -295,6 +296,8 @@ export interface MessengerAiDashboardData {
   pendingActions: MessengerAiAction[];
   recentReviewed: MessengerAiAction[];
   recentHandled: MessengerAiAction[];
+  /** All cards self-checked by their assigned sales agent in the last 7 days (matches agentStats.checkedLast7dCount). */
+  agentCheckedLast7d?: MessengerAiAction[];
   lessons: MessengerAiLesson[];
   aliases: MessengerProductAlias[];
   agentStats: MessengerAiAgentStat[];
@@ -308,6 +311,7 @@ export interface MessengerAiAgentStat {
   pendingCount: number;
   urgentCount: number;
   checkedLast7dCount: number;
+  oldestPendingAt?: string | null;
 }
 
 export interface VariantSearchResult {

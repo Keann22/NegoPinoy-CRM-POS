@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { CheckCircle2, ExternalLink, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { Input } from '@/components/ui/input';
@@ -12,6 +12,7 @@ import {
 } from '@/types';
 import { MessengerAiPayloadSummary } from './messenger-ai-payload-summary';
 import { MessengerAiPhotoPreview } from './messenger-ai-photo-preview';
+import { formatManilaDateTime } from '@/lib/messenger-ai/card-age';
 
 type VerdictFilter = 'all' | 'correct' | 'edited' | 'rejected' | 'handled';
 
@@ -24,6 +25,9 @@ interface MessengerAiCheckedPanelProps {
   onActionFilterChange: (next: MessengerAiActionType | 'all') => void;
   onErrorFilterChange: (next: string | 'all') => void;
   onOpenRules: () => void;
+  agentCheckedLast7d?: MessengerAiAction[];
+  agentFilter?: string | null;
+  onClearAgentFilter?: () => void;
 }
 
 const VERDICT_BADGE: Record<'correct' | 'edited' | 'rejected' | 'handled', { label: string; className: string }> = {
@@ -44,17 +48,6 @@ const VERDICT_BADGE: Record<'correct' | 'edited' | 'rejected' | 'handled', { lab
     className: 'bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/25',
   },
 };
-
-function formatManilaTime(iso: string | null): string {
-  if (!iso) return 'Unknown time';
-  return new Date(iso).toLocaleString('en-PH', {
-    timeZone: 'Asia/Manila',
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
-}
 
 function matchesSearch(a: MessengerAiAction, q: string): boolean {
   if (!q) return true;
@@ -83,27 +76,49 @@ export function MessengerAiCheckedPanel({
   onActionFilterChange,
   onErrorFilterChange,
   onOpenRules,
+  agentCheckedLast7d,
+  agentFilter,
+  onClearAgentFilter,
 }: MessengerAiCheckedPanelProps) {
   const [verdictFilter, setVerdictFilter] = useState<VerdictFilter>('all');
   const [search, setSearch] = useState('');
+
+  useEffect(() => {
+    if (agentFilter) setVerdictFilter('all');
+  }, [agentFilter]);
+
+  const scopedReviewed = useMemo(() => {
+    if (!agentFilter) return reviewed;
+    const pool = agentCheckedLast7d ?? reviewed;
+    return pool.filter((a) => ((a.reviewedByName ?? '').trim() || 'Unassigned') === agentFilter);
+  }, [agentFilter, agentCheckedLast7d, reviewed]);
+
+  const scopedHandled = useMemo(() => {
+    if (!agentFilter) return handled;
+    return handled.filter(
+      (a) =>
+        ((a.assigneeName ?? '').trim() || 'Unassigned') === agentFilter ||
+        ((a.reviewedByName ?? '').trim() || '') === agentFilter
+    );
+  }, [agentFilter, handled]);
 
   const counts = useMemo(() => {
     let correct = 0;
     let edited = 0;
     let rejected = 0;
-    for (const a of reviewed) {
+    for (const a of scopedReviewed) {
       if (a.verdict === 'correct') correct++;
       else if (a.verdict === 'edited') edited++;
       else if (a.verdict === 'rejected') rejected++;
     }
-    return { all: reviewed.length, correct, edited, rejected, handled: handled.length };
-  }, [reviewed, handled]);
+    return { all: scopedReviewed.length, correct, edited, rejected, handled: scopedHandled.length };
+  }, [scopedReviewed, scopedHandled]);
 
   const effectiveVerdict: VerdictFilter = errorFilter !== 'all' && verdictFilter === 'handled' ? 'all' : verdictFilter;
 
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const base = effectiveVerdict === 'handled' ? handled : reviewed;
+    const base = effectiveVerdict === 'handled' ? scopedHandled : scopedReviewed;
     return base.filter((a) => {
       if (effectiveVerdict !== 'all' && effectiveVerdict !== 'handled' && a.verdict !== effectiveVerdict) {
         return false;
@@ -112,7 +127,7 @@ export function MessengerAiCheckedPanel({
       if (errorFilter !== 'all' && a.errorCategory !== errorFilter) return false;
       return matchesSearch(a, q);
     });
-  }, [effectiveVerdict, handled, reviewed, actionFilter, errorFilter, search]);
+  }, [effectiveVerdict, scopedHandled, scopedReviewed, actionFilter, errorFilter, search]);
 
   const chips: Array<{ key: VerdictFilter; label: string; count: number; accent?: string }> = [
     { key: 'all', label: 'All Checked', count: counts.all },
@@ -186,6 +201,17 @@ export function MessengerAiCheckedPanel({
             />
           </div>
 
+          {agentFilter && onClearAgentFilter && (
+            <button
+              type="button"
+              onClick={onClearAgentFilter}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 hover:bg-emerald-500/20"
+            >
+              <span>Checked (7d) by: {agentFilter}</span>
+              <X className="w-3 h-3" />
+            </button>
+          )}
+
           {errorLabel && (
             <button
               type="button"
@@ -198,10 +224,17 @@ export function MessengerAiCheckedPanel({
           )}
         </div>
 
-        {totalReviewed > reviewed.length && effectiveVerdict !== 'handled' && (
+        {agentFilter ? (
           <p className="text-[11px] text-muted-foreground">
-            Showing latest {reviewed.length} of {totalReviewed} checked items.
+            Showing all {scopedReviewed.length} self-checked item(s) by {agentFilter} in the last 7 days.
           </p>
+        ) : (
+          totalReviewed > reviewed.length &&
+          effectiveVerdict !== 'handled' && (
+            <p className="text-[11px] text-muted-foreground">
+              Showing latest {reviewed.length} of {totalReviewed} checked items.
+            </p>
+          )
         )}
       </div>
 
@@ -245,7 +278,9 @@ export function MessengerAiCheckedPanel({
                       <span className="text-[10px] text-muted-foreground">({confPct}% conf.)</span>
                     </div>
                     <div className="text-[11px] text-muted-foreground">
-                      Checked by <strong className="text-foreground">{a.reviewedByName || 'Unknown'}</strong> • {formatManilaTime(a.reviewedAt)}
+                      Created {formatManilaDateTime(a.createdAt)} • Checked by{' '}
+                      <strong className="text-foreground">{a.reviewedByName || 'Unknown'}</strong> •{' '}
+                      {formatManilaDateTime(a.reviewedAt)}
                     </div>
                     {a.summaryTaglish && (
                       <div className="text-[11px] font-medium text-foreground/90">{a.summaryTaglish}</div>

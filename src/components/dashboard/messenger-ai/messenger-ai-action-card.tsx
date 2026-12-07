@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { CheckCircle2, ExternalLink, AlertTriangle, Sparkles, Siren } from 'lucide-react';
+import { CheckCircle2, Clock, ExternalLink, AlertTriangle, Sparkles, Siren } from 'lucide-react';
 import {
   ACTION_TYPE_META,
   type CopilotActionPayload,
@@ -10,6 +10,7 @@ import {
   type MessengerAiAction,
 } from '@/types';
 import { evaluateCopilotUrgency } from '@/lib/messenger-ai/urgency';
+import { formatCardAge, formatManilaDateTime } from '@/lib/messenger-ai/card-age';
 import {
   CancelSalvageReplyBox,
   CheckOnlyOrderLinks,
@@ -57,6 +58,14 @@ export function MessengerAiActionCard({
 
   const meta = ACTION_TYPE_META[action.actionType] || ACTION_TYPE_META.order_edit_items;
   const confPct = Math.round(action.confidence * 100);
+  const createdLabel = formatManilaDateTime(action.createdAt);
+  const age = formatCardAge(action.createdAt);
+  const ageBadgeClass =
+    age?.tone === 'rose'
+      ? 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/25 font-semibold'
+      : age?.tone === 'amber'
+        ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25 font-semibold'
+        : 'bg-muted/60 text-muted-foreground border-border/70 font-medium';
   const openOrders = action.openOrdersSnapshot || [];
   const showOrderSwitcher =
     openOrders.length >= 2 ||
@@ -105,6 +114,18 @@ export function MessengerAiActionCard({
                   ? 'Auto-Applied (Check / Undo)'
                   : 'Approval First'}
             </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border ${ageBadgeClass}`}>
+              <Clock className="w-3 h-3 shrink-0" />
+              <span>
+                {createdLabel}
+                {age ? ` · ${age.label}` : ''}
+              </span>
+            </span>
+            {audience === 'owner' && action.assigneeName && (
+              <span className="text-muted-foreground">• {action.assigneeName}</span>
+            )}
           </div>
           <div className="text-[11px] font-medium text-foreground/90 break-words">{action.summaryTaglish}</div>
         </div>

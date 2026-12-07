@@ -27,7 +27,6 @@ Both must keep this file current. Dates and times are Philippine time (UTC+8).
 
 Format: `- **Task** (Agent, started YYYY-MM-DD). Files/area. Status.`
 
-- **Clickable Per-Sales Agent Summary on `/dashboard/approval-queue`** (Antigravity, started 2026-12-07). `messenger-ai-agent-stats-strip.tsx`, `messenger-ai-queue-panel.tsx`, `messenger-ai-checked-panel.tsx`, `approval-queue/page.tsx`, `messenger-copilot-queries.ts`. In progress.
 - **PDD Sync v2 review fixes** (Claude, started 2026-12-05). `src/lib/pdd-status-mapper.ts`, `src/lib/services/pdd/pdd-*`, `extensions/pdd-sync/`, PDD Prices card. Fixing stage jumps, FX overwrite, reopened reviews.
 
 Other uncommitted files seen 2026-11-25: `.claude/launch.json`,
@@ -97,6 +96,7 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
 
+- **2026-12-07** Clickable Per-Sales Agent Summary & Card Age Badges on `/dashboard/approval-queue` (Antigravity, uncommitted): made each agent card's name, **Pending now**, **Urgent now**, and **Checked (7d)** clickable to filter Pending Checks (All/Urgent) or Checked (`agentCheckedLast7d` full 7-day self-checked coverage past the 100-row cap) with active highlights and removable filter pills; added Manila date + sitting-age pills (`card-age.ts`, amber 1–2d, rose 3d+) on pending cards, created date on checked cards, and `Oldest: Xd ago` on agent summary cards (`messenger-ai-agent-stats-strip.tsx`, `messenger-ai-action-card.tsx`, `messenger-ai-queue-panel.tsx`, `messenger-ai-checked-panel.tsx`, `approval-queue/page.tsx`, `messenger-copilot-queries.ts`, `messenger-ai.types.ts`). Verified `npm run check:lines` (0 offenders), `npm run typecheck`, and `npm run build` (exit 0).
 - **2026-12-07** Faster box scan feedback (Claude): "checking box…" banner with spinner right after the camera reads, result before the bag reload, no bag-list reload on scans (~0.4 s and one call saved), scan button blocked while busy; camera: native BarcodeDetector when supported, wider scan box, vibrate on read. DB lookup measured ~40 ms.
 - **2026-12-07** Bag "autofill" (Claude): the outer scan only fills a bag whose J&T 91… number is on the POs; none of the 7 bags opened today had it. PDD bags now have one **Snap Outer Sticker (Load Boxes)** button (the plain outer photo button only saved the picture, so the sticker read was never run); empty-bag text explains why; Link saves box #s upper-case; misread Yt724522126169 corrected to YT0724522126169.
 - **2026-12-07** 12-digit 98… = consolidator number (Claude, 89622c8): owner confirmed; `pdd-tracking-classifier.ts` + extension hook (v2.1.2) treat 12-digit 98… as a bag-type number, 13-14 digit 98… stay China boxes. Repaired 9 parcels saved with a consolidator number as box # (`scripts/migrations/2026-12-07_consolidator_98_numbers.sql`, applied live).
