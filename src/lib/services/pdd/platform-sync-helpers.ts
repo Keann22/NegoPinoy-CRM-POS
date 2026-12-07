@@ -98,18 +98,136 @@ export async function addPoNoteOnce(
   note: string,
   actorName: string
 ): Promise<boolean> {
+  return addPoEventOnce(supabase, poId, 'note', note, actorName);
+}
+
+export async function addPoEventOnce(
+  supabase: SupabaseClient,
+  poId: string,
+  stage: string,
+  note: string,
+  actorName: string
+): Promise<boolean> {
   const { data: existing } = await supabase
     .from('purchase_order_tracking_events')
     .select('id')
     .eq('po_id', poId)
+    .eq('stage', stage)
     .eq('note', note)
     .limit(1);
   if (existing && existing.length > 0) return false;
   await supabase.from('purchase_order_tracking_events').insert({
     po_id: poId,
-    stage: 'note',
+    stage,
     note,
     created_by_name: actorName,
   });
   return true;
+}
+
+export async function runWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>
+): Promise<void> {
+  if (items.length === 0) return;
+  let idx = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (idx < items.length) {
+      const i = idx++;
+      await worker(items[i]);
+    }
+  });
+  await Promise.all(runners);
+}
+
+export async function prefetchPurchaseOrdersByOrderNo(
+  supabase: SupabaseClient,
+  orderNos: string[]
+): Promise<Map<string, any[]>> {
+  const map = new Map<string, any[]>();
+  const unique = Array.from(new Set(orderNos.map((n) => n.trim()).filter(Boolean)));
+  if (unique.length === 0) return map;
+
+  const { data: rows, error } = await supabase
+    .from('purchase_orders')
+    .select('id, notes, tracking_no, tracking_stage, platform_order_no, tracking_route')
+    .in('platform_order_no', unique);
+  if (error) throw error;
+
+  for (const row of rows || []) {
+    if (row.notes === 'STAFF_DRAFT') continue;
+    const key = String(row.platform_order_no || '').trim().toLowerCase();
+    if (!key) continue;
+    const list = map.get(key) || [];
+    list.push(row);
+    map.set(key, list);
+  }
+  return map;
+}
+
+export async function prefetchInboundPackages(
+  supabase: SupabaseClient,
+  entries: Map<string, { courier: string; isDelivered: boolean; deliveredIso: string | null }>,
+  platform: OnlinePlatform,
+  warehouseId: string | null
+): Promise<Map<string, string>> {
+  const pkgIdByPh = new Map<string, string>();
+  const phNos = Array.from(entries.keys());
+  if (phNos.length === 0) return pkgIdByPh;
+
+  const { data: existingRows, error } = await supabase
+    .from('inbound_packages')
+    .select('id, ph_tracking_no, status, delivered_at')
+    .in('ph_tracking_no', phNos);
+  if (error) throw error;
+
+  const existingByPh = new Map<string, any>();
+  for (const r of existingRows || []) {
+    existingByPh.set(String(r.ph_tracking_no || '').trim(), r);
+  }
+
+  const toInsert: any[] = [];
+  const toDeliverIds: string[] = [];
+
+  for (const [phNo, info] of entries.entries()) {
+    const ex = existingByPh.get(phNo);
+    if (!ex) {
+      toInsert.push({
+        ph_tracking_no: phNo,
+        courier: info.courier,
+        platform,
+        status: info.isDelivered ? 'delivered' : 'in_transit',
+        warehouse_id: warehouseId,
+        ...(platform === 'Shopee' ? { handoff_status: 'none' } : {}),
+        delivered_at: info.deliveredIso,
+      });
+    } else {
+      pkgIdByPh.set(phNo, ex.id);
+      if (info.isDelivered && ['in_transit', 'delivered'].includes(ex.status)) {
+        toDeliverIds.push(ex.id);
+      }
+    }
+  }
+
+  if (toInsert.length > 0) {
+    const { data: inserted, error: insErr } = await supabase
+      .from('inbound_packages')
+      .upsert(toInsert, { onConflict: 'ph_tracking_no' })
+      .select('id, ph_tracking_no');
+    if (insErr) throw insErr;
+    for (const r of inserted || []) {
+      pkgIdByPh.set(String(r.ph_tracking_no || '').trim(), r.id);
+    }
+  }
+
+  if (toDeliverIds.length > 0) {
+    await supabase
+      .from('inbound_packages')
+      .update({ status: 'delivered', updated_at: new Date().toISOString() })
+      .in('id', toDeliverIds)
+      .eq('status', 'in_transit');
+  }
+
+  return pkgIdByPh;
 }

@@ -162,6 +162,7 @@ document.getElementById('syncBtn').addEventListener('click', () => {
 document.getElementById('clearBtn').addEventListener('click', async () => {
   await chrome.storage.local.set({
     capturedOrders: {},
+    syncedFingerprints: {},
     inspectorLogs: [],
     lastSyncResult: null,
     lastSyncError: null,

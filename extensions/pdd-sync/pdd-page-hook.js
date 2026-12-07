@@ -1,6 +1,6 @@
 (function () {
-  if (window.__NEGO_PDD_HOOK_INSTALLED__) return;
-  window.__NEGO_PDD_HOOK_INSTALLED__ = true;
+  if (typeof window !== 'undefined' && window.__NEGO_PDD_HOOK_INSTALLED__) return;
+  if (typeof window !== 'undefined') window.__NEGO_PDD_HOOK_INSTALLED__ = true;
 
   const TARGET_URL_RE = /(order_list|order_detail|express|logistics|track|shipping|package|consolidat|aristotle|goods_order)/i;
   const PDD_ORDER_RE = /\b(\d{6}-\d{12,18})\b/g;
@@ -146,35 +146,47 @@
           totalAmountCny: null,
         };
 
-        if (!entry.itemTitle) {
-          const title = node.goods_name || node.goodsName || node.title;
-          if (typeof title === 'string' && title.trim()) entry.itemTitle = title.trim().slice(0, 140);
-        }
-        if (!entry.goodsId) {
-          const gid = node.goods_id || node.goodsId;
-          if (gid !== undefined && gid !== null && String(gid).trim()) entry.goodsId = String(gid).trim();
-        }
-        if (!entry.skuId) {
-          const sid = node.sku_id || node.skuId;
-          if (sid !== undefined && sid !== null && String(sid).trim()) entry.skuId = String(sid).trim();
-        }
-        if (!entry.spec) {
-          const sp = node.spec || node.sku_spec || node.skuSpec || node.goods_spec;
-          if (typeof sp === 'string' && sp.trim()) entry.spec = sp.trim().slice(0, 120);
-        }
-        if (!entry.thumbUrl) {
-          const th = node.thumb_url || node.thumbUrl || node.goods_thumb_url || node.hd_thumb_url || node.img_url;
-          if (typeof th === 'string' && /^https?:\/\//i.test(th.trim())) entry.thumbUrl = th.trim();
-        }
-        if (!entry.qty) {
-          const q = Number(node.goods_number || node.goodsNumber || node.quantity || node.buy_num || 0);
-          if (Number.isFinite(q) && q > 0 && q <= 10000) entry.qty = Math.round(q);
-        }
-        if (!entry.unitPriceCny) {
-          const up =
-            parseCnyAmount(node.goods_price ?? node.goodsPrice ?? node.sku_price ?? node.unit_price, true) ||
-            parseCnyAmount(node.price, true);
-          if (up) entry.unitPriceCny = up;
+        const itemNode =
+          (Array.isArray(node.order_goods) && node.order_goods[0]) ||
+          (Array.isArray(node.goods_list) && node.goods_list[0]) ||
+          (Array.isArray(node.orderGoods) && node.orderGoods[0]) ||
+          (Array.isArray(node.goodsList) && node.goodsList[0]) ||
+          (node.goods_info && typeof node.goods_info === 'object' ? node.goods_info : null) ||
+          (node.sku_info && typeof node.sku_info === 'object' ? node.sku_info : null) ||
+          null;
+        const srcList = itemNode ? [node, itemNode] : [node];
+
+        for (const src of srcList) {
+          if (!entry.itemTitle) {
+            const title = src.goods_name || src.goodsName || src.title;
+            if (typeof title === 'string' && title.trim()) entry.itemTitle = title.trim().slice(0, 140);
+          }
+          if (!entry.goodsId) {
+            const gid = src.goods_id || src.goodsId;
+            if (gid !== undefined && gid !== null && String(gid).trim()) entry.goodsId = String(gid).trim();
+          }
+          if (!entry.skuId) {
+            const sid = src.sku_id || src.skuId;
+            if (sid !== undefined && sid !== null && String(sid).trim()) entry.skuId = String(sid).trim();
+          }
+          if (!entry.spec) {
+            const sp = src.spec || src.sku_spec || src.skuSpec || src.goods_spec;
+            if (typeof sp === 'string' && sp.trim()) entry.spec = sp.trim().slice(0, 120);
+          }
+          if (!entry.thumbUrl) {
+            const th = src.thumb_url || src.thumbUrl || src.goods_thumb_url || src.hd_thumb_url || src.img_url;
+            if (typeof th === 'string' && /^https?:\/\//i.test(th.trim())) entry.thumbUrl = th.trim();
+          }
+          if (!entry.qty) {
+            const q = Number(src.goods_number || src.goodsNumber || src.quantity || src.buy_num || 0);
+            if (Number.isFinite(q) && q > 0 && q <= 10000) entry.qty = Math.round(q);
+          }
+          if (!entry.unitPriceCny) {
+            const up =
+              parseCnyAmount(src.goods_price ?? src.goodsPrice ?? src.sku_price ?? src.unit_price, true) ||
+              parseCnyAmount(src.price, true);
+            if (up) entry.unitPriceCny = up;
+          }
         }
         if (!entry.totalAmountCny) {
           const tp = parseCnyAmount(
@@ -261,6 +273,11 @@
 
     return { orders, interestingKeys: Array.from(interestingKeys).slice(0, 30) };
   }
+
+  if (typeof globalThis !== 'undefined') {
+    globalThis.__extractPddOrdersForTest = extractOrders;
+  }
+  if (typeof window === 'undefined') return;
 
   function handlePayload(url, json) {
     if (!url || !TARGET_URL_RE.test(url) || !json || typeof json !== 'object') return;

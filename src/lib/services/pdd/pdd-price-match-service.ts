@@ -54,8 +54,9 @@ export async function resolvePindoudouSupplier(
   return resolvePlatformSupplier(supabase, 'Pinduoduo');
 }
 
-function computeOrderCnyAndPhp(order: CapturedPddOrder, fxRate: number) {
-  const qty = Math.max(1, Math.round(Number(order.qty || 1)));
+function computeOrderCnyAndPhp(order: CapturedPddOrder, fxRate: number, fallbackQty?: number | null) {
+  const rawQty = Number(order.qty || 0);
+  const qty = Math.max(1, Math.round(rawQty > 0 ? rawQty : Number(fallbackQty || 1)));
   let unitCny = Number(order.unitPriceCny || 0);
   const totalCny = Number(order.totalAmountCny || 0);
   if (!(unitCny > 0) && totalCny > 0) {
@@ -121,7 +122,7 @@ export async function learnAndCheckPddPrice(
     for (const po of matchedPos) {
       const { data: poItems } = await supabase
         .from('purchase_order_items')
-        .select('id, product_id, unit_cost, products(supplier_pricing)')
+        .select('id, product_id, expected_qty, unit_cost, products(supplier_pricing)')
         .eq('po_id', po.id);
 
       const validItems = (poItems || []).filter((i: any) => i.product_id);
@@ -131,6 +132,10 @@ export async function learnAndCheckPddPrice(
       const item = validItems[0] as any;
       const productId = item.product_id as string;
       const prodObj = Array.isArray(item.products) ? item.products[0] : item.products;
+      const itemPriced = computeOrderCnyAndPhp(order, fxRate, Number(item.expected_qty || 1));
+      const itemUnitCny = itemPriced.unitCny;
+      const itemUnitPhp = skipPricing ? null : itemPriced.unitPhp;
+      const itemQty = itemPriced.qty;
 
       if (goodsId) {
         const { data: existingLink } = await supabase
@@ -151,7 +156,7 @@ export async function learnAndCheckPddPrice(
             pdd_thumb_url: order.thumbUrl || null,
             product_id: productId,
             // Keep the last good price when this order is cancelled/refunded.
-            ...(unitPhp ? { last_unit_price_cny: unitCny, last_unit_price_php: unitPhp, last_fx_rate: fxRate } : {}),
+            ...(itemUnitPhp ? { last_unit_price_cny: itemUnitCny, last_unit_price_php: itemUnitPhp, last_fx_rate: fxRate } : {}),
             source: 'auto_from_po',
             created_by_name: actorName,
             updated_at: nowIso,
@@ -161,7 +166,7 @@ export async function learnAndCheckPddPrice(
         if (!existingLink) autoLearnedLinksCount += 1;
       }
 
-      if (unitPhp && unitPhp > 0) {
+      if (itemUnitPhp && itemUnitPhp > 0) {
         const poUnitCost = Number(item.unit_cost || 0);
         const sheetPrice = getSupplierUnitCostFromJson(
           prodObj?.supplier_pricing,
@@ -172,13 +177,13 @@ export async function learnAndCheckPddPrice(
         if (poUnitCost <= 0) {
           await supabase
             .from('purchase_order_items')
-            .update({ unit_cost: unitPhp })
+            .update({ unit_cost: itemUnitPhp })
             .eq('id', item.id);
           if (pddSupplier && (!sheetPrice || sheetPrice <= 0)) {
-            await updateProductSupplierPrice(supabase, productId, pddSupplier.id, pddSupplier.name, unitPhp);
+            await updateProductSupplierPrice(supabase, productId, pddSupplier.id, pddSupplier.name, itemUnitPhp);
           }
           autoFilledPricesCount += 1;
-        } else if (Math.abs(refPrice - unitPhp) >= 1) {
+        } else if (Math.abs(refPrice - itemUnitPhp) >= 1) {
           const queued = await queuePriceReview(supabase, {
             platform_order_no: order.platformOrderNo,
             pdd_goods_id: goodsId,
@@ -186,11 +191,11 @@ export async function learnAndCheckPddPrice(
             pdd_goods_name: order.itemTitle || null,
             pdd_spec: order.spec || null,
             pdd_thumb_url: order.thumbUrl || null,
-            qty,
-            unit_price_cny: unitCny,
+            qty: itemQty,
+            unit_price_cny: itemUnitCny,
             total_amount_cny: totalCny,
             fx_rate: fxRate,
-            unit_price_php: unitPhp,
+            unit_price_php: itemUnitPhp,
             po_id: po.id,
             po_item_id: item.id,
             product_id: productId,

@@ -5,6 +5,7 @@ import { getPddFxRate } from '@/lib/services/pdd/pdd-price-match-service';
 import type { CapturedPddOrder } from '@/types';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 export async function GET() {
   try {

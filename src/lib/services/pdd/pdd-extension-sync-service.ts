@@ -1,7 +1,13 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { classifyTrackingCode } from '@/lib/pdd-tracking-classifier';
 import { detectPddTrackingStage, isStageForward } from '@/lib/pdd-status-mapper';
-import { addPoNoteOnce } from './platform-sync-helpers';
+import {
+  addPoEventOnce,
+  addPoNoteOnce,
+  prefetchInboundPackages,
+  prefetchPurchaseOrdersByOrderNo,
+  runWithConcurrency,
+} from './platform-sync-helpers';
 import {
   getPddFxRate,
   learnAndCheckPddPrice,
@@ -76,29 +82,48 @@ export async function syncCapturedPddOrders(
   const pddOrders = orders.filter((o) => o.platform !== 'Shopee');
   const shopeeOrders = orders.filter((o) => o.platform === 'Shopee');
 
-  for (const rawOrder of pddOrders) {
-    const orderNo = String(rawOrder.platformOrderNo || '').trim();
-    if (!orderNo) continue;
+  const pddPrepared = pddOrders
+    .map((rawOrder) => {
+      const orderNo = String(rawOrder.platformOrderNo || '').trim();
+      if (!orderNo) return null;
+      const { phEntries, chinaNos } = classifyOrderTrackings(rawOrder);
+      const detected = detectPddTrackingStage(
+        rawOrder,
+        phEntries.map(([n]) => n),
+        chinaNos
+      );
+      return { rawOrder, orderNo, phEntries, chinaNos, detected };
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
 
-    const pattern = orderNo.replace(/[%_]/g, (c) => `\\${c}`);
-    const { data: poRows, error: poErr } = await supabase
-      .from('purchase_orders')
-      .select('id, notes, tracking_no, tracking_stage, platform_order_no')
-      .ilike('platform_order_no', pattern);
-    if (poErr) throw poErr;
+  const phPackageInputs = new Map<string, { courier: string; isDelivered: boolean; deliveredIso: string | null }>();
+  for (const item of pddPrepared) {
+    const isDeliveredNow = item.detected.stage === 'delivered';
+    const deliveredIso = isDeliveredNow ? item.rawOrder.deliveredAt || new Date().toISOString() : null;
+    for (const [phNo, courier] of item.phEntries) {
+      const prev = phPackageInputs.get(phNo);
+      phPackageInputs.set(phNo, {
+        courier: prev?.courier || courier,
+        isDelivered: Boolean(prev?.isDelivered || isDeliveredNow),
+        deliveredIso: prev?.deliveredIso || deliveredIso,
+      });
+    }
+  }
 
-    const matchedPos = (poRows || []).filter(
-      (p: any) =>
-        p.notes !== 'STAFF_DRAFT' &&
-        String(p.platform_order_no || '').trim().toLowerCase() === orderNo.toLowerCase()
-    );
+  const [poByOrderNo, pkgIdByPh] = await Promise.all([
+    prefetchPurchaseOrdersByOrderNo(supabase, pddPrepared.map((p) => p.orderNo)),
+    prefetchInboundPackages(supabase, phPackageInputs, 'Pinduoduo', defaultWarehouseId),
+  ]);
 
-    const { phEntries, chinaNos } = classifyOrderTrackings(rawOrder);
-    const detected = detectPddTrackingStage(
-      rawOrder,
-      phEntries.map(([n]) => n),
-      chinaNos
-    );
+  for (const [phNo, pkgId] of pkgIdByPh.entries()) {
+    if (phPackageInputs.has(phNo) && !seenPackages.has(pkgId)) {
+      seenPackages.add(pkgId);
+      linkedPackagesCount += 1;
+    }
+  }
+
+  await runWithConcurrency(pddPrepared, 8, async ({ rawOrder, orderNo, phEntries, chinaNos, detected }) => {
+    const matchedPos = poByOrderNo.get(orderNo.toLowerCase()) || [];
 
     const priceRes = await learnAndCheckPddPrice(supabase, {
       order: rawOrder,
@@ -120,59 +145,12 @@ export async function syncCapturedPddOrders(
 
     if (matchedPos.length === 0) {
       unmatchedOrders.push({ platformOrderNo: orderNo, itemTitle: rawOrder.itemTitle || null });
-      continue;
+      return;
     }
 
-    // Only the mapper's PH-leg "delivered" counts: the extension's isDelivered
-    // flag also fires when the consolidator warehouse signs in China, and
-    // delivered_at starts the 7-day Refund Guard clock.
     const isDeliveredNow = detected.stage === 'delivered';
     const deliveredIso = isDeliveredNow ? rawOrder.deliveredAt || new Date().toISOString() : null;
-
-    let primaryPkgId: string | null = null;
-    for (const [phNo, courier] of phEntries) {
-      const { data: existingPkg } = await supabase
-        .from('inbound_packages')
-        .select('id, status, delivered_at')
-        .eq('ph_tracking_no', phNo)
-        .maybeSingle();
-
-      if (!existingPkg) {
-        const { data: createdPkg, error: pkgErr } = await supabase
-          .from('inbound_packages')
-          .insert({
-            ph_tracking_no: phNo,
-            courier,
-            status: isDeliveredNow ? 'delivered' : 'in_transit',
-            warehouse_id: defaultWarehouseId,
-            delivered_at: deliveredIso,
-          })
-          .select('id')
-          .single();
-        if (pkgErr) throw pkgErr;
-        if (!primaryPkgId) primaryPkgId = createdPkg.id;
-        if (!seenPackages.has(createdPkg.id)) {
-          seenPackages.add(createdPkg.id);
-          linkedPackagesCount += 1;
-        }
-      } else {
-        if (!primaryPkgId) primaryPkgId = existingPkg.id;
-        if (isDeliveredNow && ['in_transit', 'delivered'].includes(existingPkg.status)) {
-          await supabase
-            .from('inbound_packages')
-            .update({
-              status: 'delivered',
-              delivered_at: existingPkg.delivered_at || deliveredIso,
-              updated_at: new Date().toISOString(),
-            })
-            .eq('id', existingPkg.id);
-        }
-        if (!seenPackages.has(existingPkg.id)) {
-          seenPackages.add(existingPkg.id);
-          linkedPackagesCount += 1;
-        }
-      }
-    }
+    const primaryPkgId = phEntries.map(([phNo]) => pkgIdByPh.get(phNo)).find(Boolean) || null;
 
     for (const po of matchedPos) {
       matchedPoCount += 1;
@@ -329,15 +307,16 @@ export async function syncCapturedPddOrders(
           .join(' · ')
           .slice(0, 280);
 
-        await supabase.from('purchase_order_tracking_events').insert({
-          po_id: po.id,
-          stage: eventStage,
-          note: note || 'Synced from PDD browser extension',
-          created_by_name: actorName,
-        });
+        await addPoEventOnce(
+          supabase,
+          po.id,
+          eventStage,
+          note || 'Synced from PDD browser extension',
+          actorName
+        );
       }
     }
-  }
+  });
 
   const shopeeRes =
     shopeeOrders.length > 0

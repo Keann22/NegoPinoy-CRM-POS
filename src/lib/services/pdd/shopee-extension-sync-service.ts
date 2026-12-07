@@ -1,7 +1,14 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { classifyTrackingCode } from '@/lib/pdd-tracking-classifier';
 import { detectShopeeTrackingStage, isLocalStageForward } from '@/lib/shopee-status-mapper';
-import { addPoNoteOnce, resolvePlatformSupplier } from './platform-sync-helpers';
+import {
+  addPoEventOnce,
+  addPoNoteOnce,
+  prefetchInboundPackages,
+  prefetchPurchaseOrdersByOrderNo,
+  resolvePlatformSupplier,
+  runWithConcurrency,
+} from './platform-sync-helpers';
 import { checkShopeeOrderPricing } from './shopee-price-match-service';
 import type { CapturedPddOrder, PddExtensionSyncResult } from '@/types';
 
@@ -56,44 +63,78 @@ export async function syncCapturedShopeeOrders(
     if (no && hasItem(o)) itemCountByOrder.set(no, (itemCountByOrder.get(no) || 0) + 1);
   }
 
-  for (const rawOrder of orders) {
-    const orderNo = String(rawOrder.platformOrderNo || '').trim();
-    if (!orderNo) continue;
-    const orderItemCount = itemCountByOrder.get(orderNo.toUpperCase()) || 0;
-    if (!hasItem(rawOrder) && orderItemCount > 0) continue;
+  const prepared = orders
+    .map((rawOrder) => {
+      const orderNo = String(rawOrder.platformOrderNo || '').trim();
+      if (!orderNo) return null;
+      const orderItemCount = itemCountByOrder.get(orderNo.toUpperCase()) || 0;
+      if (!hasItem(rawOrder) && orderItemCount > 0) return null;
+      const phEntries = extractPhTrackings(rawOrder);
+      const phNos = phEntries.map(([n]) => n);
+      const detected = detectShopeeTrackingStage(rawOrder, phNos);
+      return { rawOrder, orderNo, orderItemCount, phEntries, phNos, detected };
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
 
-    const phEntries = extractPhTrackings(rawOrder);
-    const phNos = phEntries.map(([n]) => n);
-    const pattern = orderNo.replace(/[%_]/g, (c) => `\\${c}`);
+  const phPackageInputs = new Map<string, { courier: string; isDelivered: boolean; deliveredIso: string | null }>();
+  const allPhNos = new Set<string>();
+  for (const item of prepared) {
+    const isDeliveredNow = item.detected.stage === 'delivered';
+    const deliveredIso = isDeliveredNow ? item.rawOrder.deliveredAt || new Date().toISOString() : null;
+    for (const [phNo, courier] of item.phEntries) {
+      allPhNos.add(phNo);
+      const prev = phPackageInputs.get(phNo);
+      phPackageInputs.set(phNo, {
+        courier: prev?.courier || courier,
+        isDelivered: Boolean(prev?.isDelivered || isDeliveredNow),
+        deliveredIso: prev?.deliveredIso || deliveredIso,
+      });
+    }
+  }
 
-    const { data: poRows, error: poErr } = await supabase
-      .from('purchase_orders')
-      .select('id, notes, tracking_no, tracking_stage, platform_order_no, tracking_route')
-      .ilike('platform_order_no', pattern);
-    if (poErr) throw poErr;
+  const [poByOrderNo, pkgIdByPh, trackFallbackRes] = await Promise.all([
+    prefetchPurchaseOrdersByOrderNo(supabase, prepared.map((p) => p.orderNo)),
+    prefetchInboundPackages(supabase, phPackageInputs, 'Shopee', unit1Id),
+    allPhNos.size > 0
+      ? supabase
+          .from('purchase_orders')
+          .select('id, notes, tracking_no, tracking_stage, platform_order_no, tracking_route')
+          .eq('tracking_route', 'local')
+          .is('platform_order_no', null)
+          .in('tracking_no', Array.from(allPhNos))
+      : Promise.resolve({ data: [] as any[] }),
+  ]);
 
-    let matchedPos = (poRows || []).filter(
-      (p: any) =>
-        p.notes !== 'STAFF_DRAFT' &&
-        String(p.platform_order_no || '').trim().toLowerCase() === orderNo.toLowerCase()
-    );
+  const fallbackByTrack = new Map<string, any[]>();
+  for (const tm of trackFallbackRes.data || []) {
+    if (tm.notes === 'STAFF_DRAFT' || !tm.tracking_no) continue;
+    const key = String(tm.tracking_no).trim().toUpperCase();
+    const list = fallbackByTrack.get(key) || [];
+    list.push(tm);
+    fallbackByTrack.set(key, list);
+  }
+
+  for (const [phNo, pkgId] of pkgIdByPh.entries()) {
+    if (phPackageInputs.has(phNo) && !seenPackages.has(pkgId)) {
+      seenPackages.add(pkgId);
+      linkedPackagesCount += 1;
+    }
+  }
+
+  await runWithConcurrency(prepared, 8, async ({ rawOrder, orderNo, orderItemCount, phEntries, phNos, detected }) => {
+    let matchedPos = poByOrderNo.get(orderNo.toLowerCase()) || [];
 
     if (matchedPos.length === 0 && phNos.length > 0) {
-      const { data: byTrack } = await supabase
-        .from('purchase_orders')
-        .select('id, notes, tracking_no, tracking_stage, platform_order_no, tracking_route')
-        .eq('tracking_route', 'local')
-        .is('platform_order_no', null)
-        .in('tracking_no', phNos);
-      const trackMatches = (byTrack || []).filter((p: any) => p.notes !== 'STAFF_DRAFT');
+      const trackMatches = phNos.flatMap((n) => fallbackByTrack.get(n.toUpperCase()) || []);
       for (const tm of trackMatches) {
-        await supabase.from('purchase_orders').update({ platform_order_no: orderNo }).eq('id', tm.id);
-        tm.platform_order_no = orderNo;
+        if (!tm.platform_order_no) {
+          await supabase.from('purchase_orders').update({ platform_order_no: orderNo }).eq('id', tm.id);
+          tm.platform_order_no = orderNo;
+        }
       }
       matchedPos = trackMatches;
     }
 
-    const detected = detectShopeeTrackingStage(rawOrder, phNos);
     const priceRes = await checkShopeeOrderPricing(supabase, {
       order: rawOrder,
       matchedPos,
@@ -112,58 +153,12 @@ export async function syncCapturedShopeeOrders(
 
     if (matchedPos.length === 0) {
       unmatchedOrders.push({ platformOrderNo: orderNo, itemTitle: rawOrder.itemTitle || null });
-      continue;
+      return;
     }
 
     const isDeliveredNow = detected.stage === 'delivered';
     const deliveredIso = isDeliveredNow ? rawOrder.deliveredAt || new Date().toISOString() : null;
-
-    let primaryPkgId: string | null = null;
-    for (const [phNo, courier] of phEntries) {
-      const { data: existingPkg } = await supabase
-        .from('inbound_packages')
-        .select('id, status, delivered_at')
-        .eq('ph_tracking_no', phNo)
-        .maybeSingle();
-
-      if (!existingPkg) {
-        const { data: createdPkg, error: pkgErr } = await supabase
-          .from('inbound_packages')
-          .insert({
-            ph_tracking_no: phNo,
-            courier,
-            platform: 'Shopee',
-            status: isDeliveredNow ? 'delivered' : 'in_transit',
-            warehouse_id: unit1Id,
-            handoff_status: 'none',
-            delivered_at: deliveredIso,
-          })
-          .select('id')
-          .single();
-        if (pkgErr) throw pkgErr;
-        if (!primaryPkgId) primaryPkgId = createdPkg.id;
-        if (!seenPackages.has(createdPkg.id)) {
-          seenPackages.add(createdPkg.id);
-          linkedPackagesCount += 1;
-        }
-      } else {
-        if (!primaryPkgId) primaryPkgId = existingPkg.id;
-        if (isDeliveredNow && ['in_transit', 'delivered'].includes(existingPkg.status)) {
-          await supabase
-            .from('inbound_packages')
-            .update({
-              status: 'delivered',
-              delivered_at: existingPkg.delivered_at || deliveredIso,
-              updated_at: new Date().toISOString(),
-            })
-            .eq('id', existingPkg.id);
-        }
-        if (!seenPackages.has(existingPkg.id)) {
-          seenPackages.add(existingPkg.id);
-          linkedPackagesCount += 1;
-        }
-      }
-    }
+    const primaryPkgId = phEntries.map(([phNo]) => pkgIdByPh.get(phNo)).find(Boolean) || null;
 
     for (const po of matchedPos) {
       if (syncedPoIds.has(po.id)) continue;
@@ -288,15 +283,16 @@ export async function syncCapturedShopeeOrders(
           .filter(Boolean)
           .join(' · ')
           .slice(0, 280);
-        await supabase.from('purchase_order_tracking_events').insert({
-          po_id: po.id,
-          stage: eventStage,
-          note: note || 'Synced from Shopee browser extension',
-          created_by_name: actorName,
-        });
+        await addPoEventOnce(
+          supabase,
+          po.id,
+          eventStage,
+          note || 'Synced from Shopee browser extension',
+          actorName
+        );
       }
     }
-  }
+  });
 
   return {
     receivedCount: orders.length,

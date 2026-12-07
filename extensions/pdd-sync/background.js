@@ -1,5 +1,34 @@
 const DEFAULT_CRM_URL = 'http://localhost:9002';
+const CHUNK_SIZE = 25;
 let syncTimer = null;
+let syncInFlight = null;
+let resyncPending = false;
+
+function orderStorageKey(o) {
+  const platform = o.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo';
+  return platform === 'Shopee'
+    ? `Shopee:${o.platformOrderNo}:${o.skuId || o.goodsId || '0'}`
+    : o.platformOrderNo;
+}
+
+function orderFingerprint(o) {
+  return JSON.stringify([
+    o.platform || 'Pinduoduo',
+    o.chinaTrackingNos || [],
+    o.phTrackingNos || [],
+    o.statusText || '',
+    o.latestEvent || '',
+    Boolean(o.isDelivered),
+    Boolean(o.isCancelledOrRefunded),
+    o.goodsId || '',
+    o.skuId || '',
+    o.qty || 0,
+    o.unitPriceCny || 0,
+    o.totalAmountCny || 0,
+    o.unitPricePhp || 0,
+    o.totalAmountPhp || 0,
+  ]);
+}
 
 function mergeOrders(existingMap, incoming) {
   for (let o of incoming || []) {
@@ -139,54 +168,123 @@ async function callCrmViaOpenTab(crmUrl, path, method, body) {
 
 async function requestCrm(crmUrl, path, method, body) {
   const base = (crmUrl || DEFAULT_CRM_URL).replace(/\/+$/, '');
+  let res;
   try {
-    const res = await fetch(`${base}${path}`, {
+    res = await fetch(`${base}${path}`, {
       method,
       credentials: 'include',
       headers: body ? { 'Content-Type': 'application/json' } : undefined,
       body: body ? JSON.stringify(body) : undefined,
     });
-    if (res.ok) return await res.json();
-    if (res.status === 401 || res.status === 403) {
-      return await callCrmViaOpenTab(base, path, method, body);
-    }
-    const errJson = await res.json().catch(() => ({}));
-    throw new Error(errJson.error || `HTTP ${res.status}`);
-  } catch (err) {
+  } catch (_networkErr) {
     return await callCrmViaOpenTab(base, path, method, body);
   }
+  if (res.ok) return await res.json();
+  if (res.status === 401 || res.status === 403) {
+    return await callCrmViaOpenTab(base, path, method, body);
+  }
+  const errJson = await res.json().catch(() => ({}));
+  throw new Error(errJson.error || `HTTP ${res.status}`);
 }
 
-async function syncToCrm() {
-  const state = await chrome.storage.local.get(['crmUrl', 'capturedOrders', 'fxRate', 'fxRatePending']);
+async function runSyncToCrm(opts = {}) {
+  const forceAll = Boolean(opts.forceAll);
+  const state = await chrome.storage.local.get([
+    'crmUrl',
+    'capturedOrders',
+    'syncedFingerprints',
+    'fxRate',
+    'fxRatePending',
+  ]);
   const crmUrl = state.crmUrl || DEFAULT_CRM_URL;
-  // The CRM takes 200 rows per sync and captures are never cleared, so send the ones
-  // seen most recently (once past 200, new orders used to never reach the CRM).
-  const orders = Object.values(state.capturedOrders || {}).sort((a, b) =>
+  const fingerprints = { ...(state.syncedFingerprints || {}) };
+  const allOrders = Object.values(state.capturedOrders || {}).sort((a, b) =>
     String(b.lastSeenAt || '').localeCompare(String(a.lastSeenAt || ''))
   );
-  if (orders.length === 0) {
+  if (allOrders.length === 0) {
     return { skipped: true, message: 'No captured orders yet.' };
   }
 
+  const sendAll = forceAll || Boolean(state.fxRatePending && state.fxRate);
+  const toSend = (
+    sendAll
+      ? allOrders
+      : allOrders.filter((o) => fingerprints[orderStorageKey(o)] !== orderFingerprint(o))
+  ).slice(0, 200);
+
+  if (toSend.length === 0) {
+    return state.lastSyncResult || { skipped: true, message: 'Already up to date.' };
+  }
+
+  const merged = {
+    receivedCount: 0,
+    matchedPoCount: 0,
+    linkedPackagesCount: 0,
+    linkedParcelsCount: 0,
+    splitBoxesAdded: 0,
+    statusUpdatedCount: 0,
+    deliveredCount: 0,
+    cancelledCount: 0,
+    autoLearnedLinksCount: 0,
+    autoFilledPricesCount: 0,
+    priceReviewsQueued: 0,
+    unmatchedProductsQueued: 0,
+    newlyMissingOrdersCount: 0,
+    pendingMissingOrdersTotal: 0,
+    fxRate: state.fxRate || 8.2,
+    unmatchedOrders: [],
+  };
+
   try {
-    const result = await requestCrm(crmUrl, '/api/inventory/pdd/extension-sync', 'POST', {
-      orders: orders.slice(0, 200),
-      // Only send the rate when the owner changed it in the popup; the CRM's
-      // PDD Prices page is the other place it can change.
-      fxRate: state.fxRatePending && state.fxRate ? Number(state.fxRate) : undefined,
-      fxRateEdited: Boolean(state.fxRatePending && state.fxRate),
-    });
+    let sent = 0;
+    for (let i = 0; i < toSend.length; i += CHUNK_SIZE) {
+      const chunk = toSend.slice(i, i + CHUNK_SIZE);
+      if (toSend.length > CHUNK_SIZE) {
+        await chrome.action.setBadgeText({ text: `${sent}/${toSend.length}` });
+        await chrome.action.setBadgeBackgroundColor({ color: '#4f46e5' });
+      }
+      const res = await requestCrm(crmUrl, '/api/inventory/pdd/extension-sync', 'POST', {
+        orders: chunk,
+        fxRate: i === 0 && state.fxRatePending && state.fxRate ? Number(state.fxRate) : undefined,
+        fxRateEdited: i === 0 && Boolean(state.fxRatePending && state.fxRate),
+      });
+      sent += chunk.length;
+      for (const o of chunk) {
+        fingerprints[orderStorageKey(o)] = orderFingerprint(o);
+      }
+      merged.receivedCount += res.receivedCount || 0;
+      merged.matchedPoCount += res.matchedPoCount || 0;
+      merged.linkedPackagesCount += res.linkedPackagesCount || 0;
+      merged.linkedParcelsCount += res.linkedParcelsCount || 0;
+      merged.splitBoxesAdded += res.splitBoxesAdded || 0;
+      merged.statusUpdatedCount += res.statusUpdatedCount || 0;
+      merged.deliveredCount += res.deliveredCount || 0;
+      merged.cancelledCount += res.cancelledCount || 0;
+      merged.autoLearnedLinksCount += res.autoLearnedLinksCount || 0;
+      merged.autoFilledPricesCount += res.autoFilledPricesCount || 0;
+      merged.priceReviewsQueued += res.priceReviewsQueued || 0;
+      merged.unmatchedProductsQueued += res.unmatchedProductsQueued || 0;
+      merged.newlyMissingOrdersCount += res.newlyMissingOrdersCount || 0;
+      merged.pendingMissingOrdersTotal = res.pendingMissingOrdersTotal || 0;
+      merged.fxRate = res.fxRate || merged.fxRate;
+      if (Array.isArray(res.unmatchedOrders)) {
+        merged.unmatchedOrders.push(...res.unmatchedOrders);
+      }
+      await chrome.storage.local.set({
+        syncedFingerprints: fingerprints,
+        fxRate: merged.fxRate,
+        fxRatePending: false,
+      });
+    }
+
     await chrome.storage.local.set({
-      lastSyncResult: result,
+      lastSyncResult: merged,
       lastSyncAt: new Date().toISOString(),
       lastSyncError: null,
-      fxRate: result.fxRate || state.fxRate || 8.2,
-      fxRatePending: false,
     });
-    await chrome.action.setBadgeText({ text: String(result.matchedPoCount || orders.length) });
+    await chrome.action.setBadgeText({ text: String(merged.matchedPoCount || allOrders.length) });
     await chrome.action.setBadgeBackgroundColor({ color: '#059669' });
-    return result;
+    return merged;
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Sync failed';
     await chrome.storage.local.set({ lastSyncError: msg });
@@ -194,6 +292,26 @@ async function syncToCrm() {
     await chrome.action.setBadgeBackgroundColor({ color: '#dc2626' });
     throw err;
   }
+}
+
+async function syncToCrm(opts = {}) {
+  if (syncInFlight) {
+    resyncPending = true;
+    return await syncInFlight;
+  }
+  syncInFlight = (async () => {
+    try {
+      const res = await runSyncToCrm(opts);
+      return res;
+    } finally {
+      syncInFlight = null;
+      if (resyncPending) {
+        resyncPending = false;
+        syncToCrm({ forceAll: false }).catch(() => {});
+      }
+    }
+  })();
+  return await syncInFlight;
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -226,7 +344,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.type === 'SYNC_NOW') {
-    syncToCrm()
+    syncToCrm({ forceAll: true })
       .then((res) => sendResponse({ ok: true, result: res }))
       .catch((err) => sendResponse({ ok: false, error: err.message }));
     return true;
