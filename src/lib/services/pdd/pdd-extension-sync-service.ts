@@ -27,6 +27,9 @@ function classifyOrderTrackings(order: CapturedPddOrder) {
     const clean = String(raw || '').trim();
     if (!clean) continue;
     const cls = classifyTrackingCode(clean);
+    // A consolidator number (12-digit 98…) is shared by boxes from different days and J&T bags:
+    // never a bag, never a dispatch stage (2026-12-07: 980332297729 was on Nov 5, 14 and 23 orders).
+    if (cls.kind === 'ph_waybill' && cls.courier === 'Consolidator') continue;
     if (cls.kind === 'ph_waybill') {
       phMap.set(cls.normalized, order.courier || cls.courier || 'J&T Express');
     } else if (cls.kind === 'china_express') {

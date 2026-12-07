@@ -74,7 +74,8 @@ export function parseTrackingBulkText(text: string): {
   for (const token of tokens) {
     const c = classifyTrackingCode(token);
     if (c.kind === 'pdd_order') pddOrders.add(c.normalized);
-    else if (c.kind === 'ph_waybill') phWaybills.add(c.normalized);
+    // A consolidator number isn't a PH bag (shared across bags).
+    else if (c.kind === 'ph_waybill' && c.courier !== 'Consolidator') phWaybills.add(c.normalized);
     else if (c.kind === 'china_express') chinaTrackings.add(c.normalized);
   }
 
