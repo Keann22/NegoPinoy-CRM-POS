@@ -146,6 +146,16 @@ Receipts:
     on, then Sync Now.
   - Two syncs at once had saved the same China box twice on 3 POs (the item would show
     twice in a bag): merged, and a box can now be saved only once per PO.
+  - **"Autofill stopped" (owner, 2026-12-07 afternoon): it never depended on the code.** A bag
+    fills itself on the outer scan only when its J&T 91… number is already on the orders. The
+    bag that worked (910661361587, Dec 3) had it on 5 POs; none of the 7 bags opened on Dec 7
+    had their 91… number anywhere in the system (Pinduoduo didn't show it). For those, the
+    **sticker photo** is the autofill: it reads the printed box numbers (it would have loaded 5
+    of 9 boxes on 910664264646). But the bag screen had two buttons, a plain "Snap Outer
+    Waybill Photo" and a separate "Read Sticker"; the plain one was used and only saved the
+    picture. Now Pinduoduo bags have one button, **Snap Outer Sticker (Load Boxes)**, which
+    saves the photo and loads the boxes. Box numbers typed or scanned in Link are saved
+    upper-case (the camera read "Yt724522126169" for YT0724522126169; corrected).
   - **12-digit `98…` numbers are the consolidator's number (owner, 2026-12-07)**, one per
     batch of boxes (980332297729 was on 3 orders), so they count as a bag-type number like
     J&T's 91…, never as a China box. Only **13-14 digit** `98…` numbers are China boxes

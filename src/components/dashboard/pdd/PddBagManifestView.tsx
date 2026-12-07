@@ -121,24 +121,34 @@ export function PddBagManifestView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <PddPhotoCaptureButton
-              folder={`bag-${manifest.package.id}`}
-              photos={
-                manifest.package.outerPhotoPath
-                  ? [{ path: manifest.package.outerPhotoPath, url: manifest.package.outerPhotoUrl || '' }]
-                  : []
-              }
-              onUploaded={(p) => onSaveOuterPhoto(p.path)}
-              label={manifest.package.outerPhotoPath ? 'Retake Outer Bag Photo' : 'Snap Outer Waybill Photo'}
-              compact
-            />
-            {!isShopee && (
-              <PddStickerScanButton
-                onScanSticker={onScanOuterSticker}
-                size="sm"
-                label="Read Sticker (Load Boxes)"
-                className="h-9 bg-indigo-600 hover:bg-indigo-700 text-xs font-semibold"
+            {isShopee ? (
+              <PddPhotoCaptureButton
+                folder={`bag-${manifest.package.id}`}
+                photos={
+                  manifest.package.outerPhotoPath
+                    ? [{ path: manifest.package.outerPhotoPath, url: manifest.package.outerPhotoUrl || '' }]
+                    : []
+                }
+                onUploaded={(p) => onSaveOuterPhoto(p.path)}
+                label={manifest.package.outerPhotoPath ? 'Retake Outer Bag Photo' : 'Snap Outer Waybill Photo'}
+                compact
               />
+            ) : (
+              // One photo of the J&T sticker: saved as the bag's proof AND read for the box numbers.
+              // A plain photo button here was used instead of the sticker read (2026-12-07), so bags stayed empty.
+              <>
+                <PddStickerScanButton
+                  onScanSticker={onScanOuterSticker}
+                  size="sm"
+                  label={manifest.package.outerPhotoPath ? 'Retake Sticker Photo (Load Boxes)' : 'Snap Outer Sticker (Load Boxes)'}
+                  className="h-9 bg-indigo-600 hover:bg-indigo-700 text-xs font-semibold"
+                />
+                {manifest.package.outerPhotoUrl && (
+                  <a href={manifest.package.outerPhotoUrl} target="_blank" rel="noreferrer" className="text-xs text-indigo-700 underline">
+                    View sticker photo
+                  </a>
+                )}
+              </>
             )}
           </div>
         </CardContent>
@@ -219,7 +229,9 @@ export function PddBagManifestView({
             <AlertTriangle className="w-8 h-8 mx-auto text-amber-500" />
             <p className="text-sm font-semibold">No China parcels linked to this PH bag yet.</p>
             <p className="text-xs text-muted-foreground">
-              Snap the outer J&amp;T sticker to auto-load all China boxes printed on it, or scan an inner box below.
+              {isShopee
+                ? 'Link the PO, or scan the parcel below.'
+                : 'No order has this J&T number yet (Pinduoduo often hides it). Snap the outer J&T sticker: the box numbers printed on it load the contents. Or scan an inner box below.'}
             </p>
             <div className="flex flex-wrap justify-center gap-2">
               {!isShopee && (

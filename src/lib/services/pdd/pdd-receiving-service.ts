@@ -281,7 +281,8 @@ export async function bindParcelToPackage(
 ) {
   const { data, error } = await supabase.rpc('bind_parcel_to_package', {
     p_package_id: input.packageId,
-    p_tracking_or_order: input.trackingOrOrder || null,
+    // Box numbers are saved upper-case with no spaces (the phone camera read "Yt724522126169").
+    p_tracking_or_order: (input.trackingOrOrder || '').trim().replace(/\s+/g, '').toUpperCase() || null,
     p_po_id: input.poId || null,
     p_label_photo_path: input.labelPhotoPath || null,
     p_staff_name: editor.name,
