@@ -84,13 +84,16 @@ export function PddBarcodeScannerModal({
           Html5QrcodeSupportedFormats.ITF,
           Html5QrcodeSupportedFormats.CODABAR,
         ],
+        // Phone's built-in barcode reader when the browser has one (Android Chrome): much faster on long 1D labels.
+        useBarCodeDetectorIfSupported: true,
         verbose: false,
       });
       scannerRef.current = html5Qr;
       try {
         await html5Qr.start(
           { facingMode: 'environment' },
-          { fps: 10, qrbox: { width: 260, height: 150 } },
+          // Wide, short box: China box barcodes are long, and a 260px box cut them off.
+          { fps: 15, qrbox: (w: number, h: number) => ({ width: Math.max(200, Math.floor(w * 0.9)), height: Math.max(80, Math.floor(Math.min(h * 0.45, 170))) }) },
           (decodedText) => {
             const clean = decodedText.trim();
             if (!clean) return;
@@ -98,6 +101,7 @@ export function PddBarcodeScannerModal({
               setScanHint('Ignored 2D/non-tracking code — aim at the 1D barcode under the tracking number.');
               return;
             }
+            if (typeof navigator !== 'undefined' && 'vibrate' in navigator) navigator.vibrate?.(80); // read! (Android; iPhone has no vibrate)
             stopCamera();
             onOpenChange(false);
             onDetected(clean);

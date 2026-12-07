@@ -156,6 +156,13 @@ Receipts:
     picture. Now Pinduoduo bags have one button, **Snap Outer Sticker (Load Boxes)**, which
     saves the photo and loads the boxes. Box numbers typed or scanned in Link are saved
     upper-case (the camera read "Yt724522126169" for YT0724522126169; corrected).
+  - **"A box scan takes long" (owner, 2026-12-07).** The database answers in ~40 ms; the wait was
+    three server calls in a row (scan, reload the bag, reload the bag list) with nothing on screen.
+    Now the screen says "Read <number> · checking box…" with a spinner the moment the camera reads
+    it, the result shows after the first call, the hidden bag list isn't reloaded, and the scan
+    button waits ("Please wait…") so a box isn't scanned twice. The camera uses the phone's own
+    barcode reader where the browser has one (Android Chrome), a wider scan box for long labels,
+    and a short vibration when it reads a code (not on iPhone).
   - **12-digit `98…` numbers are the consolidator's number (owner, 2026-12-07)**, one per
     batch of boxes (980332297729 was on 3 orders), so they count as a bag-type number like
     J&T's 91…, never as a China box. Only **13-14 digit** `98…` numbers are China boxes

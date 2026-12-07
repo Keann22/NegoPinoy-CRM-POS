@@ -24,6 +24,7 @@ import {
 export interface InnerScanBanner {
   tone: 'green' | 'blue' | 'amber';
   message: string;
+  checking?: boolean; // the box # was read and is being looked up (shows a spinner)
   /** Box numbers read off the sticker that no open PO has yet: each gets a Link button. */
   unlinkedCodes?: string[];
 }
@@ -97,10 +98,11 @@ export function usePddUnbox() {
     [manifest?.package.phTrackingNo, selectedWarehouseId]
   );
 
-  const refreshActiveBag = useCallback(async () => {
+  // A box scan skips the bag list reload: the list is hidden while a bag is open.
+  const refreshActiveBag = useCallback(async (skipOverview = false) => {
     if (!manifest?.package.phTrackingNo) return;
     await openBag(manifest.package.phTrackingNo, manifest.package.warehouseId || selectedWarehouseId);
-    await loadOverview();
+    if (!skipOverview) await loadOverview();
   }, [manifest, openBag, loadOverview, selectedWarehouseId]);
 
   const bindParcel = useCallback(
@@ -222,35 +224,29 @@ export function usePddUnbox() {
       if (!manifest?.package.id) throw new Error('No active bag');
       setBusy(true);
       setError(null);
+      // Show at once that the camera read the box, so nobody scans it again while it's looked up.
+      setLastInnerScanBanner({ tone: 'blue', checking: true, message: `Read ${chinaTrackingNo.trim()} · checking box…` });
       try {
         const result = await postUnboxRaw<InnerBoxScanResult>(
           { action: 'scan_inner_parcel', packageId: manifest.package.id, chinaTrackingNo },
           'Failed to scan inner China box'
         );
-
-        if (result.outcome === 'in_bag') {
-          await refreshActiveBag();
+        const found = result.outcome === 'in_bag' || result.outcome === 'auto_bound';
+        setLastInnerScanBanner(
+          result.outcome === 'in_bag'
+            ? { tone: 'green', message: `${readAs(result)}Matched in this bag (${result.chinaTrackingNo}) — ready to count below.` }
+            : result.outcome === 'auto_bound'
+              ? { tone: 'blue', message: `${readAs(result)}Auto-linked open PO (${result.chinaTrackingNo}) into this bag — ready to count below.` }
+              : { tone: 'amber', message: `Camera read "${result.chinaTrackingNo}": no open PO has this box #. Check the number matches the label, then pick the order below or log it as an Extra / Unexpected Box.` }
+        );
+        if (found) {
+          await refreshActiveBag(true);
           setFocusedParcelId(result.parcelId);
-          setLastInnerScanBanner({
-            tone: 'green',
-            message: `${readAs(result)}Matched in this bag (${result.chinaTrackingNo}) — ready to count below.`,
-          });
-        } else if (result.outcome === 'auto_bound') {
-          await refreshActiveBag();
-          setFocusedParcelId(result.parcelId);
-          setLastInnerScanBanner({
-            tone: 'blue',
-            message: `${readAs(result)}Auto-linked open PO (${result.chinaTrackingNo}) into this bag — ready to count below.`,
-          });
-        } else {
-          setLastInnerScanBanner({
-            tone: 'amber',
-            message: `Camera read "${result.chinaTrackingNo}": no open PO has this box #. Check the number matches the label, then pick the order below or log it as an Extra / Unexpected Box.`,
-          });
         }
         return result;
       } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : 'Failed to scan inner China box';
+        setLastInnerScanBanner(null);
         setError(msg);
         throw new Error(msg);
       } finally {

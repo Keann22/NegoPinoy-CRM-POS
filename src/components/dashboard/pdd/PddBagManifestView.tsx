@@ -10,6 +10,7 @@ import {
   ArrowRight,
   CheckCircle2,
   Link2,
+  Loader2,
   PackageCheck,
   PackageOpen,
   ScanBarcode,
@@ -165,7 +166,10 @@ export function PddBagManifestView({
           }`}
         >
           <div className="space-y-1.5">
-            <span>{lastInnerScanBanner.message}</span>
+            <span className="flex items-center gap-1.5">
+              {lastInnerScanBanner.checking && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
+              {lastInnerScanBanner.message}
+            </span>
             {(lastInnerScanBanner.unlinkedCodes || []).length > 0 && (
               <div className="flex flex-wrap gap-1.5">
                 {lastInnerScanBanner.unlinkedCodes!.map((code) => (
@@ -206,6 +210,7 @@ export function PddBagManifestView({
               type="button"
               variant="outline"
               onClick={onOpenInnerScanner}
+              disabled={busy}
               className="h-11 px-3 shrink-0"
               title="Scan inner China box barcode"
             >
@@ -384,9 +389,11 @@ export function PddBagManifestView({
               type="button"
               size="sm"
               onClick={onOpenInnerScanner}
+              disabled={busy}
               className="h-10 bg-indigo-600 hover:bg-indigo-700 font-semibold"
             >
-              <ScanBarcode className="w-4 h-4 mr-1.5" /> Scan Inner China Box
+              {busy ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <ScanBarcode className="w-4 h-4 mr-1.5" />}
+              {busy ? 'Please wait…' : 'Scan Inner China Box'}
             </Button>
           </div>
         </div>
