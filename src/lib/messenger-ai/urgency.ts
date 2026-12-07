@@ -5,6 +5,18 @@
  */
 import type { CopilotOpenOrderOption, MessengerAiAction, MessengerAiActionType } from '@/types';
 
+export type CopilotQueueFilterKey = 'all' | 'urgent' | 'payments' | 'edits' | 'holds' | 'cancels' | 'promises' | 'other';
+
+/** Maps an action type to its queue filter chip (keeps future payment promises out of Payments). */
+export function queueFilterKeyOf(actionType: MessengerAiActionType): Exclude<CopilotQueueFilterKey, 'all' | 'urgent'> {
+  if (actionType === 'payment_proof') return 'payments';
+  if (actionType === 'payment_promise') return 'promises';
+  if (actionType === 'order_edit_items') return 'edits';
+  if (actionType === 'order_hold_or_reschedule' || actionType === 'bus_shipping_request') return 'holds';
+  if (actionType === 'order_cancel') return 'cancels';
+  return 'other';
+}
+
 export interface CopilotUrgency {
   isUrgent: boolean;
   /** Higher = shown first (pop-up, AI Checks, Tasks). */

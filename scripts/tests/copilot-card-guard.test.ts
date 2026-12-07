@@ -8,12 +8,13 @@ import {
   extractOrderNumbers,
   extractPhones,
   isDuplicateCard,
+  isFuturePaymentPromiseText,
   quickMismatchProblems,
   sizeTokens,
   tooLateStatus,
 } from '../../src/lib/messenger-ai/card-guard-rules';
 import { parseCheckerJson } from '../../src/lib/services/messenger-ai/copilot-card-checker';
-import { evaluateCopilotUrgency } from '../../src/lib/messenger-ai/urgency';
+import { evaluateCopilotUrgency, queueFilterKeyOf } from '../../src/lib/messenger-ai/urgency';
 import type { CopilotActionPayload, MessengerAiAction, MessengerAiActionType } from '../../src/types/messenger-ai.types';
 
 let passed = 0;
@@ -112,6 +113,41 @@ check('not_an_action cards are never urgent and sort last', () => {
   assert.equal(u.isUrgent, false);
   assert.ok(u.priority < 0);
   assert.equal(evaluateCopilotUrgency({ ...a, guardVerdict: null }).isUrgent, true);
+});
+
+check('queue filter keeps payment_promise out of Payments', () => {
+  assert.equal(queueFilterKeyOf('payment_proof'), 'payments');
+  assert.equal(queueFilterKeyOf('payment_promise'), 'promises');
+  assert.equal(queueFilterKeyOf('order_edit_items'), 'edits');
+  assert.equal(queueFilterKeyOf('order_hold_or_reschedule'), 'holds');
+  assert.equal(queueFilterKeyOf('bus_shipping_request'), 'holds');
+  assert.equal(queueFilterKeyOf('order_cancel'), 'cancels');
+  assert.equal(queueFilterKeyOf('damage_or_complaint'), 'other');
+  assert.equal(queueFilterKeyOf('waiting_prompt_reply'), 'other');
+  assert.equal(queueFilterKeyOf('delivery_or_order_note'), 'other');
+});
+
+check('future payment promise detector flags future intent and allows completed payments', () => {
+  assert.equal(isFuturePaymentPromiseText('Mag send po Ako Ng 1k'), true);
+  assert.equal(isFuturePaymentPromiseText("Bukas npo. Magpda ma'am. Nakaduty pa ngayon Yong tagapagpda sahud. Bukas na padala pang down payment"), true);
+  assert.equal(isFuturePaymentPromiseText('tom nlng Po ako mg send nang down payment po'), true);
+  assert.equal(isFuturePaymentPromiseText('Hi po. Isabay ko na lang po ang payment sa 7 mam.'), true);
+  assert.equal(isFuturePaymentPromiseText('Will send 1000 tomorrow'), true);
+  assert.equal(isFuturePaymentPromiseText('Sa 15 pa po ako magbabayad ng 500'), true);
+
+  assert.equal(isFuturePaymentPromiseText('Nagsend na po ako ng 500'), false);
+  assert.equal(isFuturePaymentPromiseText('Nagbayad na po ako 500, bukas po yung balance'), false);
+  assert.equal(isFuturePaymentPromiseText('Payment done po 1,413'), false);
+  assert.equal(isFuturePaymentPromiseText('May nakapagpayment na ako ng 665'), false);
+  assert.equal(isFuturePaymentPromiseText('Good morning po ma\'am nag add po ako 800 kagabi para s hulogan ko'), false);
+  assert.equal(isFuturePaymentPromiseText('Napadala na po ng anak ko'), false);
+  assert.equal(isFuturePaymentPromiseText('You have sent PHP 1333.20 to KE***H O. Ref. No. 9047897280006'), false);
+  assert.equal(isFuturePaymentPromiseText('Na-send ko na po yung 500, sa 15 po yung balance bayad'), false);
+  assert.equal(isFuturePaymentPromiseText('Nasend ko na po 1k, magbabayad ulit ako sa sahod'), false);
+  assert.equal(isFuturePaymentPromiseText('Naipadala na po 800, mag send ulit ako sa 30'), false);
+  assert.equal(isFuturePaymentPromiseText('Nagtransfer na po ako ng 500, will send the rest tomorrow'), false);
+  assert.equal(isFuturePaymentPromiseText('Nag gcash na po ako 1,000, sa sahod yung balance bayad'), false);
+  assert.equal(isFuturePaymentPromiseText('Bukas na send ko po'), true);
 });
 
 console.log(`\n${passed} checks passed.`);

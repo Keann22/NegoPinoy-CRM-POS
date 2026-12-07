@@ -157,3 +157,20 @@ export function quickMismatchProblems(
   }
   return problems;
 }
+
+const COMPLETED_PAYMENT_RE =
+  /\b(nagsend|ngsend|nag[\s-]?send|nagbayad|nag[\s-]?bayad|nagpadala|napadala|npdla|na[\s-]?transfer|na-?send|nai-?send|naipadala|nag[\s-]?transfer|na-?gcash|nag[\s-]?g?cash|nakapag\w*|nag[\s-]?add|nag[\s-]?hulog|naghulog|sinend|binayaran|sent\s+na|sent\s+n\b|paid\s+na|bayad\s+na|done\s+na|payment\s+done|you\s+have\s+sent|express\s+send|ref\.?\s*no\.?|reference\s*(?:no|#|number))\b/i;
+
+const FUTURE_PAYMENT_INTENT_RE =
+  /\b(mag[\s-]?send|magsend|mg[\s-]?send|magbabayad|mag[\s-]?bayad|magpapadala|magpadala|magpda|mag[\s-]?hulog|will\s+(?:pay|send|transfer)|gonna\s+(?:pay|send)|going\s+to\s+(?:pay|send)|pay\s+later|send\s+later|bayaran\s+ko\s+(?:sa|bukas|mamaya|na\s+lang)|isend\s+ko|i-send\s+ko|padala\s+ko\s+(?:bukas|mamaya|sa)|bukas\s+na\s+(?:po\s+)?(?:padala|bayad|send|mag)|tom(?:orrow)?\s+(?:na\s+lang|nlng|na\s+po|ko)|isabay\s+ko\s+na\s+lang(?:\s+po)?\s+ang\s+payment|sa\s+(?:sahod|sweldo|pension|katapusan|kinsenas|friday|monday|tuesday|wednesday|thursday|saturday|sunday|\d{1,2})\b.*\b(?:pay|bayad|send|padala|hulog|down\s*payment|dp)\b|\b(?:pay|bayad|send|padala|hulog|down\s*payment|dp)\b.*\bsa\s+(?:sahod|sweldo|pension|katapusan|kinsenas|bukas|mamaya|friday|monday|tuesday|wednesday|thursday|saturday|sunday)\b)/i;
+
+/**
+ * True when a text-only message only expresses future intent to pay (not an already-sent payment).
+ * Completed/past-tense statements ("nagsend na", "nagbayad na", "payment done", "sent na") return false.
+ */
+export function isFuturePaymentPromiseText(text: string): boolean {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return false;
+  if (COMPLETED_PAYMENT_RE.test(trimmed)) return false;
+  return FUTURE_PAYMENT_INTENT_RE.test(trimmed);
+}

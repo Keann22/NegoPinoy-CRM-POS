@@ -7,6 +7,7 @@ import type {
 import { CopilotError, type BurstContext } from './messenger-context-builder';
 import { parseAnalyzedPayload } from './messenger-payload-parser';
 import { callColabChatJson, isColabLlmEnabled } from '@/lib/ai/colab-llm';
+import { isFuturePaymentPromiseText } from '@/lib/messenger-ai/card-guard-rules';
 
 export interface AnalyzedBurstAction {
   actionType: MessengerAiActionType | 'none';
@@ -168,7 +169,7 @@ CRITICAL RULES:
    - For add-ons ("kuha", "dagdag", "isabay", "pahabol"): NEVER add new items onto an order whose status is Picked, Picked (with issue), Photo, Packed, For Shipping, For Pick-up, Shipped, or Delivered, or printed=true, or uses a different payment method — set createNewOrder=true and order_id=null. Otherwise if unsure which open order they mean, set ambiguous_order=true and pick your best guess in orderId.
 2b. HOLD vs PAYMENT PROMISE: If the customer asks to delay payment or shipping on an UNSHIPPED open order ("next month na lang bayad lahat", "wag muna i-ship", "sa Monday na ibook", "walang tao sa bahay"), return order_hold_or_reschedule (holdKind="payment" or "date"), NOT payment_promise. Use payment_promise only when promising a payment date on an already-delivered Installment or ongoing Lay-away without requesting a shipping hold.
 2c. BUS SHIPPING: When the customer asks to send ALL their open orders via bus ("lahat yan", "sabay-sabay sa Victory"), include ALL open order IDs in payload.orderIds.
-3. For payment_proof: ONLY return payment_proof if a REAL payment receipt screenshot is visible OR the text states an explicit peso amount/reference number. Never trigger payment_proof on product photos (especially when [VISUAL PHOTO MATCH] is present), chat screenshots, or unloaded images with no amount. Read totalAmount, 13-digit referenceNumber, ocrText snippet (incl. receiver phone), and split shares across open orders if mentioned.
+3. For payment_proof: ONLY return payment_proof when the payment has ALREADY been sent — either (a) a REAL payment receipt screenshot is visible, OR (b) the customer explicitly states in past/completed tense that they already sent/paid ("nagsend na po", "nagbayad na po", "sent na po", "payment done", "napadala na", "na-transfer ko na") with a peso amount and/or reference number. NEVER return payment_proof when the customer only says they WILL pay in the future ("mag-send po ako ng 1k", "magbabayad ako bukas", "mamaya ko isend", "will send", "tom na lang", "sa sahod", "isabay sa [date]"), even if they state a peso amount (use payment_promise, order_hold_or_reschedule, or none instead). Never trigger payment_proof on product photos (especially when [VISUAL PHOTO MATCH] is present), chat screenshots, or unloaded images with no amount. Read totalAmount, 13-digit referenceNumber, ocrText snippet (incl. receiver phone), and split shares across open orders if mentioned.
 4. For waiting_prompt_reply: ONLY match if OPEN WAITING PROMPTS has an active prompt for this customer/order; reuse its exact promptId and one of its allowedChoices.
 5. For damage_or_complaint: match against delivered/shipped/open order items ("basag", "sira", "kulang", "maling item").
 6. For delivery_or_order_note: capture delivery gate/landmark notes or alternate receiver name/phone (never change main customer profile).
@@ -351,13 +352,22 @@ export async function analyzeMessengerBurst(
     proposedPayload?.kind === 'order_edit_items' &&
     proposedPayload.items.length === 0;
   const promiseWithoutOrder = actionType === 'payment_promise' && ctx.openOrders.length === 0;
-  if (emptyPay || emptyEdit || promiseWithoutOrder) {
+  const futurePromiseAsProof =
+    actionType === 'payment_proof' &&
+    proposedPayload?.kind === 'payment_proof' &&
+    // Any photo in the burst (even one that failed to load) may be the receipt: never drop it here.
+    !ctx.burst.attachmentUrl &&
+    !proposedPayload.referenceNumber &&
+    isFuturePaymentPromiseText(ctx.burst.chatExcerpt);
+  if (emptyPay || emptyEdit || promiseWithoutOrder || futurePromiseAsProof) {
     return {
       actionType: 'none',
       confidence: 0,
       ambiguousOrder: false,
       orderId: null,
-      aiReasoning: 'Filtered by safety guard (empty payment/items or promise without open order).',
+      aiReasoning: futurePromiseAsProof
+        ? 'Filtered by safety guard: customer only mentioned a future payment with no receipt photo or reference number.'
+        : 'Filtered by safety guard (empty payment/items or promise without open order).',
       summaryTaglish: '',
       draftReply: null,
       proposedPayload: null,

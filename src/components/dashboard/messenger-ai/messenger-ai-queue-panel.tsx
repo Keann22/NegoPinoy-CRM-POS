@@ -4,20 +4,17 @@ import React, { useMemo, useState } from 'react';
 import { CheckCircle2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { ReviewActionInput } from '@/hooks/useMessengerAiActions';
-import { evaluateCopilotUrgency, sortByCopilotUrgency } from '@/lib/messenger-ai/urgency';
+import {
+  evaluateCopilotUrgency,
+  queueFilterKeyOf,
+  sortByCopilotUrgency,
+  type CopilotQueueFilterKey,
+} from '@/lib/messenger-ai/urgency';
 import type { CopilotCardAudience, MessengerAiAction } from '@/types';
 import { MessengerAiActionCard } from './messenger-ai-action-card';
 import { useCopilotReviewHandlers } from './use-copilot-review-handlers';
 
-export type QueueFilterKey = 'all' | 'urgent' | 'payments' | 'edits' | 'holds' | 'cancels' | 'other';
-
-function filterKeyOf(action: MessengerAiAction): Exclude<QueueFilterKey, 'all' | 'urgent'> {
-  if (action.actionType === 'payment_proof' || action.actionType === 'payment_promise') return 'payments';
-  if (action.actionType === 'order_edit_items') return 'edits';
-  if (action.actionType === 'order_hold_or_reschedule' || action.actionType === 'bus_shipping_request') return 'holds';
-  if (action.actionType === 'order_cancel') return 'cancels';
-  return 'other';
-}
+export type QueueFilterKey = CopilotQueueFilterKey;
 
 /** Urgent first (receiver warnings, risky cancels, payments...), then newest (D6). */
 export const sortQueueActions = sortByCopilotUrgency;
@@ -63,8 +60,8 @@ export function MessengerAiQueuePanel({
     [actions]
   );
   const counts = useMemo(() => {
-    const c = { all: actions.length, urgent: urgentIds.size, payments: 0, edits: 0, holds: 0, cancels: 0, other: 0 };
-    for (const a of actions) c[filterKeyOf(a)]++;
+    const c = { all: actions.length, urgent: urgentIds.size, payments: 0, edits: 0, holds: 0, cancels: 0, promises: 0, other: 0 };
+    for (const a of actions) c[queueFilterKeyOf(a.actionType)]++;
     return c;
   }, [actions, urgentIds]);
 
@@ -84,7 +81,7 @@ export function MessengerAiQueuePanel({
         ? sorted
         : filter === 'urgent'
           ? sorted.filter((a) => urgentIds.has(a.id))
-          : sorted.filter((a) => filterKeyOf(a) === filter),
+          : sorted.filter((a) => queueFilterKeyOf(a.actionType) === filter),
     [sorted, filter, urgentIds]
   );
 
@@ -95,6 +92,7 @@ export function MessengerAiQueuePanel({
     { key: 'edits', label: 'Edits', count: counts.edits },
     { key: 'holds', label: 'Holds', count: counts.holds },
     { key: 'cancels', label: 'Cancels', count: counts.cancels },
+    ...(counts.promises > 0 ? [{ key: 'promises' as const, label: 'Promises', count: counts.promises }] : []),
     ...(counts.other > 0 ? [{ key: 'other' as const, label: 'Other', count: counts.other }] : []),
   ];
 
