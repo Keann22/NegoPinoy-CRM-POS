@@ -3,7 +3,8 @@ import type { PddDisputeClaim, TrackingClassification } from '@/types';
 const PDD_ORDER_RE = /^\d{6}-\d{12,18}$/;
 const SHOPEE_ORDER_RE = /^\d{6}[A-Z0-9]{8}$/;
 const PH_JNT_12_RE = /^91\d{10}$/;
-const PH_OTHER_11_13_RE = /^(11|75|78|82|98)\d{9,11}$/;
+const PH_OTHER_11_13_RE = /^(11|75|78|82)\d{9,11}$/;
+const CHINA_POST_98_RE = /^98\d{10,12}$/;
 const PH_SPX_RE = /^(SPEPH|PH)[A-Z0-9]{8,}$/;
 const PH_FLASH_RE = /^(FE[A-Z0-9]{8,}|P\d{11,14})$/;
 const PH_NINJA_RE = /^NV[A-Z0-9]{8,}$/;
@@ -37,6 +38,9 @@ export function classifyTrackingCode(raw: string): TrackingClassification {
   }
   if (PH_OTHER_11_13_RE.test(normalized)) {
     return { kind: 'ph_waybill', normalized, courier: 'J&T / PH Courier', label: 'PH Waybill' };
+  }
+  if (CHINA_POST_98_RE.test(normalized)) {
+    return { kind: 'china_express', normalized, courier: 'China Post', label: 'China Tracking # (China Post)' };
   }
   if (CHINA_PREFIX_RE.test(upper)) {
     return { kind: 'china_express', normalized: upper, courier: 'China Express', label: 'China Tracking #' };

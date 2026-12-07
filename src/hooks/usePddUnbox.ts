@@ -16,6 +16,7 @@ import {
   postUnboxRaw,
   receiveOntoOpenPoApi,
   receiveSplitBagItemApi,
+  scanOuterStickerApi,
   searchBindablePosApi,
   searchProductsApi,
 } from './pddUnboxApi';
@@ -362,6 +363,27 @@ export function usePddUnbox() {
     [manifest?.package.id, manifest?.package.warehouseId, refreshActiveBag, runBusy, selectedWarehouseId]
   );
 
+  const scanOuterSticker = useCallback(
+    (imageBase64: string) =>
+      runBusy(async () => {
+        if (!manifest?.package.id) throw new Error('No active bag');
+        const res = await scanOuterStickerApi(manifest.package.id, imageBase64);
+        await refreshActiveBag();
+        const totalInBag = res.linkedCount + res.alreadyInBagCount;
+        setLastInnerScanBanner({
+          tone: res.linkedCount > 0 ? 'green' : totalInBag > 0 ? 'blue' : 'amber',
+          message:
+            res.linkedCount > 0
+              ? `Sticker OCR loaded ${res.linkedCount} China box(es) into this bag${res.unmatchedCodes.length ? ` (${res.unmatchedCodes.length} unrecognized)` : ''}.`
+              : totalInBag > 0
+                ? `Sticker OCR matched ${totalInBag} box(es) already in this bag.`
+                : `Sticker saved, but no matching open POs found from ${res.detectedCodes.length} code(s) read.`,
+        });
+        return res;
+      }, 'Failed to read outer bag sticker'),
+    [manifest?.package.id, refreshActiveBag, runBusy]
+  );
+
   return {
     packages,
     warehouses,
@@ -393,5 +415,6 @@ export function usePddUnbox() {
     addUnlinkedProduct,
     receiveSplitBagItem,
     receiveOntoOpenPo,
+    scanOuterSticker,
   };
 }

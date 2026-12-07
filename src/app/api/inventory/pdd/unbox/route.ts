@@ -16,8 +16,10 @@ import {
   searchReceivableProducts,
   transferPackage4aTo3c,
 } from '@/lib/services/pdd/pdd-receiving-service';
+import { scanOuterBagStickerAndLink } from '@/lib/services/pdd/pdd-bag-sticker-ocr-service';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 export async function GET(req: Request) {
   try {
@@ -138,6 +140,21 @@ export async function POST(req: Request) {
         .eq('id', String(body.packageId));
       if (error) throw error;
       return NextResponse.json({ success: true });
+    }
+
+    if (action === 'scan_outer_sticker') {
+      if (!body?.packageId || !body?.imageBase64) {
+        return NextResponse.json({ error: 'Missing packageId or imageBase64.' }, { status: 400 });
+      }
+      const res = await scanOuterBagStickerAndLink(
+        serviceSupabase,
+        {
+          packageId: String(body.packageId),
+          imageBase64: String(body.imageBase64),
+        },
+        caller.editor
+      );
+      return NextResponse.json({ result: res });
     }
 
     if (action === 'scan_inner_parcel') {

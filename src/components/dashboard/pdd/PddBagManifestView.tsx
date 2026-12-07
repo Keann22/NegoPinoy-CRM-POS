@@ -18,6 +18,7 @@ import {
 import type { UnboxManifest } from '@/types';
 import type { InnerScanBanner } from '@/hooks/usePddUnbox';
 import { PddPhotoCaptureButton } from './PddPhotoCaptureButton';
+import { PddStickerScanButton } from './PddStickerScanButton';
 import { PddUnboxItemCard } from './PddUnboxItemCard';
 import { PlatformBadge } from './PlatformFilterPills';
 
@@ -34,6 +35,7 @@ interface PddBagManifestViewProps {
   onOpenInnerScanner: () => void;
   onSubmitInnerCode: (code: string) => Promise<unknown>;
   onSaveOuterPhoto: (path: string) => Promise<unknown>;
+  onScanOuterSticker: (imageBase64: string) => Promise<unknown>;
   onReconcileItem: Parameters<typeof PddUnboxItemCard>[0]['onSave'];
   onCompleteBag: () => Promise<void>;
   onTransferTo3c: (packageId: string) => Promise<unknown>;
@@ -52,6 +54,7 @@ export function PddBagManifestView({
   onOpenInnerScanner,
   onSubmitInnerCode,
   onSaveOuterPhoto,
+  onScanOuterSticker,
   onReconcileItem,
   onCompleteBag,
   onTransferTo3c,
@@ -116,17 +119,27 @@ export function PddBagManifestView({
             </div>
           </div>
 
-          <PddPhotoCaptureButton
-            folder={`bag-${manifest.package.id}`}
-            photos={
-              manifest.package.outerPhotoPath
-                ? [{ path: manifest.package.outerPhotoPath, url: manifest.package.outerPhotoUrl || '' }]
-                : []
-            }
-            onUploaded={(p) => onSaveOuterPhoto(p.path)}
-            label={manifest.package.outerPhotoPath ? 'Retake Outer Bag Photo' : 'Snap Outer Waybill Photo'}
-            compact
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <PddPhotoCaptureButton
+              folder={`bag-${manifest.package.id}`}
+              photos={
+                manifest.package.outerPhotoPath
+                  ? [{ path: manifest.package.outerPhotoPath, url: manifest.package.outerPhotoUrl || '' }]
+                  : []
+              }
+              onUploaded={(p) => onSaveOuterPhoto(p.path)}
+              label={manifest.package.outerPhotoPath ? 'Retake Outer Bag Photo' : 'Snap Outer Waybill Photo'}
+              compact
+            />
+            {!isShopee && (
+              <PddStickerScanButton
+                onScanSticker={onScanOuterSticker}
+                size="sm"
+                label="Read Sticker (Load Boxes)"
+                className="h-9 bg-indigo-600 hover:bg-indigo-700 text-xs font-semibold"
+              />
+            )}
+          </div>
         </CardContent>
       </Card>
 
@@ -189,11 +202,19 @@ export function PddBagManifestView({
             <AlertTriangle className="w-8 h-8 mx-auto text-amber-500" />
             <p className="text-sm font-semibold">No China parcels linked to this PH bag yet.</p>
             <p className="text-xs text-muted-foreground">
-              Scan an inner China box barcode above or tap below to pick an open China order.
+              Snap the outer J&amp;T sticker to auto-load all China boxes printed on it, or scan an inner box below.
             </p>
-            <Button type="button" onClick={onOpenBind} className="h-11 bg-indigo-600 hover:bg-indigo-700">
-              <Link2 className="w-4 h-4 mr-2" /> Link China Box / Open PO
-            </Button>
+            <div className="flex flex-wrap justify-center gap-2">
+              {!isShopee && (
+                <PddStickerScanButton
+                  onScanSticker={onScanOuterSticker}
+                  className="h-11 bg-indigo-600 hover:bg-indigo-700 font-semibold"
+                />
+              )}
+              <Button type="button" variant={isShopee ? 'default' : 'outline'} onClick={onOpenBind} className="h-11">
+                <Link2 className="w-4 h-4 mr-2" /> Link China Box / Open PO
+              </Button>
+            </div>
           </CardContent>
         </Card>
       ) : (

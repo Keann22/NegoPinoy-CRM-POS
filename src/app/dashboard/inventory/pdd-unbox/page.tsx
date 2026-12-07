@@ -52,6 +52,7 @@ export default function PddUnboxPage() {
     addUnlinkedProduct,
     receiveSplitBagItem,
     receiveOntoOpenPo,
+    scanOuterSticker,
   } = usePddUnbox();
 
   const [waybillInput, setWaybillInput] = useState('');
@@ -219,6 +220,7 @@ export default function PddUnboxPage() {
           }}
           onSubmitInnerCode={handleInnerScan}
           onSaveOuterPhoto={saveOuterPhoto}
+          onScanOuterSticker={scanOuterSticker}
           onReconcileItem={reconcileItem}
           onCompleteBag={handleComplete}
           onTransferTo3c={transferBagTo3c}

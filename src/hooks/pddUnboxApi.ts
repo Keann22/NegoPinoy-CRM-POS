@@ -112,6 +112,22 @@ export async function searchBindablePosApi(q: string) {
   return data.bindablePos || [];
 }
 
+export interface OuterStickerScanResult {
+  outerPhotoPath: string;
+  detectedCodes: string[];
+  linkedCount: number;
+  alreadyInBagCount: number;
+  unmatchedCodes: string[];
+  skippedMessages: string[];
+}
+
+export async function scanOuterStickerApi(packageId: string, imageBase64: string) {
+  return postUnboxAction<OuterStickerScanResult>(
+    { action: 'scan_outer_sticker', packageId, imageBase64 },
+    'Failed to read outer bag sticker'
+  );
+}
+
 export async function fetchUnboxOverviewApi() {
   const res = await fetch('/api/inventory/pdd/unbox', { cache: 'no-store' });
   const data = await res.json();
