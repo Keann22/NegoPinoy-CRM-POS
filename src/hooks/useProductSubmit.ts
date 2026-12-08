@@ -2,8 +2,8 @@ import { useToast } from '@/hooks/use-toast';
 import { useSupabase } from '@/lib/supabase/hooks';
 import { useUserProfile } from '@/hooks/useUserProfile';
 import { canManagePricesFor } from '@/hooks/useRoleCheck';
-import { recordGuardianMemory } from '@/lib/services/inventory/inventory-guardian-memory-service';
 import { buildSpecsDbFields, mergeFamilyAndVariantSpecs, normalizeProductSpecs, variantSpecsAfterFamilyChange } from '@/lib/product-specs';
+import { findSuspiciousProductStockEntries, productStockWarningSignature, type ProductStockCheckEntry, type ProductStockWarning } from '@/lib/product-stock-guard';
 import type { FormattedProduct } from '@/types';
 import type { ProductFormValues, CreateProps, EditProps } from './useProductForm';
 
@@ -15,6 +15,23 @@ function triggerImageEmbeddingSync(productIds: string[]) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ productIds: unique }),
   }).catch((err) => console.warn('Background image embedding sync failed:', err));
+}
+
+async function initNewProductsShelfStock(productIds: string[], actorName: string) {
+  const unique = Array.from(new Set(productIds.filter(Boolean)));
+  if (unique.length === 0) return;
+  try {
+    const res = await fetch('/api/products/start-shelf-stock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ productIds: unique, actorName }),
+    });
+    if (!res.ok) {
+      console.warn('Starting shelf stock call failed:', res.status);
+    }
+  } catch (err) {
+    console.warn('Starting shelf stock call failed:', err);
+  }
 }
 
 export async function uploadImages(supabase: any, files: File[]): Promise<string[]> {
@@ -39,29 +56,36 @@ export async function deleteImages(supabase: any, urls: string[]): Promise<void>
 export function useProductSubmit({
   isEdit,
   displayProduct,
+  initialShelfStock,
+  isLoadingShelfStock,
   setOpen,
   existingImages,
   variantExistingImages,
   variantNewImages,
   props,
-  form
+  form,
+  setStockConfirmWarnings,
 }: {
   isEdit: boolean;
   displayProduct: FormattedProduct | null;
+  initialShelfStock: number | null;
+  isLoadingShelfStock: boolean;
   setOpen: (open: boolean) => void;
   existingImages: string[];
   variantExistingImages: Record<string, string[]>;
   variantNewImages: Record<string, File[]>;
   props: CreateProps | EditProps;
   form: any;
+  setStockConfirmWarnings: (warnings: ProductStockWarning[]) => void;
 }) {
   const supabase = useSupabase();
   const { toast } = useToast();
   const { userProfile } = useUserProfile();
   const actorName = userProfile ? `${userProfile.firstName} ${userProfile.lastName}`.trim() : 'Staff';
 
-  async function onSubmit(values: ProductFormValues) {
+  async function submitProduct(values: ProductFormValues, confirmedSignature?: string) {
     if (!supabase) return;
+    if (isEdit && isLoadingShelfStock) return;
 
     const canManageProducts = userProfile?.roles?.some(r => ['Admin', 'Owner', 'Inventory'].includes(r));
     if (!canManageProducts) {
@@ -88,7 +112,12 @@ export function useProductSubmit({
     }
 
     // Stock may stay negative if it already was, but can't be typed in as negative.
-    const stockUntouched = isEdit && values.quantityOnHand === displayProduct?.quantityOnHand;
+    const resolvedInitialShelfStock = initialShelfStock ?? (
+      displayProduct?.shelf_stock != null
+        ? Math.max(0, Number(displayProduct.shelf_stock))
+        : Math.max(0, Number(displayProduct?.quantityOnHand ?? 0))
+    );
+    const stockUntouched = isEdit && values.quantityOnHand === resolvedInitialShelfStock;
     if ((values.quantityOnHand ?? 0) < 0 && !stockUntouched) {
       form.setError('quantityOnHand', { type: 'manual', message: 'Stock cannot be set below 0.' });
       return;
@@ -122,6 +151,33 @@ export function useProductSubmit({
       }
     }
 
+    const hasNoChildren = !displayProduct?.children || displayProduct.children.length === 0;
+    const editStockChanged = isEdit && Boolean(displayProduct) && hasNoChildren
+      && typeof values.quantityOnHand === 'number' && values.quantityOnHand !== resolvedInitialShelfStock;
+
+    const stockEntriesToCheck: ProductStockCheckEntry[] = [];
+    if (isEdit) {
+      if (editStockChanged) {
+        stockEntriesToCheck.push({ label: values.name, stock: values.quantityOnHand ?? 0, sellingPrice: values.sellingPrice });
+      }
+      for (const v of values.variations || []) {
+        stockEntriesToCheck.push({ label: `${values.name} - ${v.nameSuffix}`, stock: v.quantityOnHand, sellingPrice: v.sellingPrice });
+      }
+    } else if (values.hasVariations && values.variations && values.variations.length > 0) {
+      for (const v of values.variations) {
+        stockEntriesToCheck.push({ label: `${values.name} - ${v.nameSuffix}`, stock: v.quantityOnHand, sellingPrice: v.sellingPrice });
+      }
+    } else {
+      stockEntriesToCheck.push({ label: values.name, stock: values.quantityOnHand ?? 0, sellingPrice: values.sellingPrice });
+    }
+
+    const stockWarnings = findSuspiciousProductStockEntries(stockEntriesToCheck);
+    if (stockWarnings.length > 0 && productStockWarningSignature(stockWarnings) !== confirmedSignature) {
+      setStockConfirmWarnings(stockWarnings);
+      return;
+    }
+    setStockConfirmWarnings([]);
+
     setOpen(false);
     toast({ title: isEdit ? 'Updating Product...' : 'Adding Product...', description: `"${values.name}" is being ${isEdit ? 'updated' : 'added'}.` });
 
@@ -143,10 +199,9 @@ export function useProductSubmit({
           idsToSyncForEmbeddings.push(displayProduct.id);
         }
 
-        const hasNoChildren = !displayProduct.children || displayProduct.children.length === 0;
         let handoverNote = '';
         let handoverFailed = '';
-        const stockChanged = hasNoChildren && typeof quantityOnHand === 'number' && quantityOnHand !== displayProduct.quantityOnHand;
+        const stockChanged = editStockChanged;
 
         // Prices are only written by price managers, and every change is logged.
         const newPrices: Record<string, any> = {
@@ -174,7 +229,6 @@ export function useProductSubmit({
           images: uploadedImageUrls, supplier_pricing: supplierPricing || [],
           assembly_recipe: assemblyRecipe || [],
           ...(effectiveSupplierId ? { supplier_id: effectiveSupplierId } : {}),
-          ...(stockChanged ? { stock_level: quantityOnHand } : {}),
           ...(displayProduct.parent_id && core.name !== displayProduct.name ? { variant_name: core.name } : {}),
         }).eq('id', displayProduct.id);
         if (error) throw error;
@@ -211,26 +265,21 @@ export function useProductSubmit({
         }
 
         if (stockChanged) {
-          const delta = (quantityOnHand || 0) - (displayProduct.quantityOnHand || 0);
-          await supabase.from('inventory_movements').insert({
-            product_id: displayProduct.id,
-            quantity_change: delta,
-            movement_type: 'adjustment',
-            timestamp: new Date().toISOString(),
-            reason: `Manual Physical Stock Update: ${(displayProduct.quantityOnHand ?? 0)} -> ${quantityOnHand} by ${actorName}`,
-            unit_cost: displayProduct.initial_unit_cost || 0
+          const stockRes = await fetch('/api/inventory/procurement/edit-unallocated-stock', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              productId: displayProduct.id,
+              newUnallocatedStock: quantityOnHand ?? 0,
+              reasonCode: 'Product Edit',
+              notes: `Updated via Product Edit screen (${resolvedInitialShelfStock} -> ${quantityOnHand ?? 0})`,
+              actorName,
+            }),
           });
-
-          await recordGuardianMemory(supabase, {
-            productId: displayProduct.id,
-            actionType: 'physical_count_audit',
-            physicalCount: quantityOnHand,
-            systemStockBefore: displayProduct.quantityOnHand ?? 0,
-            systemStockAfter: quantityOnHand,
-            discrepancy: delta,
-            actorName: actorName,
-            notes: `Verified via Product Edit screen (${actorName})`
-          });
+          if (!stockRes.ok) {
+            const errBody = await stockRes.json().catch(() => ({}));
+            throw new Error(errBody.error || 'Failed to update shelf stock');
+          }
         }
 
         if (removedImageUrls.length > 0) await deleteImages(supabase, removedImageUrls);
@@ -283,6 +332,9 @@ export function useProductSubmit({
             }
           }
 
+          // Record starting shelf_stock for new variations before handover moves parent pieces.
+          await initNewProductsShelfStock(newVariantIds, actorName);
+
           // First variations on a plain product: it becomes a parent, so its
           // open orders, purchases and stock move to the chosen variation.
           if (hasNoChildren) {
@@ -296,7 +348,7 @@ export function useProductSubmit({
             const moved = await res.json().catch(() => ({}));
             if (!res.ok) {
               handoverFailed = `Variations were added, but open orders and stock are still on "${core.name}" (${moved.error || 'unknown error'}). Ask an admin to move them.`;
-            } else if (moved.orderLines || moved.purchaseLines || moved.stock) {
+            } else if (moved.orderLines || moved.purchaseLines || moved.stock || moved.shelfStock) {
               handoverNote = ` Moved ${moved.orderLines} open order line(s), ${moved.purchaseLines} purchase line(s) and stock ${moved.stock} to "${target.nameSuffix}".`;
             }
           }
@@ -316,6 +368,7 @@ export function useProductSubmit({
 
         let parentProductId: string | null = null;
         const createdIdsForEmbeddings: string[] = [];
+        const createdProductIds: string[] = [];
         if (values.hasVariations && variations && variations.length > 0) {
           const { data: parent, error: pErr } = await supabase.from('products').insert({
             name: core.name, sku: finalSku, shelf_location: core.shelfLocation || null,
@@ -326,6 +379,7 @@ export function useProductSubmit({
           }).select().single();
           if (pErr) throw pErr;
           parentProductId = parent.id;
+          createdProductIds.push(parent.id);
           if (uploadedImageUrls.length > 0) createdIdsForEmbeddings.push(parent.id);
           (props as CreateProps).onProductAdded?.({ id: parent.id, name: core.name });
         }
@@ -355,6 +409,7 @@ export function useProductSubmit({
             supplier_pricing: supplierPricing || [], stock_level: p.quantityOnHand, images: varImages,
           }).select().single();
           if (insErr) throw insErr;
+          createdProductIds.push(newProduct.id);
           if (varImages.length > 0) createdIdsForEmbeddings.push(newProduct.id);
 
           if (i === 0 && !parentProductId) (props as CreateProps).onProductAdded?.({ id: newProduct.id, name: p.name });
@@ -365,6 +420,7 @@ export function useProductSubmit({
           }
         }
 
+        await initNewProductsShelfStock(createdProductIds, actorName);
         triggerImageEmbeddingSync(createdIdsForEmbeddings);
         toast({ title: 'Product Added', description: `${productsToCreate.length > 1 ? `${productsToCreate.length} variations` : core.name} successfully added.` });
         form.reset();
@@ -376,5 +432,7 @@ export function useProductSubmit({
     }
   }
 
-  return { onSubmit };
+  const onSubmit = (values: ProductFormValues) => submitProduct(values);
+
+  return { onSubmit, submitWithStockConfirmation: submitProduct };
 }

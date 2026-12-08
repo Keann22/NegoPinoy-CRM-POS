@@ -1,8 +1,9 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import stringSimilarity from 'string-similarity';
 import { useSupabase, useUser } from '@/lib/supabase/hooks';
 import { useUserProfile } from '@/hooks/useUserProfile';
 import { canManagePricesFor } from '@/hooks/useRoleCheck';
+import { productStockWarningSignature, type ProductStockWarning } from '@/lib/product-stock-guard';
 import type { FormattedProduct } from '@/types';
 import { useProductFormSetup, type Supplier, type ProductDialogProps, type EditProps, type CreateProps, type SimilarProductWarning, type DuplicateMatch } from './useProductForm';
 export * from './useProductForm';
@@ -93,6 +94,16 @@ export function useProductDialog(props: ProductDialogProps) {
   const { form, supplierFields, appendSupplier, removeSupplier, variationFields, appendVariation, removeVariation, recipeFields, appendRecipe, removeRecipe, hasVariations, nameValue } = useProductFormSetup();
   const [duplicateMatch, setDuplicateMatch] = useState<DuplicateMatch | null>(null);
   const [overrideSimilarDuplicate, setOverrideSimilarDuplicate] = useState(false);
+  const [stockConfirmWarnings, setStockConfirmWarnings] = useState<ProductStockWarning[]>([]);
+  const [loadedShelfStock, setLoadedShelfStock] = useState<number | null>(null);
+  const [isLoadingShelfStock, setIsLoadingShelfStock] = useState(false);
+
+  const watchedQty = form.watch('quantityOnHand');
+  const watchedPrice = form.watch('sellingPrice');
+  const watchedVariations = form.watch('variations');
+  useEffect(() => {
+    setStockConfirmWarnings([]);
+  }, [open, nameValue, watchedQty, watchedPrice, hasVariations, watchedVariations]);
 
   useEffect(() => {
     setOverrideSimilarDuplicate(false);
@@ -184,7 +195,9 @@ export function useProductDialog(props: ProductDialogProps) {
           installmentPrice: displayProduct.installment_price ?? undefined,
           adsPrice: (displayProduct as any).ads_price ?? undefined,
           livePrice: (displayProduct as any).live_price ?? undefined,
-          quantityOnHand: displayProduct.quantityOnHand ?? 0,
+          quantityOnHand: displayProduct.shelf_stock != null
+            ? Math.max(0, Number(displayProduct.shelf_stock))
+            : Math.max(0, Number(displayProduct.quantityOnHand ?? 0)),
           supplierPricing: displayProduct.supplierPricing || [],
           variations: [],
           assemblyRecipe: displayProduct.assembly_recipe || [],
@@ -213,16 +226,74 @@ export function useProductDialog(props: ProductDialogProps) {
     }
   }, [open]);
 
-  const { onSubmit } = useProductSubmit({
+  useEffect(() => {
+    if (!open || !isEdit || !displayProduct || displayProduct.children?.length) {
+      setLoadedShelfStock(null);
+      setIsLoadingShelfStock(false);
+      return;
+    }
+
+    if (displayProduct.shelf_stock != null) {
+      setLoadedShelfStock(Math.max(0, Number(displayProduct.shelf_stock)));
+      setIsLoadingShelfStock(false);
+      return;
+    }
+
+    // Product has no stored shelf_stock yet: fetch the exact same fallback number
+    // shown on other screens (max(0, stock_level + unpicked)), not raw free-to-sell.
+    let cancelled = false;
+    setLoadedShelfStock(null);
+    setIsLoadingShelfStock(true);
+
+    (async () => {
+      try {
+        const res = await fetch(`/api/inventory/unallocated-stock?productId=${displayProduct.id}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || 'Failed to load shelf stock');
+        if (cancelled) return;
+        const shelf = Number(data?.item?.unallocatedStock);
+        if (Number.isFinite(shelf)) {
+          setLoadedShelfStock(shelf);
+          form.setValue('quantityOnHand', shelf, { shouldDirty: false });
+          return;
+        }
+        throw new Error('Invalid shelf stock response');
+      } catch {
+        if (cancelled) return;
+        const fallback = Math.max(0, Number(displayProduct.quantityOnHand ?? 0) + Number(displayProduct.reservedStock ?? 0));
+        setLoadedShelfStock(fallback);
+        form.setValue('quantityOnHand', fallback, { shouldDirty: false });
+      } finally {
+        if (!cancelled) setIsLoadingShelfStock(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isEdit, displayProduct?.id, displayProduct?.shelf_stock, displayProduct?.children?.length, displayProduct?.quantityOnHand, displayProduct?.reservedStock, form]);
+
+  const { onSubmit, submitWithStockConfirmation } = useProductSubmit({
     isEdit,
     displayProduct,
+    initialShelfStock: loadedShelfStock,
+    isLoadingShelfStock,
     setOpen,
     existingImages,
     variantExistingImages,
     variantNewImages,
     props,
-    form
+    form,
+    setStockConfirmWarnings,
   });
+
+  const dismissStockWarnings = useCallback(() => setStockConfirmWarnings([]), []);
+  const confirmAndSubmitStock = useCallback(() => {
+    if ((!isEdit && isDuplicateBlocked) || isLoadingShelfStock) return;
+    const confirmedSignature = productStockWarningSignature(stockConfirmWarnings);
+    setStockConfirmWarnings([]);
+    return form.handleSubmit((values) => submitWithStockConfirmation(values, confirmedSignature))();
+  }, [form, submitWithStockConfirmation, stockConfirmWarnings, isEdit, isDuplicateBlocked, isLoadingShelfStock]);
 
   return {
     isEdit,
@@ -265,6 +336,10 @@ export function useProductDialog(props: ProductDialogProps) {
     appendRecipe,
     removeRecipe,
     hasVariations,
-    onSubmit
+    onSubmit,
+    stockConfirmWarnings,
+    dismissStockWarnings,
+    confirmAndSubmitStock,
+    isLoadingShelfStock,
   };
 }

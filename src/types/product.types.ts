@@ -44,6 +44,7 @@ export type Product = {
   initial_unit_cost?: number;
   shelf_location?: string;
   stock_level?: number;
+  shelf_stock?: number | null;
   specs?: ProductSpecs | null;
   specs_updated_at?: string | null;
   specs_updated_by?: string | null;

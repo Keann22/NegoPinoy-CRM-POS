@@ -59,7 +59,11 @@ export function ProductDialog(props: ProductDialogProps) {
     appendRecipe,
     removeRecipe,
     hasVariations,
-    onSubmit
+    onSubmit,
+    stockConfirmWarnings,
+    dismissStockWarnings,
+    confirmAndSubmitStock,
+    isLoadingShelfStock,
   } = useProductDialog(props);
 
   const handleUseExisting = (product: { id: string; name: string }) => {
@@ -180,10 +184,13 @@ export function ProductDialog(props: ProductDialogProps) {
                   <p className="text-sm font-semibold">Inventory Stock</p>
                   <FormField control={form.control} name="quantityOnHand" render={({ field }) => (
                     <FormItem>
-                      <FormLabel>Physical Stock Quantity (Available)</FormLabel>
+                      <FormLabel>Shelf Stock (Unallocated, ready to pick)</FormLabel>
                       <FormControl>
-                        <Input type="number" placeholder="0" {...field} />
+                        <Input type="number" placeholder="0" disabled={isLoadingShelfStock} {...field} />
                       </FormControl>
+                      {isLoadingShelfStock && (
+                        <p className="text-xs text-muted-foreground">Loading current shelf stock...</p>
+                      )}
                       <FormMessage />
                     </FormItem>
                   )} />
@@ -264,7 +271,7 @@ export function ProductDialog(props: ProductDialogProps) {
                     <ProductPricingFields form={form} locked={false} />
                   </div>
                   <FormField control={form.control} name="quantityOnHand" render={({ field }) => (
-                    <FormItem><FormLabel>Initial Stock</FormLabel><FormControl><Input type="number" placeholder="120" {...field} /></FormControl><FormMessage /></FormItem>
+                    <FormItem><FormLabel>Initial Stock</FormLabel><FormControl><Input type="number" placeholder="0" {...field} /></FormControl><FormMessage /></FormItem>
                   )} />
                 </div>
               )}
@@ -283,11 +290,35 @@ export function ProductDialog(props: ProductDialogProps) {
               />
             </div>
 
+            {stockConfirmWarnings.length > 0 && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 space-y-2">
+                <p className="font-semibold">Double-check stock quantity before saving</p>
+                <ul className="list-disc pl-5 space-y-1 text-xs">
+                  {stockConfirmWarnings.map((w, idx) => (
+                    <li key={`${w.label}-${idx}`}>{w.reason}</li>
+                  ))}
+                </ul>
+                <div className="flex justify-end gap-2 pt-1">
+                  <Button type="button" variant="outline" size="sm" onClick={dismissStockWarnings} disabled={form.formState.isSubmitting}>
+                    Go back &amp; edit
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={confirmAndSubmitStock}
+                    disabled={form.formState.isSubmitting || (!isEdit && isDuplicateBlocked) || isLoadingShelfStock}
+                  >
+                    Yes, save anyway
+                  </Button>
+                </div>
+              </div>
+            )}
+
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
               <Button
                 type="submit"
-                disabled={form.formState.isSubmitting || (!isEdit && isDuplicateBlocked)}
+                disabled={form.formState.isSubmitting || (!isEdit && isDuplicateBlocked) || isLoadingShelfStock}
               >
                 {isEdit ? 'Save Changes' : 'Save Product'}
               </Button>

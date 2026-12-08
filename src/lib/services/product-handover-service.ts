@@ -1,5 +1,7 @@
 import { SupabaseClient } from '@supabase/supabase-js';
 import { ALL_OPEN_STATUSES } from './procurement-service';
+import { getUnpickedQtyForProduct, shelfNumberOf } from './inventory/shelf-stock-service';
+import { changeShelfStock, startShelfStockForNewProducts } from './inventory/shelf-stock-ledger';
 
 // When a plain product gets its first variants it becomes a parent, which is
 // never sold or bought directly. Anything still open on it (orders, incoming
@@ -54,9 +56,36 @@ export async function moveProductHistory(
   toId: string,
   actorName: string,
 ) {
-  const { data: to, error: toErr } = await supabase.from('products').select('id, parent_id').eq('id', toId).single();
+  const { data: to, error: toErr } = await supabase
+    .from('products')
+    .select('id, parent_id, shelf_stock')
+    .eq('id', toId)
+    .single();
   if (toErr) throw toErr;
   if (to.parent_id !== fromId) throw new Error('Target must be a variant of this product.');
+
+  const { data: fromProd, error: fromErr } = await supabase
+    .from('products')
+    .select('id, stock_level, shelf_stock')
+    .eq('id', fromId)
+    .single();
+  if (fromErr) throw fromErr;
+
+  // Read the main product's shelf number BEFORE any orders move, using the same
+  // fallback as the screens if it has none stored yet.
+  const preOrderStored = fromProd.shelf_stock != null ? Number(fromProd.shelf_stock) : 0;
+  const fromShelfBefore = fromProd.shelf_stock != null
+    ? Number(fromProd.shelf_stock)
+    : shelfNumberOf(fromProd, (await getUnpickedQtyForProduct(supabase, fromId)).qty);
+
+  // Safety net: if the variation has no stored shelf_stock yet, record its own
+  // starting number before orders or parent stock move onto it.
+  if (to.shelf_stock == null) {
+    await startShelfStockForNewProducts(supabase, [toId], {
+      actorName,
+      reason: 'Initial shelf stock for new variation',
+    });
+  }
 
   const orders = await openOrderItems(supabase, fromId);
   const movedOrderIds = Array.from(new Set(orders.map((o: any) => o.order_id)));
@@ -83,6 +112,23 @@ export async function moveProductHistory(
       .in('id', purchases.map((p: any) => p.id)).eq('product_id', fromId);
     if (error) throw error;
   }
+
+  // If any Picked orders moved, DB triggers (trg_shelf_sync_order_items) put
+  // their pieces back on fromId and picked them off toId. Compensate so fromId
+  // ends at 0 and toId receives the full pre-handover shelf count.
+  let triggerPutBack = 0;
+  if (orders.length > 0) {
+    const { data: afterFrom, error: afterErr } = await supabase
+      .from('products')
+      .select('shelf_stock')
+      .eq('id', fromId)
+      .single();
+    if (afterErr) throw afterErr;
+    const postOrderStored = afterFrom?.shelf_stock != null ? Number(afterFrom.shelf_stock) : 0;
+    triggerPutBack = postOrderStored - preOrderStored;
+  }
+  const shelfToMove = fromShelfBefore + triggerPutBack;
+  const reason = `Variants added: open orders, purchases and stock moved to variant by ${actorName}`;
 
   // Stock: move each warehouse row, then settle any gap (products with no
   // warehouse rows, or rows that don't add up) with increment_stock, so the
@@ -111,7 +157,6 @@ export async function moveProductHistory(
       if (e) throw e;
     }
 
-    const reason = `Variants added: open orders, purchases and stock moved to variant by ${actorName}`;
     const { error: mvErr } = await supabase.from('inventory_movements').insert([
       { product_id: fromId, quantity_change: -fromStock, movement_type: 'adjustment', reason, performed_by_name: actorName },
       { product_id: toId, quantity_change: fromStock, movement_type: 'adjustment', reason, performed_by_name: actorName },
@@ -119,5 +164,23 @@ export async function moveProductHistory(
     if (mvErr) throw mvErr;
   }
 
-  return { orderLines: orders.length, purchaseLines: purchases.length, stock: fromStock };
+  // Move shelf_stock as logged corrections even when stock_level is 0.
+  if (shelfToMove !== 0) {
+    await changeShelfStock(supabase, {
+      productId: fromId,
+      qty: -shelfToMove,
+      event: 'correction',
+      reason,
+      actorName,
+    });
+    await changeShelfStock(supabase, {
+      productId: toId,
+      qty: shelfToMove,
+      event: 'correction',
+      reason,
+      actorName,
+    });
+  }
+
+  return { orderLines: orders.length, purchaseLines: purchases.length, stock: fromStock, shelfStock: fromShelfBefore };
 }

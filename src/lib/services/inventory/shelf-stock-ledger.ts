@@ -1,4 +1,5 @@
 import { SupabaseClient } from '@supabase/supabase-js';
+import { getUnpickedQtyForProduct, shelfNumberOf } from './shelf-stock-service';
 
 /*
  * STORED SHELF STOCK (planned, step 1 of the rollout — not used by any screen yet)
@@ -73,4 +74,46 @@ export async function setShelfStock(
   });
   if (error) throw error;
   return Number(data) || 0;
+}
+
+/**
+ * Records the starting shelf_stock as a logged 'start' movement for newly created
+ * products/variations that have no stored shelf_stock yet (shelf_stock IS NULL).
+ * Bundles hold no stock and are skipped.
+ */
+export async function startShelfStockForNewProducts(
+  supabase: SupabaseClient,
+  productIds: string[],
+  opts: { actorName?: string; reason?: string } = {}
+): Promise<number> {
+  const uniqueIds = Array.from(new Set(productIds.filter((id) => typeof id === 'string' && id.trim().length > 0)));
+  if (uniqueIds.length === 0) return 0;
+
+  const { data: products, error } = await supabase
+    .from('products')
+    .select('id, stock_level, shelf_stock, assembly_recipe')
+    .in('id', uniqueIds)
+    .is('shelf_stock', null);
+
+  if (error) throw error;
+
+  let started = 0;
+  for (const p of products || []) {
+    if (Array.isArray(p.assembly_recipe) && p.assembly_recipe.length > 0) continue;
+    const unpicked = await getUnpickedQtyForProduct(supabase, p.id);
+    const startValue = shelfNumberOf(p, unpicked.qty);
+
+    const { error: rpcErr } = await supabase.rpc('set_shelf_stock', {
+      p_product_id: p.id,
+      p_count: Math.round(startValue),
+      p_event: 'start',
+      p_source_ref: `start:${p.id}`,
+      p_reason: opts.reason ?? 'Initial shelf stock for new product',
+      p_actor: opts.actorName ?? null,
+    });
+    if (rpcErr) throw rpcErr;
+    started += 1;
+  }
+
+  return started;
 }
