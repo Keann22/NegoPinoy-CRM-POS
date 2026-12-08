@@ -330,7 +330,10 @@ export interface RtsDecisionPrompt {
   customerName: string;
   salesPersonName: string | null;
   items: string;
+  /** When the parcel was logged as arrived, else when the case was opened. */
   loggedAt: string;
+  /** True only when staff logged the parcel in their hands (arrived_at). */
+  arrived: boolean;
   waitingCustomerAt: string | null;
   escalated: boolean;
   /** Only some boxes came back: resend needs a shipping-fee choice. */

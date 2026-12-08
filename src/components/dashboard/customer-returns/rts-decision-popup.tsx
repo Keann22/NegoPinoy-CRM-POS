@@ -100,7 +100,9 @@ export function RtsDecisionPopup() {
                 {p.partial && <p className="text-xs font-medium text-sky-700">Only {p.boxNames || 'part of the order'} came back; the rest was delivered.</p>}
                 <p className="text-xs text-muted-foreground break-words">{p.items}</p>
                 <p className="text-xs text-muted-foreground">
-                  Back since {phTime(p.loggedAt)}{p.salesPersonName ? ` · agent ${p.salesPersonName}` : ''}
+                  {p.arrived ? 'Back since' : 'Case opened'} {phTime(p.loggedAt)}
+                  {p.arrived ? '' : ' · parcel not logged as arrived yet'}
+                  {p.salesPersonName ? ` · agent ${p.salesPersonName}` : ''}
                   {p.waitingCustomerAt ? ` · waiting for the customer since ${phTime(p.waitingCustomerAt)}` : ''}
                 </p>
                 {p.escalated && <p className="text-xs font-semibold text-red-700">No answer for 3 days: owners, please decide.</p>}

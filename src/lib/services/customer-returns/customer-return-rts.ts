@@ -385,6 +385,7 @@ export async function listRtsPrompts(
       salesPersonName: r.orders?.customers?.assigned_agent_name || r.orders?.sales_person_name || null,
       items: (r.customer_return_items || []).map((i: any) => `${i.qty}× ${pieceLabel(i)}`).join(', '),
       loggedAt: r.arrived_at || r.created_at,
+      arrived: !!r.arrived_at,
       waitingCustomerAt: r.waiting_customer_at,
       escalated: isEscalated(r, now),
       partial: !!r.partial,
