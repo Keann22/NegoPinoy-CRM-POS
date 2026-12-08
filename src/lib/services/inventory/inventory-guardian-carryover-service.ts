@@ -1,6 +1,7 @@
 import { SupabaseClient } from '@supabase/supabase-js';
 import type { GuardianDailyProgress, CompletedDailyAuditItem } from '@/types';
 import { scoreShelfCount } from './count-match';
+import { fetchAllPages } from '../procurement-demand-service';
 
 const BASE_DAILY_TARGET = 5;
 const MAX_CARRYOVER = 15; // Cap carry-over so the daily queue never exceeds 20 items
@@ -11,6 +12,14 @@ export interface StaffIdentifier {
   email?: string;
   name?: string;
   userId?: string;
+}
+
+function isAlIdentifier(rawName: string, rawEmail: string): boolean {
+  return (
+    /\bal\b/i.test(rawName) ||
+    rawEmail.includes('alpinakacute') ||
+    rawEmail.includes('al_')
+  );
 }
 
 export function isAssignedAuditor(matcher?: StaffIdentifier): boolean {
@@ -31,7 +40,7 @@ export function isAssignedAuditor(matcher?: StaffIdentifier): boolean {
 
   return (
     rawName.includes('jas') || rawEmail.includes('jas') ||
-    rawName.includes('al') || rawEmail.includes('alpinakacute') ||
+    isAlIdentifier(rawName, rawEmail) ||
     rawName.includes('tess') || rawEmail.includes('tess')
   );
 }
@@ -51,7 +60,7 @@ export function resolveStaffDisplayName(matcher?: StaffIdentifier): string | und
   }
 
   if (rawName.includes('jas') || rawEmail.includes('jas')) return 'Jasmin';
-  if (rawName.includes('al') || rawEmail.includes('alpinakacute')) return 'Al';
+  if (isAlIdentifier(rawName, rawEmail)) return 'Al';
   if (rawName.includes('tess') || rawEmail.includes('tess')) return 'Tess';
 
   return undefined;
@@ -79,8 +88,8 @@ export function matchesStaff(
   const isJasmin = rawName.includes('jas') || rawEmail.includes('jas');
   if (isJasmin) return rawActor.includes('jas');
 
-  const isAl = rawName.includes('al') || rawEmail.includes('alpinakacute');
-  if (isAl) return rawActor.includes('al');
+  const isAl = isAlIdentifier(rawName, rawEmail);
+  if (isAl) return /\bal\b/i.test(rawActor);
 
   const isTess = rawName.includes('tess') || rawEmail.includes('tess');
   if (isTess) return rawActor.includes('tess');
@@ -92,6 +101,47 @@ export function matchesStaff(
   if (rawName && rawName.includes(rawActor)) return true;
 
   return false;
+}
+
+/**
+ * Pure carryover calculation across working days from startDate up to yesterday (< phTodayStr).
+ * Skips Sundays and, when skipClosedDays is true, days where no assigned auditor recorded any activity
+ * (e.g. warehouse closed / holidays).
+ */
+export function computeCarryOverFromAuditDates(
+  startDate: string,
+  phTodayStr: string,
+  staffAuditsByDate: Map<string, Set<string>>,
+  teamActiveDates: Set<string>,
+  skipClosedDays: boolean
+): number {
+  let carryOver = 0;
+  if (phTodayStr <= startDate) return 0;
+
+  const startMs = new Date(`${startDate}T00:00:00+08:00`).getTime();
+  const endMs = new Date(`${phTodayStr}T00:00:00+08:00`).getTime();
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+  for (let cursorMs = startMs; cursorMs < endMs; cursorMs += ONE_DAY_MS) {
+    const cursorPhDate = new Date(cursorMs + 8 * 60 * 60 * 1000);
+    const dayOfWeek = cursorPhDate.getUTCDay();
+
+    // Skip Sundays (rest day, no quota)
+    if (dayOfWeek === 0) continue;
+
+    const dateStr = cursorPhDate.toISOString().slice(0, 10);
+
+    // Skip holidays / closed days where zero assigned auditors recorded any audit/picker count
+    if (skipClosedDays && !teamActiveDates.has(dateStr)) continue;
+
+    const dayTarget = BASE_DAILY_TARGET + carryOver;
+    const completedCount = staffAuditsByDate.get(dateStr)?.size || 0;
+    const shortfall = Math.max(0, dayTarget - completedCount);
+
+    carryOver = Math.min(MAX_CARRYOVER, shortfall);
+  }
+
+  return carryOver;
 }
 
 /**
@@ -123,52 +173,48 @@ export async function computeGuardianDailyTarget(
 
     // Only query past days if today is after tracking start date
     if (phTodayStr > startDate) {
-      const { data: pastMemories, error } = await supabase
-        .from('inventory_guardian_memory')
-        .select('product_id, created_at, actor_name, actor_id')
-        .in('action_type', ['physical_count_audit', 'purchase_backfill'])
-        .gte('created_at', trackingStartUtc)
-        .lt('created_at', todayMidnightUtc);
-
-      if (error) {
-        console.error('Error querying past guardian memory for carryover:', error);
-      }
+      const pastMemories = await fetchAllPages<any>((from, to) =>
+        supabase
+          .from('inventory_guardian_memory')
+          .select('id, product_id, created_at, actor_name, actor_id')
+          .in('action_type', ['physical_count_audit', 'purchase_backfill'])
+          .gte('created_at', trackingStartUtc)
+          .lt('created_at', todayMidnightUtc)
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true })
+          .range(from, to)
+      );
 
       // Group unique products audited by Philippine date string
       const uniqueAuditsByDate = new Map<string, Set<string>>();
+      const teamActiveDates = new Set<string>();
 
       for (const m of (pastMemories || []) as any[]) {
         if (!m.product_id || !m.created_at) continue;
-        if (staffMatcher && !matchesStaff(m.actor_name, m.actor_id, staffMatcher)) continue;
 
         const auditPhDate = new Date(new Date(m.created_at).getTime() + 8 * 60 * 60 * 1000)
           .toISOString()
           .slice(0, 10);
+
+        if (isAssignedAuditor({ name: m.actor_name })) {
+          teamActiveDates.add(auditPhDate);
+        }
+
+        if (staffMatcher && !matchesStaff(m.actor_name, m.actor_id, staffMatcher)) continue;
+
         if (!uniqueAuditsByDate.has(auditPhDate)) {
           uniqueAuditsByDate.set(auditPhDate, new Set());
         }
         uniqueAuditsByDate.get(auditPhDate)!.add(m.product_id);
       }
 
-      // Walk day-by-day from startDate up to yesterday
-      const startMs = new Date(`${startDate}T00:00:00+08:00`).getTime();
-      const endMs = new Date(`${phTodayStr}T00:00:00+08:00`).getTime();
-      const ONE_DAY_MS = 24 * 60 * 60 * 1000;
-
-      for (let cursorMs = startMs; cursorMs < endMs; cursorMs += ONE_DAY_MS) {
-        const cursorPhDate = new Date(cursorMs + 8 * 60 * 60 * 1000);
-        const dayOfWeek = cursorPhDate.getUTCDay();
-
-        // Skip Sundays (rest day, no quota)
-        if (dayOfWeek === 0) continue;
-
-        const dateStr = cursorPhDate.toISOString().slice(0, 10);
-        const dayTarget = BASE_DAILY_TARGET + carryOver;
-        const completedCount = uniqueAuditsByDate.get(dateStr)?.size || 0;
-        const shortfall = Math.max(0, dayTarget - completedCount);
-
-        carryOver = Math.min(MAX_CARRYOVER, shortfall);
-      }
+      carryOver = computeCarryOverFromAuditDates(
+        startDate,
+        phTodayStr,
+        uniqueAuditsByDate,
+        teamActiveDates,
+        Boolean(staffMatcher)
+      );
     }
   } catch (err) {
     console.error('Error computing guardian carryover:', err);

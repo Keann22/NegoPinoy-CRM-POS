@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase/server';
+import { staffRolesOf } from '@/lib/auth/staff-roles';
 import {
   detectInventoryAnomalies,
   getGuardianDailyProgress,
@@ -7,6 +9,7 @@ import {
   backfillUnrecordedPurchase,
   markStockAsBorrowed
 } from '@/lib/services/inventory/inventory-guardian-service';
+import { partitionQueueForStaff } from '@/lib/services/inventory/guardian-queue-partition';
 
 export const dynamic = 'force-dynamic';
 
@@ -43,9 +46,17 @@ export async function GET(req: Request) {
     );
     const pendingAnomalies = allAnomalies.filter(a => !allAuditedSet.has(a.productId));
 
-    // Today's queue: if user's goal is met, queue is 0; otherwise provide up to remainingToday items
+    // Today's queue: if user's goal is met, queue is 0; otherwise partition disjointly per staff member
     const queueLimit = dailyProgress.isGoalMet ? 0 : dailyProgress.remainingToday;
-    const todayQueue = pendingAnomalies.slice(0, Math.max(queueLimit, 0));
+    const phDateStr = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const todayQueue = isReySpecialAssignment
+      ? pendingAnomalies.slice(0, Math.max(queueLimit, 0))
+      : partitionQueueForStaff(
+          pendingAnomalies,
+          dailyProgress.assignedStaffName,
+          phDateStr,
+          Math.max(queueLimit, 0)
+        );
 
     return NextResponse.json({
       success: true,
@@ -61,6 +72,18 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const sessionClient = await createSessionClient();
+    const { data: { user } } = await sessionClient.auth.getUser();
+    if (!user) {
+      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const roles = staffRolesOf(user);
+    // Credit the count to the logged-in account, never to a name the browser sends:
+    // daily progress and accuracy are scored per person (same name as useUserProfile).
+    const meta = (user.user_metadata || {}) as { first_name?: string; last_name?: string };
+    const actorName = `${meta.first_name || ''} ${meta.last_name || ''}`.trim() || 'Staff';
+    const actorId = user.id;
     const body = await req.json();
     const { action, payload } = body;
 
@@ -68,13 +91,31 @@ export async function POST(req: Request) {
       return NextResponse.json({ success: false, error: 'Missing action or payload parameters' }, { status: 400 });
     }
 
+    if (action === 'backfill_purchase') {
+      const isOwnerOrAdmin = roles.includes('owner') || roles.includes('admin');
+      if (!isOwnerOrAdmin) {
+        return NextResponse.json(
+          { success: false, error: 'Only Owner or Admin accounts can backfill purchases.' },
+          { status: 403 }
+        );
+      }
+    } else if (action === 'set_physical_count' || action === 'borrow_stock') {
+      const canAudit = ['owner', 'admin', 'inventory'].some((r) => roles.includes(r));
+      if (!canAudit) {
+        return NextResponse.json(
+          { success: false, error: 'Only Owner, Admin, and Inventory accounts can submit stock counts.' },
+          { status: 403 }
+        );
+      }
+    }
+
     if (action === 'set_physical_count') {
       const result = await applyPhysicalShelfCount(supabase, {
         productId: payload.productId,
         physicalShelfCount: Number(payload.physicalShelfCount),
         notes: payload.notes,
-        actorName: payload.actorName,
-        actorId: payload.actorId
+        actorName,
+        actorId
       });
       return NextResponse.json(result);
     }
@@ -86,8 +127,8 @@ export async function POST(req: Request) {
         unitCost: Number(payload.unitCost) || 0,
         supplierName: payload.supplierName,
         purchaseDate: payload.purchaseDate,
-        actorName: payload.actorName,
-        actorId: payload.actorId
+        actorName,
+        actorId
       });
       return NextResponse.json(result);
     }
@@ -98,8 +139,8 @@ export async function POST(req: Request) {
         quantity: Number(payload.quantity),
         orderId: payload.orderId,
         notes: payload.notes,
-        actorName: payload.actorName,
-        actorId: payload.actorId
+        actorName,
+        actorId
       });
       return NextResponse.json(result);
     }

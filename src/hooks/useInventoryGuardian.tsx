@@ -4,17 +4,9 @@ import { createContext, useContext, useState, useEffect, useCallback, useMemo, t
 import type { InventoryAnomaly, InventoryGuardianMemoryEntry, GuardianDailyProgress } from '@/types';
 import { useToast } from '@/hooks/use-toast';
 import { useUserProfile } from '@/hooks/useUserProfile';
-import { useRoleCheck } from '@/hooks/useRoleCheck';
 
 const SNOOZE_KEY = 'guardian_modal_snoozed_at';
 const SNOOZE_MS = 15 * 60 * 1000; // 15 minutes
-
-const EXCLUDED_GUARDIAN_EMAILS = new Set([
-  'cedric@gmail.com',
-  'cedrictimpug@gmail.com',
-  'rey.magbitangjr@gmail.com',
-  'duornos@gmail.com'
-]);
 
 export function isUserAllowedGuardian(email?: string, name?: string): boolean {
   if (!email && !name) return false;
@@ -35,7 +27,7 @@ export function isUserAllowedGuardian(email?: string, name?: string): boolean {
   // ONLY assigned inventory audit staff: Jas, Tess, and Al
   const isJas = rawEmail.includes('jas') || rawName.includes('jas');
   const isTess = rawEmail.includes('tess') || rawName.includes('tess');
-  const isAl = rawEmail.includes('alpinakacute') || rawName.includes('al') || rawEmail.includes('al_');
+  const isAl = rawEmail.includes('alpinakacute') || /\bal\b/i.test(rawName) || rawEmail.includes('al_');
 
   return isJas || isTess || isAl;
 }
@@ -182,7 +174,59 @@ export function InventoryGuardianProvider({ children }: { children: ReactNode })
         description: `Verified shelf count set to ${physicalShelfCount} (ledger stock: ${data.newStockLevel}).`
       });
 
+      const resolvedAnomaly =
+        allAnomalies.find(a => a.productId === productId) ||
+        anomalies.find(a => a.productId === productId);
+
       setAnomalies(prev => prev.filter(a => a.productId !== productId));
+      setAllAnomalies(prev => prev.filter(a => a.productId !== productId));
+      setDailyProgress(prev => {
+        if (!prev) return prev;
+        const alreadyCompleted = prev.completedItems.some(i => i.productId === productId);
+        const nextCompleted = alreadyCompleted ? prev.completedToday : prev.completedToday + 1;
+        const nextRemaining = Math.max(0, prev.target - nextCompleted);
+        const expectedShelf = resolvedAnomaly?.memoryContext?.expectedShelfCount;
+        const shelfDiff =
+          typeof expectedShelf === 'number'
+            ? physicalShelfCount - expectedShelf
+            : Number(data.discrepancy ?? 0);
+        const nextCounted = alreadyCompleted
+          ? (prev.countedToday ?? prev.completedToday)
+          : (prev.countedToday ?? prev.completedToday) + 1;
+        const nextMatched = alreadyCompleted
+          ? (prev.matchedToday ?? 0)
+          : (prev.matchedToday ?? 0) + (shelfDiff === 0 ? 1 : 0);
+        const nextAccuracy = nextCounted > 0 ? Math.round((nextMatched / nextCounted) * 100) : 0;
+
+        const nextCompletedItems = alreadyCompleted
+          ? prev.completedItems
+          : [
+              {
+                id: `local-${productId}-${Date.now()}`,
+                productId,
+                productName: resolvedAnomaly?.productName || 'Product',
+                actorName: userName,
+                actionType: 'physical_count_audit',
+                physicalCount: physicalShelfCount,
+                systemStockBefore: resolvedAnomaly?.currentStock ?? null,
+                systemStockAfter: data.newStockLevel ?? null,
+                discrepancy: shelfDiff,
+                timestamp: new Date().toISOString()
+              },
+              ...prev.completedItems
+            ];
+
+        return {
+          ...prev,
+          completedToday: nextCompleted,
+          remainingToday: nextRemaining,
+          isGoalMet: Boolean(prev.isRestDay) || nextCompleted >= prev.target,
+          countedToday: nextCounted,
+          matchedToday: nextMatched,
+          accuracyRateToday: nextAccuracy,
+          completedItems: nextCompletedItems
+        };
+      });
       return data;
     } catch (err: any) {
       toast({ variant: 'destructive', title: 'Update Failed', description: err.message });
@@ -210,6 +254,7 @@ export function InventoryGuardianProvider({ children }: { children: ReactNode })
       });
 
       setAnomalies(prev => prev.filter(a => a.productId !== productId));
+      setAllAnomalies(prev => prev.filter(a => a.productId !== productId));
       return data;
     } catch (err: any) {
       toast({ variant: 'destructive', title: 'Save Failed', description: err.message });
@@ -237,6 +282,7 @@ export function InventoryGuardianProvider({ children }: { children: ReactNode })
       });
 
       setAnomalies(prev => prev.filter(a => a.productId !== productId));
+      setAllAnomalies(prev => prev.filter(a => a.productId !== productId));
       return data;
     } catch (err: any) {
       toast({ variant: 'destructive', title: 'Tagging Failed', description: err.message });

@@ -8,10 +8,12 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useInventoryGuardian } from '@/hooks/useInventoryGuardian';
+import { useRoleCheck } from '@/hooks/useRoleCheck';
 import { InventoryGuardianMemoryTimeline } from './InventoryGuardianMemoryTimeline';
 import { InventoryGuardianDailyGoalCard, GoalCompletedModalView } from './InventoryGuardianDailyGoalCard';
 
 export function InventoryGuardianAlertModal() {
+  const { isManagement } = useRoleCheck();
   const {
     canAccess,
     anomalies,
@@ -105,7 +107,18 @@ export function InventoryGuardianAlertModal() {
     if (!shelfCountInput || isNaN(Number(shelfCountInput))) return;
     const count = Math.round(Number(shelfCountInput));
     if (count < 0) return;
-    if (count >= 500) {
+    if (count === 0) {
+      const hasExpectedStock =
+        (currentAnomaly.memoryContext?.expectedShelfCount ?? 0) > 0 ||
+        currentAnomaly.currentStock > 0;
+      if (hasExpectedStock) {
+        const confirmedZero = window.confirm(
+          `You entered 0 for "${currentAnomaly.productName}".\n\nThe system still expects stock on the shelf for this item. Please physically check the 3C/4A shelf before confirming 0.\n\nClick OK only if you personally checked the shelf and confirmed 0 pieces.`
+        );
+        if (!confirmedZero) return;
+      }
+    }
+    if (count >= 50) {
       const confirmed = window.confirm(
         `You entered ${count.toLocaleString()} pcs on the shelf for "${currentAnomaly.productName}".\n\nThat looks unusually high — please double-check this isn't a typo before saving.`
       );
@@ -253,13 +266,15 @@ export function InventoryGuardianAlertModal() {
 
         {/* 1-Click Fix Options */}
         <Tabs defaultValue="shelf_count" className="w-full">
-          <TabsList className="grid grid-cols-3 w-full">
+          <TabsList className={`grid ${isManagement ? 'grid-cols-3' : 'grid-cols-2'} w-full`}>
             <TabsTrigger value="shelf_count" className="text-xs flex items-center gap-1">
               <Package className="h-3.5 w-3.5" /> Set Shelf Count
             </TabsTrigger>
-            <TabsTrigger value="backfill" className="text-xs flex items-center gap-1">
-              <ShoppingBag className="h-3.5 w-3.5" /> Backfill Purchase
-            </TabsTrigger>
+            {isManagement && (
+              <TabsTrigger value="backfill" className="text-xs flex items-center gap-1">
+                <ShoppingBag className="h-3.5 w-3.5" /> Backfill Purchase
+              </TabsTrigger>
+            )}
             <TabsTrigger value="borrow" className="text-xs flex items-center gap-1">
               <ArrowRight className="h-3.5 w-3.5" /> Borrowed Stock
             </TabsTrigger>
@@ -293,46 +308,48 @@ export function InventoryGuardianAlertModal() {
             </form>
           </TabsContent>
 
-          {/* Tab 2: Backfill Purchase */}
-          <TabsContent value="backfill" className="space-y-3 pt-2">
-            <form onSubmit={handleBackfillSubmit} className="space-y-2.5">
-              <div className="grid grid-cols-2 gap-2">
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold">Quantity Purchased</label>
-                  <Input
-                    type="number"
-                    min="1"
-                    value={backfillQtyInput}
-                    onChange={e => setBackfillQtyInput(e.target.value)}
-                    required
-                    className="h-8 text-xs"
-                  />
+          {/* Tab 2: Backfill Purchase (Owner/Admin only) */}
+          {isManagement && (
+            <TabsContent value="backfill" className="space-y-3 pt-2">
+              <form onSubmit={handleBackfillSubmit} className="space-y-2.5">
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold">Quantity Purchased</label>
+                    <Input
+                      type="number"
+                      min="1"
+                      value={backfillQtyInput}
+                      onChange={e => setBackfillQtyInput(e.target.value)}
+                      required
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold">Unit Cost (₱)</label>
+                    <Input
+                      type="number"
+                      min="0"
+                      placeholder="0"
+                      value={backfillCostInput}
+                      onChange={e => setBackfillCostInput(e.target.value)}
+                      className="h-8 text-xs"
+                    />
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold">Unit Cost (₱)</label>
+                <div className="flex gap-2 pt-1">
                   <Input
-                    type="number"
-                    min="0"
-                    placeholder="0"
-                    value={backfillCostInput}
-                    onChange={e => setBackfillCostInput(e.target.value)}
-                    className="h-8 text-xs"
+                    placeholder="Supplier name (optional)"
+                    value={supplierInput}
+                    onChange={e => setSupplierInput(e.target.value)}
+                    className="h-9 text-xs"
                   />
+                  <Button type="submit" disabled={isSubmitting || !backfillQtyInput} className="h-9 shrink-0">
+                    {isSubmitting ? 'Saving...' : 'Record Purchase'}
+                  </Button>
                 </div>
-              </div>
-              <div className="flex gap-2 pt-1">
-                <Input
-                  placeholder="Supplier name (optional)"
-                  value={supplierInput}
-                  onChange={e => setSupplierInput(e.target.value)}
-                  className="h-9 text-xs"
-                />
-                <Button type="submit" disabled={isSubmitting || !backfillQtyInput} className="h-9 shrink-0">
-                  {isSubmitting ? 'Saving...' : 'Record Purchase'}
-                </Button>
-              </div>
-            </form>
-          </TabsContent>
+              </form>
+            </TabsContent>
+          )}
 
           {/* Tab 3: Borrow Stock */}
           <TabsContent value="borrow" className="space-y-3 pt-2">

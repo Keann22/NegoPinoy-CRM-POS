@@ -406,6 +406,14 @@ Total).
 - **What staff count is unallocated stock** (the Guardian asks three staff to
   count 5 products a day). So unallocated stock is the number the system keeps,
   and a count simply corrects it, one product at a time.
+- **Daily Guardian count fixes (2026-12-09):** `computeGuardianDailyTarget`
+  paginates past Supabase's 1,000-row cap and skips warehouse closed/holiday
+  days when no assigned auditor worked (keeping the quota at 5/day instead of
+  escalating to 20/day); products already confirmed at `0` on the shelf are
+  skipped for 7 days unless stock changes or a newer picker shortage is
+  reported; Jasmin, Al, and Tess receive disjoint 5-item daily slices; entering
+  `0` when the system still expects shelf stock prompts a blind confirmation
+  to check 3C/4A; and the `Backfill Purchase` tab is hidden from non-owners.
 - It goes **up** when goods are received (purchases) or a return arrives back.
 - It goes **down only when a picker picks the item** (taps Found).
 - Sales orders, edits and cancellations of **unpicked** items do not change it.

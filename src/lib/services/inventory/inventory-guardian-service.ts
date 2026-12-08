@@ -18,7 +18,12 @@ export { getProductGuardianMemory };
 import { fetchAllPages } from '../procurement-demand-service';
 
 // Statuses still waiting to be picked: one shared list (shelf-stock-service.ts).
-import { UNPICKED_STATUSES } from './shelf-stock-service';
+import { UNPICKED_STATUSES, shelfNumberOf } from './shelf-stock-service';
+import {
+  shouldSkipAuditedNegativeStock,
+  shouldSkipAuditedPickerIssue,
+  sortGuardianAnomalies
+} from './guardian-queue-partition';
 import { ADDED_AFTER_PICKING_NOTE } from '../order-issues-service';
 
 /**
@@ -31,8 +36,9 @@ export async function detectInventoryAnomalies(supabase: SupabaseClient): Promis
   const negativeProducts = await fetchAllPages<any>((from, to) =>
     supabase
       .from('products')
-      .select('id, name, sku, variant_name, stock_level')
+      .select('id, name, sku, variant_name, stock_level, shelf_stock')
       .lt('stock_level', 0)
+      .order('id', { ascending: true })
       .range(from, to)
   );
 
@@ -41,10 +47,11 @@ export async function detectInventoryAnomalies(supabase: SupabaseClient): Promis
   const allOpenIssues = await fetchAllPages<any>((from, to) =>
     supabase
       .from('order_issues')
-      .select('id, order_id, product_id, out_of_stock_qty, reported_by_name, created_at, products(name, sku, stock_level), order_issue_messages(message)')
+      .select('id, order_id, product_id, out_of_stock_qty, reported_by_name, created_at, products(name, sku, variant_name, stock_level, shelf_stock), order_issue_messages(message)')
       .eq('status', 'open')
       .eq('issue_type', 'order')
       .order('created_at', { ascending: false })
+      .order('id', { ascending: true })
       .range(from, to)
   );
 
@@ -174,20 +181,17 @@ export async function detectInventoryAnomalies(supabase: SupabaseClient): Promis
 
       const pMemories = memoryByProduct.get(prod.id) || [];
       const lastAudit = pMemories.find(m => m.actionType === 'physical_count_audit');
+      const expectedShelf = shelfNumberOf(prod, demand.qty);
       const memoryContext = {
         lastVerifiedCount: lastAudit?.physicalCount,
         lastVerifiedAt: lastAudit?.createdAt,
         lastVerifiedBy: lastAudit?.actorName,
+        expectedShelfCount: expectedShelf,
         repeatDiscrepancyCount: pMemories.length
       };
 
-      // If staff has physically audited this product within the past 24 hours,
-      // its physical count has already been verified on the shelf.
-      // Do not generate ghost negative stock anomalies asking staff to re-check it.
-      const isAuditedRecently = Boolean(
-        lastAudit?.createdAt && (Date.now() - new Date(lastAudit.createdAt).getTime()) < 24 * 60 * 60 * 1000
-      );
-      if (isAuditedRecently) {
+      // Skip items audited within 24h, or confirmed 0 within 7 days when shelf is still 0.
+      if (shouldSkipAuditedNegativeStock({ lastAudit, shelfStock: expectedShelf })) {
         continue;
       }
 
@@ -242,10 +246,16 @@ export async function detectInventoryAnomalies(supabase: SupabaseClient): Promis
   if (openIssues && openIssues.length > 0) {
     for (const issue of openIssues as any[]) {
       if (!issue.product_id) continue;
-      const pName = issue.products?.name || 'Unknown Product';
+      const baseName = issue.products?.name || 'Unknown Product';
+      const variantName = issue.products?.variant_name;
+      const pName =
+        variantName && !baseName.includes(variantName)
+          ? `${baseName} [${variantName}]`
+          : baseName;
       const stock = issue.products?.stock_level ?? 0;
 
-      // Deduplicate: only one floor-shortage alert per product, even with multiple open issues
+      // Deduplicate: only one floor-shortage alert per product, even with multiple open issues.
+      // Because openIssues is sorted created_at DESC, the first issue seen has the latest created_at.
       if (anomalies.some(a => a.productId === issue.product_id && a.type === 'picker_shortage')) {
         continue;
       }
@@ -253,17 +263,12 @@ export async function detectInventoryAnomalies(supabase: SupabaseClient): Promis
       const pMemories = memoryByProduct.get(issue.product_id) || [];
       const lastAudit = pMemories.find(m => m.actionType === 'physical_count_audit');
 
-      // A shelf count after this report already found stock: nothing left to count.
-      // The issue stays open until a picker picks it (the count posted a "please pick" note).
-      if (
-        lastAudit &&
-        typeof lastAudit.physicalCount === 'number' &&
-        lastAudit.physicalCount > 0 &&
-        issue.created_at &&
-        lastAudit.createdAt > issue.created_at
-      ) {
+      // Skip if stock > 0 was found after the issue, or if 0 was confirmed within 7 days after the issue.
+      if (shouldSkipAuditedPickerIssue({ lastAudit, latestIssueCreatedAt: issue.created_at })) {
         continue;
       }
+
+      const expectedShelf = shelfNumberOf(issue.products || {}, issue.out_of_stock_qty || 1);
 
       let title = `Floor Shortage Reported: ${pName}`;
       let description = `Picker ${issue.reported_by_name || 'Staff'} reported ${issue.out_of_stock_qty || 1} unit(s) missing for Order #${(issue.order_id || '').slice(0, 8).toUpperCase()}. System ledger currently shows ${stock}.`;
@@ -301,6 +306,7 @@ export async function detectInventoryAnomalies(supabase: SupabaseClient): Promis
           lastVerifiedCount: lastAudit?.physicalCount,
           lastVerifiedAt: lastAudit?.createdAt,
           lastVerifiedBy: lastAudit?.actorName,
+          expectedShelfCount: expectedShelf,
           repeatDiscrepancyCount: pMemories.length,
           hasMemoryConflict: hasConflict
         }
@@ -308,7 +314,7 @@ export async function detectInventoryAnomalies(supabase: SupabaseClient): Promis
     }
   }
 
-  return anomalies;
+  return sortGuardianAnomalies(anomalies);
 }
 
 export {
