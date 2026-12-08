@@ -14,7 +14,8 @@ export type OwnerTodoKey =
   | 'pdd_disputes'
   | 'pdd_missing_orders'
   | 'payment_audit'
-  | 'cash_box';
+  | 'cash_box'
+  | 'irregular_counts';
 
 export type OwnerUploadKind = 'gcash_statement' | 'spx_remittance';
 

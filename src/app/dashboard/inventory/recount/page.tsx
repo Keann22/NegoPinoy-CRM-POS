@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   ClipboardCheck,
@@ -9,6 +9,7 @@ import {
   TrendingUp,
   Target,
   ListFilter,
+  ShieldAlert,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -16,8 +17,11 @@ import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { useRecountPage } from '@/hooks/useRecountPage';
 import { useInventoryCountProgress } from '@/hooks/useInventoryCountProgress';
+import { useRoleCheck } from '@/hooks/useRoleCheck';
+import { useIrregularCountMonitor } from '@/hooks/useIrregularCountMonitor';
 import { RecountLine } from '@/components/dashboard/inventory/recount-line';
 import { InventoryCountProgressCard } from '@/components/dashboard/inventory/InventoryCountProgressCard';
+import { IrregularCountsPanel } from '@/components/dashboard/inventory/IrregularCountsPanel';
 import type { RecountPageRow } from '@/types/inventory-guardian.types';
 
 const phTime = (iso: string | null) =>
@@ -46,10 +50,27 @@ const phDay = (d: string | null) =>
  * Includes accuracy progress tracking to measure if unallocated stocks match physical shelf counts.
  */
 export default function RecountPage() {
-  const [activeTab, setActiveTab] = useState<'batches' | 'progress'>('batches');
+  const [activeTab, setActiveTab] = useState<'batches' | 'progress' | 'irregular'>('batches');
+  const [irregularDays, setIrregularDays] = useState(14);
+  const { isManagement } = useRoleCheck();
   const { rows, loading, error, save } = useRecountPage();
   const { progress: countProgress, loading: loadingProgress } = useInventoryCountProgress(14);
+  const {
+    report: irregularReport,
+    loading: loadingIrregular,
+    error: irregularError,
+    refresh: refreshIrregular,
+    busyIds: irregularBusyIds,
+    markReviewed,
+    requestRecount,
+  } = useIrregularCountMonitor(irregularDays, isManagement);
   const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    const tab = new URLSearchParams(window.location.search).get('tab');
+    if (tab === 'progress') setActiveTab('progress');
+    else if (tab === 'irregular' && isManagement) setActiveTab('irregular');
+  }, [isManagement]);
 
   const batches = useMemo(() => {
     const map = new Map<string, RecountPageRow[]>();
@@ -95,8 +116,55 @@ export default function RecountPage() {
           >
             <TrendingUp className="h-3.5 w-3.5" /> Count progress
           </Button>
+          {isManagement && (
+            <Button
+              type="button"
+              variant={activeTab === 'irregular' ? 'default' : 'ghost'}
+              size="sm"
+              onClick={() => setActiveTab('irregular')}
+              className="h-8 gap-1.5 text-xs"
+            >
+              <ShieldAlert className="h-3.5 w-3.5" /> Irregular counts
+              {irregularReport && irregularReport.totals.totalFlags > 0 && (
+                <Badge
+                  variant={irregularReport.totals.recent48hFlags > 0 ? 'destructive' : 'secondary'}
+                  className="ml-0.5 px-1.5 py-0 text-[10px]"
+                >
+                  {irregularReport.totals.totalFlags}
+                </Badge>
+              )}
+            </Button>
+          )}
         </div>
       </div>
+
+      {/* Irregular Counts Tab View (Owner/Admin only) */}
+      {activeTab === 'irregular' && isManagement && (
+        <>
+          {loadingIrregular && !irregularReport && (
+            <div className="flex justify-center p-12">
+              <Loader2 className="h-6 w-6 animate-spin text-primary" />
+            </div>
+          )}
+          {irregularError && (
+            <div className="p-4 rounded-md bg-destructive/10 text-destructive text-sm">
+              {irregularError}
+            </div>
+          )}
+          {irregularReport && (
+            <IrregularCountsPanel
+              days={irregularDays}
+              onDaysChange={setIrregularDays}
+              report={irregularReport}
+              loading={loadingIrregular}
+              onRefresh={refreshIrregular}
+              busyIds={irregularBusyIds}
+              onReviewed={markReviewed}
+              onRequestRecount={requestRecount}
+            />
+          )}
+        </>
+      )}
 
       {/* Progress Tab View */}
       {activeTab === 'progress' && (

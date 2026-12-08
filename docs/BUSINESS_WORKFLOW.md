@@ -414,6 +414,25 @@ Total).
   reported; Jasmin, Al, and Tess receive disjoint 5-item daily slices; entering
   `0` when the system still expects shelf stock prompts a blind confirmation
   to check 3C/4A; and the `Backfill Purchase` tab is hidden from non-owners.
+- **Owner Irregular Count Monitor (2026-12-09):** Owner/Admin-only monitor on
+  `/dashboard/inventory/recount?tab=irregular` and **Owner To-Do**
+  (`Review irregular stock counts`). It flags:
+  - **Fast Guardian sessions that zeroed 2+ items the shelf said it had.** Speed
+    alone isn't flagged: most of the queue is empty (ghost negative) shelves,
+    confirming an empty bin takes seconds, and staff may count on paper first
+    (checked 2026-12-09: every session of the week was "fast", 15 of 15).
+  - **Count conflicts within 48 hours:** the 2nd count doesn't match the 1st
+    count plus what the shelf log (`shelf_stock_movements`: picks, put-backs,
+    receiving, returns) says happened in between. Order creation/edit movements
+    ("sale" + "Order Edit Reversal") say nothing about the shelf and aren't used.
+    Most common: a Guardian 0, then a picker finds pieces (31 of 42 that week had
+    no shelf movement at all in between).
+  - **Zeroed positive shelves (2+ pcs) and extreme spikes.**
+  Each flag has **Recount** (queues a blind recount for Jas and counts as
+  handled) and **Reviewed**. The To-Do line counts only flags not handled yet,
+  so it clears by itself (`irregular_count_reviews`). The recount message Jas
+  sees never shows the earlier counts, the shelf number or who counted (blind
+  count: she would copy the number).
 - It goes **up** when goods are received (purchases) or a return arrives back.
 - It goes **down only when a picker picks the item** (taps Found).
 - Sales orders, edits and cancellations of **unpicked** items do not change it.

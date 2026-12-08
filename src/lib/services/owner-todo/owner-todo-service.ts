@@ -5,6 +5,7 @@ import { pddDisputesTodoRow } from '@/lib/services/pdd/pdd-dispute-service';
 import { pddMissingOrdersTodoRow } from '@/lib/services/pdd/pdd-missing-order-service';
 import { paymentAuditTodoRow } from '@/lib/services/owner-todo/payment-audit-todo';
 import { cashBoxTodoRow } from '@/lib/services/owner-todo/cash-box-todo';
+import { irregularCountsTodoRow } from '@/lib/services/owner-todo/irregular-counts-todo';
 import { PAYMENT_REVIEW_START_UTC } from '@/lib/services/payments/payment-review-cutoff';
 import { CASH_MISMATCH_NOTE_RE } from '@/lib/services/payments/payment-ref-utils';
 import type { FlaggedPayment, OwnerTodoItem, OwnerTodoResponse, OwnerUploadKind } from '@/types/owner-todo.types';
@@ -406,6 +407,7 @@ export async function getOwnerTodo(supabase: SupabaseClient): Promise<OwnerTodoR
     pddDisputesTodoRow(supabase, now),
     pddMissingOrdersTodoRow(supabase),
     paymentAuditTodoRow(supabase, now),
+    irregularCountsTodoRow(supabase),
     staffWaitingRow(supabase),
     supplierReturnsRow(supabase),
     paymentFixRow(supabase),

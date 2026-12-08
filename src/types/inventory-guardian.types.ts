@@ -238,3 +238,116 @@ export interface OpenHeldCount {
   byName: string;
   orderId: string | null;
 }
+
+export type CountSourceKind = 'Guardian' | 'Picker' | 'Procurement' | 'Pabilang' | 'Other';
+
+export interface IrregularRapidSessionItem {
+  id: string;
+  productId: string;
+  productName: string;
+  physicalCount: number;
+  shelfBefore: number | null;
+  discrepancy: number;
+  createdAt: string;
+  gapSecFromPrev: number | null;
+}
+
+/** Owner review of a flag: looked at it, or sent the product to Recount. */
+export interface IrregularFlagReview {
+  outcome: 'reviewed' | 'recount';
+  byName: string;
+  at: string;
+}
+
+export interface IrregularRapidSession {
+  id: string;
+  staffName: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  durationSec: number;
+  itemCount: number;
+  zeroCount: number;
+  under10sCount: number;
+  avgSecPerItem: number;
+  zeroedStockCount: number;
+  items: IrregularRapidSessionItem[];
+  reviewed: IrregularFlagReview | null;
+}
+
+export type IrregularConflictKind = 'owner_correction' | 'staff_vs_staff' | 'self_contradiction';
+export type IrregularConflictType = 'false_zero' | 'wiped_to_zero' | 'qty_mismatch';
+
+export interface IrregularCountConflict {
+  id: string;
+  productId: string;
+  productName: string;
+  sku: string | null;
+  currentShelfStock: number | null;
+  conflictKind: IrregularConflictKind;
+  conflictType: IrregularConflictType;
+  hoursApart: number;
+  /** Net shelf ledger change between the two counts (picks -, put-backs/receiving +). */
+  shelfChangeBetween: number;
+  /** First count + shelfChangeBetween: what the second count should have been. */
+  expectedCount: number;
+  reviewed: IrregularFlagReview | null;
+  first: {
+    staffName: string;
+    source: CountSourceKind;
+    count: number;
+    createdAt: string;
+  };
+  second: {
+    staffName: string;
+    source: CountSourceKind;
+    count: number;
+    createdAt: string;
+  };
+}
+
+export interface IrregularSingleCount {
+  id: string;
+  productId: string;
+  productName: string;
+  sku: string | null;
+  staffName: string;
+  source: CountSourceKind;
+  kind: 'zeroed_positive' | 'extreme_spike';
+  physicalCount: number;
+  shelfBefore: number;
+  discrepancy: number;
+  createdAt: string;
+  notes: string | null;
+  reviewed: IrregularFlagReview | null;
+}
+
+export interface StaffIrregularSummary {
+  staffName: string;
+  guardianCount: number;
+  guardianUnder10sCount: number;
+  guardianUnder10sPct: number;
+  rapidSessionCount: number;
+  conflictCount: number;
+  falseZeroCount: number;
+  wipedToZeroCount: number;
+  singleFlagCount: number;
+}
+
+export interface IrregularCountMonitorReport {
+  days: number;
+  generatedAt: string;
+  totals: {
+    rapidSessions: number;
+    conflicts: number;
+    suspiciousSingles: number;
+    /** Open (not yet reviewed) flags only. */
+    totalFlags: number;
+    recent48hFlags: number;
+    reviewedFlags: number;
+  };
+  staffSummaries: StaffIrregularSummary[];
+  rapidSessions: IrregularRapidSession[];
+  conflicts: IrregularCountConflict[];
+  suspiciousSingles: IrregularSingleCount[];
+}
