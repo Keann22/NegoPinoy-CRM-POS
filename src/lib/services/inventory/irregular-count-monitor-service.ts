@@ -74,19 +74,27 @@ export async function getIrregularCountMonitorReport(
   // returns (shelf_stock_movements). The count rows themselves are left out.
   const shelfEventsByProduct = new Map<string, ShelfLedgerEvent[]>();
   const CHUNK_SIZE = 100;
+  const chunks: string[][] = [];
   for (let i = 0; i < multiCountedProductIds.length; i += CHUNK_SIZE) {
-    const chunk = multiCountedProductIds.slice(i, i + CHUNK_SIZE);
-    const events = await fetchAllPages<any>((from, to) =>
-      supabase
-        .from('shelf_stock_movements')
-        .select('id, product_id, qty_change, created_at')
-        .in('product_id', chunk)
-        .neq('event_type', 'count')
-        .gte('created_at', fetchCutoffIso)
-        .order('created_at', { ascending: true })
-        .order('id', { ascending: true })
-        .range(from, to)
-    );
+    chunks.push(multiCountedProductIds.slice(i, i + CHUNK_SIZE));
+  }
+  // The chunks don't depend on each other: fetch them at the same time.
+  const eventLists = await Promise.all(
+    chunks.map((chunk) =>
+      fetchAllPages<any>((from, to) =>
+        supabase
+          .from('shelf_stock_movements')
+          .select('id, product_id, qty_change, created_at')
+          .in('product_id', chunk)
+          .neq('event_type', 'count')
+          .gte('created_at', fetchCutoffIso)
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true })
+          .range(from, to)
+      )
+    )
+  );
+  for (const events of eventLists) {
     for (const m of events) {
       const ms = new Date(m.created_at).getTime();
       if (!m.product_id || !Number.isFinite(ms)) continue;

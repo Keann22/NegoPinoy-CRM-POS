@@ -1,6 +1,6 @@
 import type { CopilotHandoffIntent, MatchedProductContext } from '@/types';
 import { isIndexableImageUrl } from '@/lib/services/product-image-embedding-service';
-import { isPaymentReceiptCaption, namesAProduct } from './chatbot-product-ranking';
+import { extractSearchKeywords, isPaymentReceiptCaption, namesAProduct } from './chatbot-product-ranking';
 
 export const VISUAL_MATCH_MIN_SIMILARITY = 0.72;
 
@@ -106,6 +106,50 @@ export interface PhotoGuardResult {
 
 const PRICE_QUOTE_RE = /₱\s*\d|(?:\bphp|\bp)\s*\d{3,}/i;
 
+const GENERAL_POLICY_SENTENCE_RE =
+  /\b(cod|cash on delivery|shipping|ship|deliver(?:y|ed)?|courier|j&t|spx|bus|nationwide|sf|shipping fee|lay-?away|hulugan|installment|down\s*payment|no interest|zero interest|gcash|maya|bpi|bdo|bank transfer|warranty|replacement|return|location|located|address|branch|warehouse|pick-?up|walk-?in|manila|quezon|luzon|visayas|mindanao|cebu|davao|cavite|laguna|bulacan|pampanga)\b/i;
+
+const ITEM_STOCK_CLAIM_RE = /\b(on\s+hand|in\s+stock|pre-?order|out\s+of\s+stock)\b/i;
+
+/**
+ * Preserves safe general store-policy answers (COD, shipping, location, lay-away/installment terms,
+ * warranty) from `draftReply` when replacing an unverified product/price guess.
+ */
+export function buildSafeUnverifiedPhotoReply(
+  draftReply: string,
+  matchedProducts: MatchedProductContext[]
+): string {
+  const productTermRes = matchedProducts.flatMap((p) =>
+    extractSearchKeywords(`${p.name} ${p.variantName || ''}`, 8)
+      .filter((k) => k.isUnit || k.weight >= 3)
+      .map((k) => k.test)
+  );
+
+  const kept: string[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of (draftReply || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const isBullet = /^[•*-]\s/.test(line);
+    for (const rawSentence of line.split(/(?<=[.!?])\s+/)) {
+      const sentence = rawSentence.trim();
+      if (!sentence) continue;
+      if (PRICE_QUOTE_RE.test(sentence)) continue;
+      if (ITEM_STOCK_CLAIM_RE.test(sentence)) continue;
+      if (!GENERAL_POLICY_SENTENCE_RE.test(sentence)) continue;
+      if (productTermRes.some((re) => re.test(sentence))) continue;
+      if (isBullet && productTermRes.some((re) => re.test(line))) continue;
+      if (!seen.has(sentence)) {
+        seen.add(sentence);
+        kept.push(sentence);
+      }
+    }
+  }
+
+  const preserved = kept.join(' ').trim();
+  return preserved.length >= 20 ? `${UNVERIFIED_PHOTO_REPLY}\n\n${preserved}` : UNVERIFIED_PHOTO_REPLY;
+}
+
 /**
  * Hard server-side guard: prevents the chatbot from guessing a price on an unverified
  * or unreadable customer product photo when the customer did not name the product.
@@ -137,7 +181,10 @@ export function applyUnverifiedPhotoGuard(input: PhotoGuardInput): PhotoGuardRes
       escalationReason:
         input.escalationReason || 'Unverified product photo — needs human confirmation of exact item and price.',
       confidence: Math.min(input.confidence, 0.6),
-      draftReply: quotesPrice && !customerNamedProduct ? UNVERIFIED_PHOTO_REPLY : input.draftReply,
+      draftReply:
+        quotesPrice && !customerNamedProduct
+          ? buildSafeUnverifiedPhotoReply(input.draftReply, input.matchedProducts)
+          : input.draftReply,
       guarded: true,
     };
   }
@@ -148,7 +195,9 @@ export function applyUnverifiedPhotoGuard(input: PhotoGuardInput): PhotoGuardRes
       escalationReason:
         input.escalationReason || 'Customer photo could not be loaded for visual verification.',
       confidence: Math.min(input.confidence, 0.55),
-      draftReply: quotesPrice ? UNVERIFIED_PHOTO_REPLY : input.draftReply,
+      draftReply: quotesPrice
+        ? buildSafeUnverifiedPhotoReply(input.draftReply, input.matchedProducts)
+        : input.draftReply,
       guarded: true,
     };
   }
@@ -159,7 +208,7 @@ export function applyUnverifiedPhotoGuard(input: PhotoGuardInput): PhotoGuardRes
       escalationReason:
         input.escalationReason || 'No verified visual match for customer photo — prevented unverified price quote.',
       confidence: Math.min(input.confidence, 0.6),
-      draftReply: UNVERIFIED_PHOTO_REPLY,
+      draftReply: buildSafeUnverifiedPhotoReply(input.draftReply, input.matchedProducts),
       guarded: true,
     };
   }

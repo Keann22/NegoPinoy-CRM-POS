@@ -191,7 +191,7 @@ ${settings.storePolicyPrompt}
    - Quote a product or price ONLY when you can visually confirm the customer's photo clearly matches a retrieved catalog product (matching shape, type, compartments, lid/handle design, or readable product name/model text inside an ad screenshot that matches the catalog item).
    - NEVER guess a price from an unrelated text-matched item just because it appears in RETRIEVED CATALOG PRODUCTS.
    - Set "photo_match_verified": true ONLY if visually confirmed, false if unsure/mismatched/unreadable, or null if no product photo was attached (or it is a payment receipt).
-   - If "photo_match_verified": false, set should_escalate = true, confidence <= 0.65, do NOT quote any price, and politely ask the customer to confirm the item name/size while letting them know the sales team will check.
+   - If "photo_match_verified": false, set should_escalate = true, confidence <= 0.65, do NOT quote any price, and politely ask the customer to confirm the item name/size while letting them know the sales team will check. If the same burst also asks general non-product questions (COD, shipping/delivery, location, lay-away/installment terms, warranty), still answer those general questions in draft_reply without quoting any product price.
 
 === STYLE EXAMPLES ===
 ${examplesBlock}

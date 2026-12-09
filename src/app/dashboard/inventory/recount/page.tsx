@@ -51,7 +51,7 @@ const phDay = (d: string | null) =>
  */
 export default function RecountPage() {
   const [activeTab, setActiveTab] = useState<'batches' | 'progress' | 'irregular'>('batches');
-  const [irregularDays, setIrregularDays] = useState(14);
+  const [irregularDays, setIrregularDays] = useState(7); // same window as the Owner To-Do line
   const { isManagement } = useRoleCheck();
   const { rows, loading, error, save } = useRecountPage();
   const { progress: countProgress, loading: loadingProgress } = useInventoryCountProgress(14);

@@ -430,7 +430,8 @@ Total).
   - **Zeroed positive shelves (2+ pcs) and extreme spikes.**
   Each flag has **Recount** (queues a blind recount for Jas and counts as
   handled) and **Reviewed**. The To-Do line counts only flags not handled yet,
-  so it clears by itself (`irregular_count_reviews`). The recount message Jas
+  so it clears by itself (`irregular_count_reviews`). The tab opens on the same
+  last 7 days as the To-Do line (14 / 30 days on tap). The recount message Jas
   sees never shows the earlier counts, the shelf number or who counted (blind
   count: she would copy the number).
 - It goes **up** when goods are received (purchases) or a return arrives back.

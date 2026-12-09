@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { SharedCatalogSnapshot } from '@/lib/services/customers/customer-profile-context';
 import { listPeople } from '@/lib/services/staff-tasks/staff-task-service';
 import { isMetaSystemNotice } from '@/lib/meta-system-notice';
+import { isStickerImageUrl } from '@/lib/services/chatbot/meta-thread-state';
 import type {
   CopilotHandoffInstruction,
   CopilotOpenOrderOption,
@@ -68,25 +69,50 @@ export const COPILOT_MAX_SCAN_ATTEMPTS = 3;
 
 const TRIVIAL_RE = /^(hi+|hello+|hey+|((ty|thank\s*you|thanks|salamat|noted)(\s*po)?)|amen|god\s*bless|welcome|👍+|🙏+|❤️+|\[sent\s+a\s+sticker\]|\[thumbs\s+up\])[.!?\s👍🙏❤️]*$/i;
 
+function effectiveImageUrl(m: { imageUrl: string | null }): string | null {
+  return m.imageUrl && !isStickerImageUrl(m.imageUrl) ? m.imageUrl : null;
+}
+
+function effectiveText(m: { text: string; imageUrl: string | null }): string {
+  const trimmed = (m.text || '').trim();
+  return isStickerImageUrl(m.imageUrl) && (trimmed === '[Sent a photo]' || !trimmed) ? '[Sent a sticker]' : trimmed;
+}
+
 export function isConfirmationOnlyBurst(
   messages: Array<{ text: string; imageUrl: string | null }>
 ): boolean {
-  if (messages.some((m) => Boolean(m.imageUrl))) return false;
-  const combined = messages.map((m) => (m.text || '').trim()).filter(Boolean).join(' ');
+  if (messages.some((m) => Boolean(effectiveImageUrl(m)))) return false;
+  const combined = messages.map((m) => effectiveText(m)).filter(Boolean).join(' ');
   if (!combined) return false;
-  return messages.every((m) => CONFIRMATION_ONLY_RE.test((m.text || '').trim()));
+  return messages.every((m) => CONFIRMATION_ONLY_RE.test(effectiveText(m)));
+}
+
+/**
+ * A saved customer message as the Copilot reads it. Stickers come in as image attachments and are
+ * saved as "[Sent a photo]" with the sticker's image (a third of customer "photos"), so the Copilot
+ * read a thumbs-up as a product photo or a payment screenshot. A sticker has no photo here and reads
+ * "[Sent a sticker]", which TRIVIAL_RE skips like a typed 👍.
+ */
+export function copilotMessageOf(
+  messageText: string | null | undefined,
+  metadata: Record<string, unknown> | null
+): { text: string; imageUrl: string | null } {
+  const text = String(messageText || '').trim();
+  const imageUrl = typeof metadata?.image_url === 'string' ? metadata.image_url : null;
+  if (!isStickerImageUrl(imageUrl)) return { text, imageUrl };
+  return { text: text === '[Sent a photo]' || !text ? '[Sent a sticker]' : text, imageUrl: null };
 }
 
 export function isTrivialBurst(
   messages: Array<{ text: string; imageUrl: string | null }>
 ): boolean {
-  if (messages.some((m) => Boolean(m.imageUrl))) return false;
-  const combined = messages.map((m) => (m.text || '').trim()).filter(Boolean).join(' ');
+  if (messages.some((m) => Boolean(effectiveImageUrl(m)))) return false;
+  const combined = messages.map((m) => effectiveText(m)).filter(Boolean).join(' ');
   if (!combined) return true;
   if (/\d{3,}|#|gcash|bayad|cancel|hold|dagdag|add|palit|bawas|swap|change|resend|basag|sira|bus|victory/i.test(combined)) {
     return false;
   }
-  return messages.every((m) => TRIVIAL_RE.test((m.text || '').trim()));
+  return messages.every((m) => TRIVIAL_RE.test(effectiveText(m)));
 }
 
 export async function findReadyMessageBursts(
@@ -127,11 +153,11 @@ export async function findReadyMessageBursts(
       continue;
     }
     const meta = (row.metadata && typeof row.metadata === 'object' ? row.metadata : null) as Record<string, unknown> | null;
-    const imageUrl = typeof meta?.image_url === 'string' ? meta.image_url : null;
+    const { text, imageUrl } = copilotMessageOf(row.message_text, meta);
     const list = byPsid.get(psid) || [];
     list.push({
       id: String(row.id),
-      text: String(row.message_text || '').trim(),
+      text,
       createdAt: String(row.created_at),
       imageUrl,
     });

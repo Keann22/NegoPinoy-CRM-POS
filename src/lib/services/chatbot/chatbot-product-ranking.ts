@@ -33,7 +33,7 @@ const STOP_WORDS = new Set([
   'bawat', 'free', 'delivery', 'deliver', 'nak', 'pong', 'alin', 'malaman', 'gusto', 'ninyong', 'niyong',
   'kayong', 'ating', 'aming', 'namin', 'natin', 'available', 'mayroon', 'meron', 'ganito', 'ganyan',
   // Inquiry, payment, policy, greeting, and address filler (2026-12-03).
-  'installment', 'layaway', 'hulugan', 'plan', 'pagbili', 'warranty', 'down', 'downpayment', 'monthly',
+  'installment', 'layaway', 'lay', 'away', 'hulugan', 'plan', 'pagbili', 'warranty', 'down', 'downpayment', 'monthly',
   'cash', 'payment', 'bayad', 'update', 'cancel', 'tracking', 'mabuhay', 'interest', 'safe', 'gamitin',
   'perfect', 'iyong', 'business', 'pamilya', 'detalye', 'complete', 'address', 'number', 'name', 'contact',
   'purok', 'brgy', 'barangay', 'street', 'subd', 'blk', 'lot', 'phase', 'district', 'province',
@@ -65,22 +65,30 @@ const SYNONYMS: Record<string, string[]> = {
 };
 
 const PAYMENT_RECEIPT_TEXT_RE =
-  /\b(gcash|reference|ref\.?\s*no|sent\s+p?\d|successfully\s+sent|instapay|pesonet|maribank|seabank|maya|bdo|bpi|landbank|unionbank|bayad|paid|payment|hulog|resibo|receipt)\b/i;
+  /\b(gcash|reference|ref\.?\s*no|sent\s+p?\d|successfully\s+sent|instapay|pesonet|maribank|seabank|maya|bdo|bpi|landbank|unionbank|bayad|nag-?bayad|na-?bayar?an|binayad|paid|payment|hulog|nag-?hulog|resibo|receipt)\b/i;
 
 /** True when the customer message contains explicit payment/receipt keywords (vs product photo inquiry). */
 export function isLikelyPaymentReceiptText(text: string): boolean {
   return PAYMENT_RECEIPT_TEXT_RE.test(text || '');
 }
 
-const PRICE_QUESTION_RE = /\b(magkano|mag\s+kano|hm|hmp|how\s+much|presyo|price)\b/i;
+const STRONG_RECEIPT_RE =
+  /\b(resibo|receipt|proof\s+of\s+payment|successfully\s+sent|sent\s+[p₱]?\s*\d|ref(?:erence)?\.?\s*(?:no\.?|#|number)?\s*[:#]?\s*[a-z0-9]{4,}|nag-?bayad|na-?bayar?an|bayad\s+na|paid\s+na|nag-?send|na-?send|sinend|nag-?transfer|na-?transfer|nag-?hulog|na-?hulog|nag-?gcash|na-?gcash|naipadala)\b|\b(?:bayad|payment|hulog|down\s*payment|dp)\s+(?:po\s+)?(?:ko|namin)\b/i;
+
+const PRODUCT_OR_TERMS_QUESTION_RE =
+  /\b(magkano|mag\s+kano|hm|hmp|how\s+much|presyo|price|payment\s+terms?|terms|mode\s+of\s+payment|mop|pwede|puwede|pede|paano|pano|how\s+to\s+pay|tumatanggap|tumanggap|accept|available|avail|pa-?order)\b|\b(?:may|meron(?:\s+po)?)\s+(?:ba(?:ng)?\s+)?(?:installment|hulugan|lay-?away|gcash|cod)\b|\b(?:installment|hulugan|hulog|lay-?away|gcash|cod|payment)\s+(?:po\s+)?ba\b/i;
 
 /**
- * A photo caption that says the photo is a payment, not a product: payment words and no price
- * question. "Magkano po ito? Pwede hulog?" or "payment terms po?" with a product photo is a
+ * A photo caption that says the photo is a payment, not a product: payment words without
+ * a price or payment-terms inquiry (unless explicit receipt/sent proof is present).
+ * "Magkano po ito? Pwede hulog?" or "payment terms po?" with a product photo is a
  * product inquiry; the payment words alone used to switch off the photo match and its guard.
  */
 export function isPaymentReceiptCaption(text: string): boolean {
-  return isLikelyPaymentReceiptText(text) && !PRICE_QUESTION_RE.test(text || '');
+  const raw = text || '';
+  if (!isLikelyPaymentReceiptText(raw)) return false;
+  if (STRONG_RECEIPT_RE.test(raw)) return true;
+  return !PRODUCT_OR_TERMS_QUESTION_RE.test(raw);
 }
 
 /** Details about the buyer's kitchen, not the product: they count less than the item word. */

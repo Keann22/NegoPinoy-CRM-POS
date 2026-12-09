@@ -15,7 +15,7 @@ export interface IrregularFlagRef {
 // counts, the shelf number, or who counted (she would copy the number).
 const RECOUNT_MESSAGE = 'Please recount this item on the 3C shelf.';
 
-export function useIrregularCountMonitor(days = 14, enabled = true) {
+export function useIrregularCountMonitor(days = 7, enabled = true) {
   const [report, setReport] = useState<IrregularCountMonitorReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);

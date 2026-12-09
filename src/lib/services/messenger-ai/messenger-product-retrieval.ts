@@ -2,12 +2,13 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { getRecentAdReferral } from '@/lib/services/chatbot/chatbot-ad-referral-service';
 import {
   extractSearchKeywords,
-  isLikelyPaymentReceiptText,
+  isPaymentReceiptCaption,
   namesAProduct,
   scoreProductText,
   sizesIn,
   stripSizes,
 } from '@/lib/services/chatbot/chatbot-product-ranking';
+import { isStickerImageUrl } from '@/lib/services/chatbot/meta-thread-state';
 import type { SharedCatalogSnapshot } from '@/lib/services/customers/customer-profile-context';
 import { shelfNumberOf } from '@/lib/services/inventory/shelf-stock-service';
 import { embedImageUrl, toPgVector } from '@/lib/services/product-image-embedding-service';
@@ -84,7 +85,8 @@ export async function retrieveCopilotCandidateVariants(
   // 1. Visual photo search on non-receipt photos (catches "paorder nito [photo]" AND prevents product photos from looking like payment proofs).
   const visualSimByProductId = new Map<string, number>();
   const visualMatchPromise = (async () => {
-    if (!attachmentUrl || skipVisualSearch || isLikelyPaymentReceiptText(burstText)) return;
+    // "Magkano po ito? Pwede hulog?" with a product photo still gets the photo search.
+    if (!attachmentUrl || isStickerImageUrl(attachmentUrl) || skipVisualSearch || isPaymentReceiptCaption(burstText)) return;
     try {
       const vec = await embedImageUrl(attachmentUrl);
       const { data: imgMatches } = await supabase.rpc('match_products_by_image_embedding', {

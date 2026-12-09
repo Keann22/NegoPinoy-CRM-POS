@@ -1,5 +1,5 @@
 import type { MetaThreadOwnerState, MetaTransferReason } from '@/types';
-import { isLikelyPaymentReceiptText } from './chatbot-product-ranking';
+import { isPaymentReceiptCaption } from './chatbot-product-ranking';
 
 export interface ThreadLogRow {
   id: string;
@@ -42,7 +42,7 @@ const META_NOISE_PATTERNS = [
   /click "get updates"/i,
 ];
 
-const TRIVIAL_ACK_RE = /^(get started|ok|okay|oki|cge|sige|sge|ty|tysm|tnx|thanks|thank you|salamat|noted|copy|po|opo|kk|👍|🙏|❤️|😊|👌|\.+|!+)$/i;
+const TRIVIAL_ACK_RE = /^(get started|ok|okay|oki|cge|sige|sge|ty|tysm|tnx|thanks|thank you|salamat|noted|copy|po|opo|kk|👍|🙏|❤️|😊|👌|\.+|!+|\[sent a sticker\]|\[thumbs up\])$/i;
 
 export function isTransferTriggerMessage(text: string | null | undefined): boolean {
   if (!text) return false;
@@ -69,9 +69,11 @@ export function isMetaSystemOrNoise(text: string | null | undefined): boolean {
   return META_NOISE_PATTERNS.some((re) => re.test(trimmed));
 }
 
-export function isTrivialCustomerMessage(text: string | null | undefined): boolean {
-  if (!text) return true;
-  const cleaned = text.trim();
+export function isTrivialCustomerMessage(text: string | null | undefined, imageUrl?: string | null): boolean {
+  const cleaned = (text || '').trim();
+  if (isStickerImageUrl(imageUrl) && (!cleaned || cleaned === '[Sent a photo]' || cleaned === '[Sent a sticker]')) {
+    return true;
+  }
   if (!cleaned) return true;
   if (cleaned === '[Sent a photo]') return false;
   return TRIVIAL_ACK_RE.test(cleaned);
@@ -97,7 +99,8 @@ export function pickUnansweredCustomerLogs<T extends ThreadLogRow>(logs: T[], ma
     const text = (l.message_text || '').trim();
     if (isMetaSystemOrNoise(text)) continue;
     if (l.sender_type === 'customer') {
-      if (isTrivialCustomerMessage(text)) acks.unshift(l);
+      const imgUrl = typeof l.metadata?.image_url === 'string' ? l.metadata.image_url : null;
+      if (isTrivialCustomerMessage(text, imgUrl)) acks.unshift(l);
       else real.unshift(l);
       if (real.length >= max) break;
       continue;
@@ -157,6 +160,54 @@ export function isStickerImageUrl(url: string | null | undefined): boolean {
   return Boolean(url && /\/t39\.1997-6\//.test(url));
 }
 
+function photoMicroBurstCaption<T extends ThreadLogRow>(
+  logsChron: T[],
+  photoIdx: number,
+  maxForwardIdx: number
+): string {
+  const photoRow = logsChron[photoIdx];
+  const photoMs = new Date(photoRow.created_at).getTime();
+  const isNonStickerPhoto = (r: T) => {
+    const rawImg = r.metadata?.image_url ? String(r.metadata.image_url).trim() : '';
+    if (isStickerImageUrl(rawImg)) return false;
+    return Boolean(rawImg) || (r.message_text || '').trim() === '[Sent a photo]';
+  };
+  const parts: string[] = [];
+
+  for (let j = photoIdx - 1; j >= 0; j--) {
+    const r = logsChron[j];
+    const t = (r.message_text || '').trim();
+    if (isMetaSystemOrNoise(t)) continue;
+    const rMs = new Date(r.created_at).getTime();
+    if (Number.isFinite(photoMs) && Number.isFinite(rMs) && photoMs - rMs > 120_000) break;
+    if (r.sender_type !== 'customer') {
+      if (r.metadata?.sent_by_bot === true || META_HANDOFF_RE.test(t)) continue;
+      break;
+    }
+    if (isNonStickerPhoto(r)) break;
+    if (t && t !== '[Sent a photo]' && t !== '[Sent a sticker]') parts.unshift(t);
+  }
+
+  const ownText = (photoRow.message_text || '').trim();
+  if (ownText && ownText !== '[Sent a photo]' && ownText !== '[Sent a sticker]') parts.push(ownText);
+
+  for (let j = photoIdx + 1; j <= maxForwardIdx; j++) {
+    const r = logsChron[j];
+    const t = (r.message_text || '').trim();
+    if (isMetaSystemOrNoise(t)) continue;
+    const rMs = new Date(r.created_at).getTime();
+    if (Number.isFinite(photoMs) && Number.isFinite(rMs) && rMs - photoMs > 120_000) break;
+    if (r.sender_type !== 'customer') {
+      if (r.metadata?.sent_by_bot === true || META_HANDOFF_RE.test(t)) continue;
+      break;
+    }
+    if (isNonStickerPhoto(r)) break;
+    if (t && t !== '[Sent a photo]' && t !== '[Sent a sticker]') parts.push(t);
+  }
+
+  return parts.join('\n');
+}
+
 /**
  * Finds the most recent non-receipt customer photo URL in `customerLines`, or carries over
  * an unanswered photo sent shortly before in `logsChron` (e.g. customer sent `[Sent a photo]`
@@ -195,10 +246,9 @@ export function pickRecentCustomerImageUrl<T extends ThreadLogRow>(
     }
 
     const img = row.metadata?.image_url ? String(row.metadata.image_url).trim() : '';
-    // A photo row's text is "[Sent a photo]", so a receipt is only caught here when it came with
-    // a caption; the burst's own caption is checked again in retrieval and the photo guard.
-    if (img && !isStickerImageUrl(img) && !isLikelyPaymentReceiptText(row.message_text || '')) {
-      return img;
+    if (img && !isStickerImageUrl(img)) {
+      const caption = photoMicroBurstCaption(logsChron, i, startIdx);
+      if (!isPaymentReceiptCaption(caption)) return img;
     }
   }
   return null;
@@ -283,7 +333,9 @@ export function classifyMetaThread(logsChronological: ThreadLogRow[]): MetaThrea
     }
 
     const meta = row.metadata || {};
-    const hasImage = Boolean(meta.image_url) || text === '[Sent a photo]';
+    const rawImg = typeof meta.image_url === 'string' ? meta.image_url : null;
+    const isSticker = isStickerImageUrl(rawImg);
+    const hasImage = !isSticker && (Boolean(rawImg) || text === '[Sent a photo]');
     const isBot = meta.sent_by_bot === true;
 
     if (row.sender_type === 'customer') {

@@ -14,10 +14,12 @@ import {
   classifyMetaThread,
   earlierTranscriptText,
   isStickerImageUrl,
+  isTrivialCustomerMessage,
   pickRecentCustomerImageUrl,
   type ThreadLogRow,
 } from '@/lib/services/chatbot/meta-thread-state';
 import { isPaymentReceiptCaption } from '@/lib/services/chatbot/chatbot-product-ranking';
+import { isTrivialBurst } from '@/lib/services/messenger-ai/messenger-context-builder';
 
 function makeProduct(over: Partial<MatchedProductContext> = {}): MatchedProductContext {
   return {
@@ -337,6 +339,139 @@ function run() {
     draftReply: 'Salamat po sa receipt! Iche-check po ng team namin.',
   });
   assert.equal(g6.guarded, false);
+
+  // 6. Point 4: payment-terms / method questions without price words must NOT count as receipts,
+  //    while real receipts / completed-payment proofs still do.
+  assert.equal(isPaymentReceiptCaption('payment terms po?'), false);
+  assert.equal(isPaymentReceiptCaption('pwede po ba gcash?'), false);
+  assert.equal(isPaymentReceiptCaption('paano po ang payment?'), false);
+  assert.equal(isPaymentReceiptCaption('hulog po ba ito?'), false);
+  assert.equal(isPaymentReceiptCaption('paorder po nito, gcash'), false);
+  assert.equal(isPaymentReceiptCaption('bayad po sa lay-away'), true);
+  assert.equal(isPaymentReceiptCaption('nagbayad na po ako para sa installment'), true);
+  assert.equal(isPaymentReceiptCaption('gcash po'), true);
+
+  // 7. Point 5: split-message receipt carry-over protection
+  const splitReceiptLogs: ThreadLogRow[] = [
+    {
+      id: 'sr-1',
+      sender_type: 'customer',
+      message_text: '[Sent a photo]',
+      created_at: '2026-12-09T10:00:00Z',
+      metadata: { image_url: 'https://fbcdn.example.com/gcash-split.jpg' },
+    },
+    {
+      id: 'sr-2',
+      sender_type: 'customer',
+      message_text: 'Ito po bayad ko ref 991122',
+      created_at: '2026-12-09T10:00:15Z',
+    },
+    {
+      id: 'sr-3',
+      sender_type: 'customer',
+      message_text: 'hm po yung isa?',
+      created_at: '2026-12-09T10:03:00Z',
+    },
+  ];
+  assert.equal(
+    pickRecentCustomerImageUrl(splitReceiptLogs, [splitReceiptLogs[2]]),
+    null,
+    'must not carry over a receipt photo when its adjacent message has receipt proof'
+  );
+
+  const reversedSplitReceiptLogs: ThreadLogRow[] = [
+    {
+      id: 'rsr-1',
+      sender_type: 'customer',
+      message_text: 'Bayad ko po sa GCash',
+      created_at: '2026-12-09T10:00:00Z',
+    },
+    {
+      id: 'rsr-2',
+      sender_type: 'customer',
+      message_text: '[Sent a photo]',
+      created_at: '2026-12-09T10:00:20Z',
+      metadata: { image_url: 'https://fbcdn.example.com/gcash-split2.jpg' },
+    },
+    {
+      id: 'rsr-3',
+      sender_type: 'customer',
+      message_text: 'hm po yung isa?',
+      created_at: '2026-12-09T10:03:00Z',
+    },
+  ];
+  assert.equal(
+    pickRecentCustomerImageUrl(reversedSplitReceiptLogs, [reversedSplitReceiptLogs[2]]),
+    null,
+    'must not carry over a receipt photo preceded by payment text'
+  );
+
+  const splitTermsInquiryLogs: ThreadLogRow[] = [
+    {
+      id: 'st-1',
+      sender_type: 'customer',
+      message_text: '[Sent a photo]',
+      created_at: '2026-12-09T10:00:00Z',
+      metadata: { image_url: 'https://fbcdn.example.com/item-terms.jpg' },
+    },
+    {
+      id: 'st-2',
+      sender_type: 'customer',
+      message_text: 'pwede po ba hulog?',
+      created_at: '2026-12-09T10:00:15Z',
+    },
+    {
+      id: 'st-3',
+      sender_type: 'customer',
+      message_text: 'hm po ito?',
+      created_at: '2026-12-09T10:03:00Z',
+    },
+  ];
+  assert.equal(
+    pickRecentCustomerImageUrl(splitTermsInquiryLogs, [splitTermsInquiryLogs[2]]),
+    'https://fbcdn.example.com/item-terms.jpg',
+    'must still carry over product photo when adjacent message asks payment terms'
+  );
+
+  // 8. Point 3: photo guard preserves general policy answers while stripping guessed prices & wrong product names
+  const gMulti = applyUnverifiedPhotoGuard({
+    hasImage: true,
+    customerImageLoaded: true,
+    latestCustomerText: 'hm po ito? pwede cod at lay-away?',
+    matchedProducts: [makeProduct({ name: 'Test Wok 34cm', variantName: '34cm', effectivePrice: 570 })],
+    photoMatchVerified: false,
+    copilotHandoffIntent: 'none',
+    shouldEscalate: false,
+    escalationReason: null,
+    confidence: 0.9,
+    draftReply:
+      'Ang Test Wok 34cm po ay ₱570. Pwede po ang COD nationwide via J&T or SPX! May 20% down payment din po para sa lay-away, zero interest.',
+  });
+  assert.equal(gMulti.shouldEscalate, true);
+  assert.ok(gMulti.draftReply.startsWith(UNVERIFIED_PHOTO_REPLY));
+  assert.ok(!gMulti.draftReply.includes('₱570'), 'must strip guessed price');
+  assert.ok(!gMulti.draftReply.includes('Test Wok'), 'must strip wrong product name');
+  assert.ok(gMulti.draftReply.includes('COD nationwide'), 'must preserve COD policy answer');
+  assert.ok(gMulti.draftReply.includes('20% down payment'), 'must preserve lay-away policy answer');
+
+  const gLeak = applyUnverifiedPhotoGuard({
+    hasImage: true,
+    customerImageLoaded: true,
+    latestCustomerText: 'hm ito? pwede cod?',
+    matchedProducts: [makeProduct({ name: 'Rice Barrel 25kg', variantName: '25kg', effectivePrice: 1640 })],
+    photoMatchVerified: false,
+    copilotHandoffIntent: 'none',
+    shouldEscalate: false,
+    escalationReason: null,
+    confidence: 0.9,
+    draftReply: 'Ang Rice Barrel 25kg ay ₱1,640 at pwede po sa COD. Salamat po!',
+  });
+  assert.equal(gLeak.draftReply, UNVERIFIED_PHOTO_REPLY, 'must drop policy sentence if it names the unverified product');
+
+  // 9. Point 1: Copilot & Chatbot sticker filtering
+  assert.equal(isTrivialCustomerMessage('[Sent a photo]', stickerUrl), true);
+  assert.equal(isTrivialBurst([{ text: '[Sent a photo]', imageUrl: stickerUrl }]), true);
+  assert.equal(isTrivialBurst([{ text: '[Sent a photo]', imageUrl: 'https://fbcdn.example.com/real.jpg' }]), false);
 
   console.log('CHATBOT_PHOTO_ACCURACY_TESTS_PASSED');
 }
