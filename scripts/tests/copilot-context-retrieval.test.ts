@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createClient } from '@supabase/supabase-js';
-import { isLikelyPaymentReceiptText } from '@/lib/services/chatbot/chatbot-product-ranking';
+import { isLikelyPaymentReceiptText, isPaymentReceiptCaption } from '@/lib/services/chatbot/chatbot-product-ranking';
 import { loadSharedCatalogSnapshot } from '@/lib/services/customers/customer-profile-context';
-import { isConfirmationOnlyBurst, isTrivialBurst } from '@/lib/services/messenger-ai/messenger-context-builder';
+import {
+  copilotMessageOf,
+  isConfirmationOnlyBurst,
+  isTrivialBurst,
+} from '@/lib/services/messenger-ai/messenger-context-builder';
 import { isValidProductAliasPhrase } from '@/lib/services/messenger-ai/messenger-learning-service';
 import { parseAnalyzedPayload } from '@/lib/services/messenger-ai/messenger-payload-parser';
 import {
@@ -87,6 +91,18 @@ async function run() {
   // 3. Payment receipt vs product photo heuristic
   assert.equal(isLikelyPaymentReceiptText('Sent ₱1,500 via GCash Ref No. 1234567890123'), true);
   assert.equal(isLikelyPaymentReceiptText('Paorder po nito'), false);
+  assert.equal(isPaymentReceiptCaption('Magkano po ito? pwede hulog?'), false, 'price question keeps the photo search');
+  assert.equal(isPaymentReceiptCaption('bayad ko po'), true);
+
+  // 3b. Stickers are saved as photos: no photo for the Copilot, and a sticker-only burst is trivial
+  const sticker = copilotMessageOf('[Sent a photo]', {
+    image_url: 'https://scontent.xx.fbcdn.net/v/t39.1997-6/851557_369239266556155_759568595_n.png',
+  });
+  assert.deepEqual(sticker, { text: '[Sent a sticker]', imageUrl: null });
+  assert.equal(isTrivialBurst([sticker]), true);
+  const photo = copilotMessageOf('[Sent a photo]', { image_url: 'https://fbcdn.example.com/item.jpg' });
+  assert.deepEqual(photo, { text: '[Sent a photo]', imageUrl: 'https://fbcdn.example.com/item.jpg' });
+  assert.equal(isTrivialBurst([photo]), false);
 
   // 4. Real Dec 3 failure cases against live read-only catalog (ZERO Gemini calls)
   const sb = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, {
