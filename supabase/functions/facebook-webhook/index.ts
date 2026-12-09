@@ -1,6 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
-import { syncRecentConversations, backfillConversations, autoLinkChatCustomerIfExactMatch, fillMissingCustomerDetails } from "./sync.ts";
+import { syncRecentConversations, backfillConversations, digConversationUntilMatch, autoLinkChatCustomerIfExactMatch, fillMissingCustomerDetails, extractPhMobiles } from "./sync.ts";
 
 const supabase = createClient(
   Deno.env.get("SUPABASE_URL")!,
@@ -71,6 +71,7 @@ Deno.serve(async (req: Request) => {
         body.action === "send_reply" ||
         body.action === "sync_messages" ||
         body.action === "backfill_conversations" ||
+        body.action === "dig_until_match" ||
         body.action === "comments_check"
       ) {
         // Require a valid logged-in staff JWT or service role key
@@ -118,6 +119,8 @@ Deno.serve(async (req: Request) => {
               maxPages: body.maxPages,
               minDate: body.minDate,
               maxDate: body.maxDate,
+              paginateMessages: body.paginateMessages,
+              fastSkip: body.fastSkip,
             });
             return new Response(JSON.stringify({ success: true, ...result }), {
               status: 200,
@@ -126,6 +129,28 @@ Deno.serve(async (req: Request) => {
           } catch (bfErr) {
             const message = bfErr instanceof Error ? bfErr.message : String(bfErr);
             console.error("backfill_conversations failed:", message);
+            return new Response(JSON.stringify({ success: false, error: message }), {
+              status: 502,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            });
+          }
+        }
+
+        if (body.action === "dig_until_match") {
+          if (!body.psid) {
+            return new Response(JSON.stringify({ success: false, error: "Missing psid" }), {
+              status: 400,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            });
+          }
+          try {
+            const digResult = await digConversationUntilMatch(supabase, pageToken, body.psid, body.maxPages ?? 10);
+            return new Response(JSON.stringify({ success: true, ...digResult }), {
+              status: 200,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            });
+          } catch (digErr) {
+            const message = digErr instanceof Error ? digErr.message : String(digErr);
             return new Response(JSON.stringify({ success: false, error: message }), {
               status: 502,
               headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -261,11 +286,19 @@ async function processWebhookBody(body: any) {
       let imageUrl: string | null = null;
       if (event.message.attachments?.length > 0) {
         const att = event.message.attachments[0];
-        if (att.type === "image" && att.payload?.url) {
-          imageUrl = att.payload.url;
+        const attUrl = typeof att.payload?.url === "string" ? att.payload.url : null;
+        const isSticker =
+          Boolean(event.message.sticker_id || att.payload?.sticker_id) ||
+          Boolean(attUrl && /\/t39\.1997-6\//.test(attUrl));
+        if (att.type === "image" && attUrl && !isSticker) {
+          imageUrl = attUrl;
         }
         if (!text) {
-          text = att.type === "image" ? "[Sent a photo]" : `[Sent an attachment: ${att.type}]`;
+          text = isSticker
+            ? "[Sent a sticker]"
+            : att.type === "image"
+              ? "[Sent a photo]"
+              : `[Sent an attachment: ${att.type}]`;
         }
       }
       if (!text && event.message.admin_text) {
@@ -527,8 +560,8 @@ async function handleMessage(psid: string, messageText: string, senderName: stri
 async function extractAndUpdateCRM(psid: string, message: string) {
   const updates: Record<string, string> = {};
 
-  const mobileMatch = message.match(/\b(09\d{9}|(\+63)\d{10})\b/);
-  if (mobileMatch) updates.mobile_number = mobileMatch[0];
+  const extractedPhones = extractPhMobiles(message);
+  if (extractedPhones.length > 0) updates.mobile_number = `0${extractedPhones[0]}`;
 
   const stoveMap: Record<string, string> = {
     induction: "Induction", gas: "Gas", electric: "Electric",
@@ -551,7 +584,9 @@ async function extractAndUpdateCRM(psid: string, message: string) {
   if (Object.keys(applied).length > 0) {
     console.log(`Applied CRM auto-updates for PSID ${psid}:`, JSON.stringify(applied));
   }
-  if (applied.mobile_number) {
-    await autoLinkChatCustomerIfExactMatch(supabase, psid, null, applied.mobile_number);
+  // Always attempt auto-link with extracted phone(s), even if customers.mobile_number UNIQUE rejected the stub update
+  for (const phone of extractedPhones) {
+    const linked = await autoLinkChatCustomerIfExactMatch(supabase, psid, null, phone);
+    if (linked) break;
   }
 }

@@ -1,20 +1,60 @@
 import { SupabaseClient } from "jsr:@supabase/supabase-js@2";
 
 const PAGE_ID = "101058226004061";
+const OWN_GCASH = new Set(["9171869554", "9232902128"]);
+
+export function normalizePhMobile(raw: string | null | undefined): string {
+  if (!raw) return "";
+  const digits = raw.replace(/\D/g, "");
+  let norm = "";
+  if (/^00639\d{9}$/.test(digits)) norm = digits.slice(4);
+  else if (/^639\d{9}$/.test(digits)) norm = digits.slice(2);
+  else if (/^09\d{9}$/.test(digits)) norm = digits.slice(1);
+  else if (/^9\d{9}$/.test(digits)) norm = digits;
+  else return "";
+  return OWN_GCASH.has(norm) ? "" : norm;
+}
+
+export function extractPhMobiles(text: string | null | undefined): string[] {
+  if (!text) return [];
+  const re = /(?<!\d)(?:\+?63|0063|0)?[\s\-.\(]*9\d{2}[\s\-.\)]*\d{3}[\s\-.\)]*\d{4}(?!\d)/g;
+  const found = new Set<string>();
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const norm = normalizePhMobile(m[0]);
+    if (norm) found.add(norm);
+  }
+  return Array.from(found);
+}
+
+function normChatText(raw: string | null | undefined): string {
+  if (!raw) return "";
+  return raw
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\bbrgy\.?\b/g, "barangay")
+    .replace(/\bprk\.?\b/g, "purok")
+    .replace(/\bsta\.?\b/g, "santa")
+    .replace(/\bsto\.?\b/g, "santo")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 /**
- * Connect a Messenger contact to a customer account automatically ONLY when the
- * phone number AND the name both agree with exactly one account that has no chat
- * yet, and the Messenger record has no orders / store credit of its own.
- * Everything less certain is left for staff to confirm in Live Chat.
- * Pairs staff marked "not the same person" are excluded by the database.
+ * Connect a Messenger contact to a customer account automatically ONLY when:
+ * 1) A canonical PH mobile in chat matches exactly ONE unlinked CRM buyer,
+ * 2) That buyer's name OR structured address (city/barangay) also appears in chat
+ *    (so OFW/receiver-only phones without corroboration go to Owner Review instead), and
+ * 3) The Messenger record has no orders / store credit of its own.
  */
 export async function autoLinkChatCustomerIfExactMatch(
   supabase: SupabaseClient,
   psid: string,
   fullName: string | null,
   mobileNumber?: string | null
-) {
+): Promise<boolean> {
   try {
     const { data: currentCust } = await supabase
       .from("customers")
@@ -22,44 +62,111 @@ export async function autoLinkChatCustomerIfExactMatch(
       .eq("psid", psid)
       .maybeSingle();
 
-    // Already a real account (address, orders or credit): never merge it automatically
     const orderCount = Number((currentCust as any)?.orders?.[0]?.count ?? 0);
     if (
       currentCust?.address_line || currentCust?.city || orderCount > 0 ||
       Math.abs(Number(currentCust?.store_credit ?? 0)) > 0.009
     ) {
-      return;
+      return false;
     }
 
-    const nameToMatch = fullName || currentCust?.full_name || null;
-    const phoneToMatch = mobileNumber || currentCust?.mobile_number || null;
-    // Both are needed: a name alone (common names) or a phone alone (OFWs send the
-    // receiver's number) is not enough to merge without asking.
-    if (!nameToMatch || !phoneToMatch || nameToMatch.startsWith("Customer-")) return;
+    const normPhone = normalizePhMobile(mobileNumber || currentCust?.mobile_number || null);
+    if (!normPhone) return false;
 
-    const { data: matches } = await supabase.rpc("find_matching_customers_for_chat", {
-      p_psid: psid,
-      p_name: nameToMatch,
-      p_phone: phoneToMatch,
-    });
+    const { data: candidates } = await supabase
+      .from("customers")
+      .select("id, full_name, mobile_number, city, barangay, province")
+      .is("psid", null)
+      .ilike("mobile_number", `%${normPhone.slice(-7)}%`)
+      .limit(10);
 
-    if (!matches || !Array.isArray(matches)) return;
+    const phoneMatches = (candidates ?? []).filter(
+      (c: any) => normalizePhMobile(c.mobile_number) === normPhone
+    );
+    if (phoneMatches.length === 0) return false;
 
-    const safe = matches.filter(
-      (m: any) => !m.psid && m.phone_match === true && (m.name_match === "exact" || m.name_match === "similar")
+    // Exclude dismissed pairs
+    const { data: dismissals } = await supabase
+      .from("chat_match_dismissals")
+      .select("customer_id")
+      .eq("psid", psid);
+    const dismissedIds = new Set((dismissals ?? []).map((d: any) => d.customer_id));
+    const eligible = phoneMatches.filter((c: any) => !dismissedIds.has(c.id));
+    if (eligible.length === 0) return false;
+
+    if (eligible.length > 1) {
+      // Multiple unlinked CRM buyers share this phone -> route to Owner Review Queue
+      for (const b of eligible.slice(0, 3)) {
+        await supabase.from("messenger_link_suggestions").upsert({
+          customer_id: b.id,
+          psid,
+          score: 50,
+          tier: "conflict_multi_buyer",
+          signals: { phoneInChat: true },
+          evidence: [{ signal: "phone", snippet: `Phone 0${normPhone} matched multiple CRM buyers` }],
+          status: "pending",
+          updated_at: new Date().toISOString(),
+        }, { onConflict: "customer_id,psid" });
+      }
+      return false;
+    }
+
+    const buyer = eligible[0];
+    const { data: logs } = await supabase
+      .from("conversation_logs")
+      .select("message_text")
+      .eq("customer_psid", psid)
+      .order("created_at", { ascending: false })
+      .limit(50);
+
+    const chatBlob = normChatText((logs ?? []).map((l: any) => l.message_text || "").join(" "));
+    const buyerName = normChatText(buyer.full_name || "");
+    const nameParts = buyerName.split(" ").filter((w) => w.length >= 3);
+    const surname = nameParts.length >= 2 ? nameParts[nameParts.length - 1] : "";
+    const first = nameParts[0] || "";
+    const nameInChat = Boolean(
+      (surname && chatBlob.includes(surname)) || (first && chatBlob.includes(first))
     );
 
-    if (safe.length === 1) {
+    const cityClean = normChatText(buyer.city || "").replace(/\b(city of|city)\b/g, "").trim();
+    const brgyClean = normChatText(buyer.barangay || "").replace(/\bbarangay\b/g, "").trim();
+    const addrInChat = Boolean(
+      (cityClean.length >= 3 && chatBlob.includes(cityClean)) ||
+      (brgyClean.length >= 3 && chatBlob.includes(brgyClean))
+    );
+
+    const fbNameNorm = normChatText(fullName || currentCust?.full_name || "");
+    const fbMatches = Boolean(surname && fbNameNorm.includes(surname) && first && fbNameNorm.includes(first));
+
+    if (nameInChat || addrInChat || fbMatches) {
       const { error } = await supabase.rpc("link_chat_psid_to_customer", {
         p_psid: psid,
-        p_customer_id: safe[0].id,
+        p_customer_id: buyer.id,
         p_merge_accounts: false,
-        p_method: "auto_phone_name",
+        p_method: "auto_phone_chat",
       });
-      if (error) console.warn("Auto-link skipped:", error.message);
+      if (error) {
+        console.warn("Auto-link skipped:", error.message);
+        return false;
+      }
+      return true;
     }
+
+    // Phone matched 1 buyer, but no name/address corroboration in chat yet -> Owner Review
+    await supabase.from("messenger_link_suggestions").upsert({
+      customer_id: buyer.id,
+      psid,
+      score: 50,
+      tier: "review",
+      signals: { phoneInChat: true },
+      evidence: [{ signal: "phone", snippet: `Phone 0${normPhone} found in chat` }],
+      status: "pending",
+      updated_at: new Date().toISOString(),
+    }, { onConflict: "customer_id,psid" });
+    return false;
   } catch (err) {
     console.warn("Non-fatal autoLinkChatCustomerIfExactMatch warning:", err);
+    return false;
   }
 }
 
@@ -153,11 +260,15 @@ export interface BackfillOptions {
   maxPages?: number;
   minDate?: string;
   maxDate?: string;
+  paginateMessages?: boolean;
+  fastSkip?: boolean;
 }
 
 /**
  * Paginates Graph API conversations backwards from most-recently-updated until
  * `minDate` (default 2026-08-01) or `maxPages` per invocation, inserting any missing messages.
+ * When `fastSkip` is true, pages whose conversations are all newer than `maxDate` are
+ * scanned with `fields=updated_time&limit=100` (~5-10x faster) until `maxDate` is reached.
  */
 export async function backfillConversations(
   supabase: SupabaseClient,
@@ -169,19 +280,29 @@ export async function backfillConversations(
   const maxPages = opts.maxPages ?? 2;
   const minDateMs = new Date(opts.minDate ?? "2026-08-01T00:00:00Z").getTime();
   const maxDateMs = opts.maxDate ? new Date(opts.maxDate).getTime() : null;
+  const fullFields = `participants,updated_time,messages.limit(${msgLimit}){message,from,created_time,id}`;
 
   let currentUrl: string | null =
     opts.nextUrl ||
-    `https://graph.facebook.com/v19.0/me/conversations?limit=${convLimit}&fields=participants,updated_time,messages.limit(${msgLimit}){message,from,created_time,id}&access_token=${encodeURIComponent(pageToken)}`;
+    `https://graph.facebook.com/v19.0/me/conversations?limit=${convLimit}&fields=${fullFields}&access_token=${encodeURIComponent(pageToken)}`;
+
+  if (opts.fastSkip && maxDateMs !== null && currentUrl) {
+    const u = new URL(currentUrl);
+    u.searchParams.set("fields", "updated_time");
+    u.searchParams.set("limit", "100");
+    currentUrl = u.toString();
+  }
 
   let syncedConversations = 0;
   let insertedCount = 0;
   let oldestUpdatedTime: string | null = null;
   let reachedMinDate = false;
+  let reachedMaxDate = false;
   let page = 0;
 
   while (currentUrl && page < maxPages && !reachedMinDate) {
     page++;
+    const pageStartUrl = currentUrl;
     const res = await fetch(currentUrl);
     const data = await res.json();
     if (!res.ok || data.error) {
@@ -193,6 +314,31 @@ export async function backfillConversations(
     if (conversations.length === 0) {
       currentUrl = null;
       break;
+    }
+
+    if (opts.fastSkip && maxDateMs !== null) {
+      let pageHasTarget = false;
+      for (const c of conversations) {
+        if (c.updated_time) {
+          oldestUpdatedTime = c.updated_time;
+          if (new Date(c.updated_time).getTime() <= maxDateMs) {
+            pageHasTarget = true;
+            break;
+          }
+        }
+      }
+      syncedConversations += conversations.length;
+      if (pageHasTarget) {
+        // Rewind to pageStartUrl with full fields so the next call fetches messages for this page
+        const u = new URL(pageStartUrl);
+        u.searchParams.set("fields", fullFields);
+        u.searchParams.set("limit", String(convLimit));
+        currentUrl = u.toString();
+        reachedMaxDate = true;
+        break;
+      }
+      currentUrl = data.paging?.next ?? null;
+      continue;
     }
 
     const toProcess: any[] = [];
@@ -212,7 +358,7 @@ export async function backfillConversations(
     }
 
     if (toProcess.length > 0) {
-      insertedCount += await processConversations(supabase, toProcess, false);
+      insertedCount += await processConversations(supabase, toProcess, Boolean(opts.paginateMessages));
     }
     syncedConversations += conversations.length;
     currentUrl = reachedMinDate ? null : (data.paging?.next ?? null);
@@ -223,6 +369,7 @@ export async function backfillConversations(
     insertedCount,
     oldestUpdatedTime,
     nextUrl: currentUrl,
+    reachedMaxDate,
     done: !currentUrl || reachedMinDate,
   };
 }
@@ -249,9 +396,18 @@ async function fetchMessageAttachment(
     }
     const att = data.attachments?.data?.[0];
     if (!att) return null;
-    const imageUrl: string | null = att.image_data?.url ?? null;
+    const rawImageUrl: string | null = att.image_data?.url ?? null;
+    const isSticker =
+      Boolean(att.image_data?.render_as_sticker) ||
+      Boolean(rawImageUrl && /\/t39\.1997-6\//.test(rawImageUrl));
+    if (isSticker) {
+      return { type: "sticker", imageUrl: null };
+    }
     const mime = String(att.mime_type || "");
-    return { type: imageUrl || mime.startsWith("image/") ? "image" : mime.split("/")[0] || "file", imageUrl };
+    return {
+      type: rawImageUrl || mime.startsWith("image/") ? "image" : mime.split("/")[0] || "file",
+      imageUrl: rawImageUrl,
+    };
   } catch (err) {
     console.warn("Graph API attachment fetch failed:", err);
     return null;
@@ -335,7 +491,11 @@ async function processConversations(
         if (existingList.some((log: any) => log.metadata?.fb_mid === fbMid)) continue;
         const att = await fetchMessageAttachment(fbMid, photoToken);
         if (!att) continue;
-        text = att.imageUrl ? "[Sent a photo]" : `[Sent an attachment: ${att.type}]`;
+        text = att.type === "sticker"
+          ? "[Sent a sticker]"
+          : att.imageUrl
+            ? "[Sent a photo]"
+            : `[Sent an attachment: ${att.type}]`;
         imageUrl = att.imageUrl;
         // The webhook may have logged this photo already (no fb_mid). Match each webhook row
         // once, so 3 screenshots sent together aren't collapsed into one.
@@ -399,8 +559,8 @@ async function extractCustomerDetailsFromSync(
 ) {
   try {
     const updates: Record<string, string> = {};
-    const mobileMatch = message.match(/\b(09\d{9}|(\+63)\d{10})\b/);
-    if (mobileMatch) updates.mobile_number = mobileMatch[0];
+    const extractedPhones = extractPhMobiles(message);
+    if (extractedPhones.length > 0) updates.mobile_number = `0${extractedPhones[0]}`;
 
     const stoveMap: Record<string, string> = {
       induction: "Induction", gas: "Gas", electric: "Electric",
@@ -418,11 +578,151 @@ async function extractCustomerDetailsFromSync(
       if (message.toLowerCase().includes(city.toLowerCase())) { updates.location_city = city; break; }
     }
 
-    const applied = await fillMissingCustomerDetails(supabase, psid, updates);
-    if (applied.mobile_number) {
-      await autoLinkChatCustomerIfExactMatch(supabase, psid, fullName, applied.mobile_number);
+    await fillMissingCustomerDetails(supabase, psid, updates);
+    for (const phone of extractedPhones) {
+      const linked = await autoLinkChatCustomerIfExactMatch(supabase, psid, fullName, phone);
+      if (linked) break;
     }
   } catch {
-    // Non-fatal if mobile number already exists on another record
+    // Non-fatal
   }
+}
+
+/**
+ * Dig backward through a single unlinked Messenger thread 100 messages per page
+ * until a phone number or #XXXXXXX order ID is found (or auto-linked), stopping early
+ * as soon as a match signal appears or skipping immediately if already linked.
+ */
+export async function digConversationUntilMatch(
+  supabase: SupabaseClient,
+  pageToken: string,
+  psid: string,
+  maxPages = 10
+): Promise<{
+  skipped?: string;
+  linked: boolean;
+  foundPhone: boolean;
+  foundOrderId: boolean;
+  pagesFetched: number;
+  insertedCount: number;
+}> {
+  const { data: existingCust } = await supabase
+    .from("customers")
+    .select("id, full_name, orders(count)")
+    .eq("psid", psid)
+    .maybeSingle();
+
+  const orderCount = Number((existingCust as any)?.orders?.[0]?.count ?? 0);
+  if (orderCount > 0) {
+    return { skipped: "already_linked", linked: true, foundPhone: false, foundOrderId: false, pagesFetched: 0, insertedCount: 0 };
+  }
+
+  const firstUrl = `https://graph.facebook.com/v19.0/me/conversations?user_id=${encodeURIComponent(psid)}&fields=participants,messages.limit(100){message,from,created_time,id}&access_token=${encodeURIComponent(pageToken)}`;
+  const firstRes = await fetch(firstUrl);
+  const firstData = await firstRes.json();
+  if (!firstRes.ok || firstData.error) {
+    throw new Error(firstData.error?.message || "Failed to fetch conversation");
+  }
+
+  const conv = firstData.data?.[0];
+  if (!conv) {
+    return { skipped: "no_conversation", linked: false, foundPhone: false, foundOrderId: false, pagesFetched: 0, insertedCount: 0 };
+  }
+
+  const participants = conv.participants?.data ?? [];
+  const customer = participants.find((p: any) => p.id && p.id !== PAGE_ID);
+  const fullName: string | null = customer?.name ?? existingCust?.full_name ?? null;
+  await ensureChatCustomer(supabase, psid, fullName);
+
+  const { data: existingLogs } = await supabase
+    .from("conversation_logs")
+    .select("message_text, created_at, metadata")
+    .eq("customer_psid", psid)
+    .order("created_at", { ascending: false })
+    .limit(1000);
+
+  const existingMids = new Set<string>();
+  const existingKeys = new Set<string>();
+  for (const log of existingLogs ?? []) {
+    if (log.metadata?.fb_mid) existingMids.add(String(log.metadata.fb_mid));
+    if (log.message_text && log.created_at) {
+      const bucket = Math.floor(new Date(log.created_at).getTime() / 60000);
+      existingKeys.add(`${bucket}:${log.message_text}`);
+    }
+  }
+
+  let pagesFetched = 0;
+  let insertedCount = 0;
+  let linked = false;
+  let foundPhone = false;
+  let foundOrderId = false;
+  let rawMessages: any[] = conv.messages?.data ?? [];
+  let nextUrl: string | undefined = conv.messages?.paging?.next;
+
+  while (pagesFetched < maxPages) {
+    pagesFetched++;
+    const toInsert: Record<string, unknown>[] = [];
+    const pagePhones = new Set<string>();
+
+    for (const msg of rawMessages) {
+      const text = msg.message?.trim();
+      if (!text) continue;
+      const fbMid = msg.id ? String(msg.id) : "";
+      const msgTimeMs = new Date(msg.created_time).getTime();
+      const bucket = Math.floor(msgTimeMs / 60000);
+
+      if (/#[0-9a-f]{7}\b/i.test(text)) foundOrderId = true;
+      for (const ph of extractPhMobiles(text)) {
+        foundPhone = true;
+        pagePhones.add(ph);
+      }
+
+      const dup = (fbMid && existingMids.has(fbMid)) || existingKeys.has(`${bucket}:${text}`) || existingKeys.has(`${bucket - 1}:${text}`) || existingKeys.has(`${bucket + 1}:${text}`);
+      if (!dup) {
+        if (fbMid) existingMids.add(fbMid);
+        existingKeys.add(`${bucket}:${text}`);
+        toInsert.push({
+          customer_psid: psid,
+          customer_name: fullName,
+          message_text: text,
+          sender_type: msg.from?.id === PAGE_ID ? "agent" : "customer",
+          created_at: msg.created_time,
+          metadata: fbMid ? { fb_mid: fbMid } : null,
+        });
+      }
+    }
+
+    if (toInsert.length > 0) {
+      const { error: insErr } = await supabase.from("conversation_logs").insert(toInsert);
+      if (insErr) {
+        // Fallback 1-by-1 if a duplicate fb_mid raced
+        for (const row of toInsert) {
+          const { error: e1 } = await supabase.from("conversation_logs").insert([row]);
+          if (!e1) insertedCount++;
+        }
+      } else {
+        insertedCount += toInsert.length;
+      }
+    }
+
+    for (const ph of pagePhones) {
+      if (await autoLinkChatCustomerIfExactMatch(supabase, psid, fullName, ph)) {
+        linked = true;
+        break;
+      }
+    }
+
+    if (linked || foundPhone || foundOrderId || !nextUrl) break;
+
+    const nextRes = await fetch(nextUrl);
+    const nextData = await nextRes.json();
+    if (!nextRes.ok || nextData.error) {
+      throw new Error(nextData.error?.message || "Failed to paginate messages");
+    }
+    rawMessages = nextData.data ?? [];
+    nextUrl = nextData.paging?.next;
+    if (rawMessages.length === 0) break;
+  }
+
+  return { linked, foundPhone, foundOrderId, pagesFetched, insertedCount };
 }
