@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { round2 } from './order-payment-rules';
+import { paymentRejectionOrderDelta } from '@/lib/payments/payment-fee-rules';
 import { adjustCustomerStoreCredit } from './store-credit-service';
 import { notifyOwners } from '@/lib/services/customer-returns/customer-return-service';
 
@@ -25,6 +26,8 @@ export interface PaymentBefore {
   status: string | null;
   notes: string | null;
   payment_method?: string | null;
+  fee_type?: string | null;
+  fee_amount?: number | string | null;
 }
 
 interface OrderRow {
@@ -32,6 +35,7 @@ interface OrderRow {
   status: string | null;
   total_amount: number | string | null;
   amount_paid: number | string | null;
+  shipping_fee?: number | string | null;
   customer_id: string | null;
   sales_person_name: string | null;
 }
@@ -85,7 +89,7 @@ export async function applyPaymentRejectionMoney(
   // and direct store credit restored/re-taken when rejecting/restoring a 'Store Credit' payment.
   const perOrder = new Map<
     string,
-    { delta: number; madeCredit: boolean; directCreditDelta: number; paymentIds: string[] }
+    { delta: number; sfDelta: number; madeCredit: boolean; directCreditDelta: number; paymentIds: string[] }
   >();
   for (const p of before) {
     if (!p.order_id) continue;
@@ -94,13 +98,23 @@ export async function applyPaymentRejectionMoney(
     if (wasRejected === nowRejected) continue;
     const amount = Number(p.amount) || 0;
     if (amount <= 0) continue;
-    const delta = nowRejected ? -amount : amount;
-    const entry = perOrder.get(p.order_id) || { delta: 0, madeCredit: true, directCreditDelta: 0, paymentIds: [] };
+    const sign = nowRejected ? -1 : 1;
+    const { paidDelta, shippingFeeDelta, madeCredit } = paymentRejectionOrderDelta(p);
+    const delta = round2(sign * paidDelta);
+    const sfDelta = round2(sign * shippingFeeDelta);
+    const entry = perOrder.get(p.order_id) || {
+      delta: 0,
+      sfDelta: 0,
+      madeCredit: true,
+      directCreditDelta: 0,
+      paymentIds: [],
+    };
     entry.delta = round2(entry.delta + delta);
+    entry.sfDelta = round2(entry.sfDelta + sfDelta);
     if (p.payment_method === 'Store Credit') {
       entry.madeCredit = false;
       entry.directCreditDelta = round2(entry.directCreditDelta + storeCreditMethodDelta(p.payment_method, delta));
-    } else if ((p.notes || '').includes('[Tip / Keep the change')) {
+    } else if (!madeCredit) {
       entry.madeCredit = false;
     }
     entry.paymentIds.push(p.id);
@@ -111,7 +125,7 @@ export async function applyPaymentRejectionMoney(
 
   const { data, error } = await supabase
     .from('orders')
-    .select('id, status, total_amount, amount_paid, customer_id, sales_person_name')
+    .select('id, status, total_amount, amount_paid, shipping_fee, customer_id, sales_person_name')
     .in('id', Array.from(perOrder.keys()));
   if (error) throw error;
 
@@ -121,10 +135,20 @@ export async function applyPaymentRejectionMoney(
       summary.skippedCancelled += 1;
       continue;
     }
-    const change = paidChange(order, move.delta, move.madeCredit);
+    const nextTotal = round2(Math.max(0, Number(order.total_amount || 0) + move.sfDelta));
+    const nextSf = round2(Math.max(0, Number(order.shipping_fee || 0) + move.sfDelta));
+    const change = paidChange({ total_amount: nextTotal, amount_paid: order.amount_paid }, move.delta, move.madeCredit);
+    const orderPatch: Record<string, unknown> = {
+      amount_paid: change.newPaid,
+      balance_due: change.newBalance,
+    };
+    if (move.sfDelta !== 0) {
+      orderPatch.total_amount = nextTotal;
+      orderPatch.shipping_fee = nextSf;
+    }
     const { error: updErr } = await supabase
       .from('orders')
-      .update({ amount_paid: change.newPaid, balance_due: change.newBalance })
+      .update(orderPatch)
       .eq('id', order.id);
     if (updErr) throw updErr;
     summary.ordersAdjusted += 1;

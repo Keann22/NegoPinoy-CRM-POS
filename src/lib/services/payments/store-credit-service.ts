@@ -103,7 +103,7 @@ export async function getCustomerCreditInfo(
 ): Promise<CustomerCreditInfo> {
   const { data: orderData, error: orderErr } = await supabase
     .from('orders')
-    .select('id, customer_id, balance_due, customers(id, full_name, store_credit)')
+    .select('id, customer_id, balance_due, payment_method, customers(id, full_name, store_credit), payments(amount, payment_method, status)')
     .eq('id', orderId)
     .single();
 
@@ -120,6 +120,13 @@ export async function getCustomerCreditInfo(
   const storeCredit = round2(Number(customer?.store_credit || 0));
   const balanceDue = round2(Math.max(0, Number(orderData.balance_due || 0)));
   const hasPendingPayment = await customerHasPendingPayment(supabase, customerId);
+  const paymentRows = Array.isArray(orderData.payments) ? orderData.payments : [];
+  const spxRemittanceRows = paymentRows.filter(
+    (p) => p.payment_method === 'SPX COD Remittance' && p.status !== 'Rejected'
+  );
+  const spxRemittanceTotal = round2(
+    spxRemittanceRows.reduce((sum, p) => sum + Number(p.amount || 0), 0)
+  );
 
   return {
     customerId,
@@ -127,6 +134,9 @@ export async function getCustomerCreditInfo(
     storeCredit,
     balanceDue,
     hasPendingPayment,
+    spxRemittanceTotal,
+    spxRemittanceCount: spxRemittanceRows.length,
+    orderPaymentMethod: orderData.payment_method ?? null,
   };
 }
 

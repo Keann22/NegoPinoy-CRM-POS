@@ -1,81 +1,64 @@
 'use client';
 
-import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
-import * as z from "zod";
-import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
-import { useSupabase } from "@/lib/supabase/hooks";
-import { useUserProfile } from "@/hooks/useUserProfile";
-import { useToast } from "@/hooks/use-toast";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Calendar } from "@/components/ui/calendar";
-import { AlertCircle, CalendarIcon, Loader2 } from "lucide-react";
-import { cn } from "@/lib/utils";
-import { format } from "date-fns";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import type { Order } from "@/app/dashboard/orders/page";
-import { useEffect, useState, useMemo } from "react";
-import { FileUpload } from "../ui/file-upload";
-import { useGcashTransfer } from "@/hooks/useGcashTransfer";
-import { TransferOrdersPicker } from "./payments/transfer-orders-picker";
-import { useCustomerCredit } from "@/hooks/useCustomerCredit";
-import { OverpaymentTipNotice } from "./payments/OverpaymentTipNotice";
+import { useEffect, useMemo, useState } from 'react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { Loader2 } from 'lucide-react';
+import type { Order } from '@/app/dashboard/orders/page';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
+import { Textarea } from '@/components/ui/textarea';
+import { useCustomerCredit } from '@/hooks/useCustomerCredit';
+import { useGcashTransfer } from '@/hooks/useGcashTransfer';
+import { useLogPaymentCopilot } from '@/hooks/useLogPaymentCopilot';
 import {
-  type PaymentFormValues,
+  paymentSchema,
+  submitStandardPayment,
   submitStoreCreditPayment,
   submitTransferPayment,
-  submitStandardPayment,
-} from "@/hooks/useLogPaymentSubmission";
-
-const paymentSchema = z.object({
-  paymentDate: z.date({ required_error: "A payment date is required." }),
-  amount: z.coerce.number().positive("Amount must be positive"),
-  paymentMethod: z.enum(["Cash", "GCash", "Maya", "Bank Transfer", "Credit Card", "Other", "Shopee Platform Payouts", "COD Payed", "Store Credit"], {
-    required_error: "Please select a payment method.",
-  }),
-  notes: z.string().optional(),
-  proofOfPayment: z.any().optional(),
-  isTip: z.boolean().default(false),
-  cashAlreadyInBox: z.boolean().optional(),
-}).superRefine((data, ctx) => {
-  if (data.paymentMethod !== "Store Credit" && data.paymentMethod !== "Cash") {
-    if (!data.proofOfPayment || data.proofOfPayment.length === 0) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Proof of payment is required.",
-        path: ["proofOfPayment"],
-      });
-    }
-  }
-});
+  type PaymentFormValues,
+} from '@/hooks/useLogPaymentSubmission';
+import { useToast } from '@/hooks/use-toast';
+import { useUserProfile } from '@/hooks/useUserProfile';
+import { useSupabase } from '@/lib/supabase/hooks';
+import { cn } from '@/lib/utils';
+import { useReceiptPreviewOcr } from '@/hooks/useReceiptPreviewOcr';
+import { detectReceiptAmountMismatch } from '@/lib/payments/payment-fee-rules';
+import { CopilotPaymentStrip } from './payments/copilot-payment-strip';
+import { PaymentBasicFields } from './payments/payment-basic-fields';
+import { PaymentExcessAndFeeSection } from './payments/PaymentExcessAndFeeSection';
+import { PaymentPrecheckAlert } from './payments/payment-precheck-alert';
+import { CopilotScreenshotPreview, PaymentProofField } from './payments/payment-proof-field';
+import { PaymentSplitAndCashSection } from './payments/payment-split-and-cash-section';
+import { ReceiptMismatchNotice } from './payments/ReceiptMismatchNotice';
+import { SpxRemittanceWarning } from './payments/SpxRemittanceWarning';
 
 interface LogPaymentDialogProps {
   order: Order;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSuccess?: () => void;
+  copilotActionId?: string | null;
 }
 
-const SPLIT_METHODS = ["GCash", "Maya", "Bank Transfer"];
-const BASE_PAYMENT_METHODS = ["GCash", "Maya", "Bank Transfer", "Cash", "Shopee Platform Payouts", "COD Payed", "Credit Card", "Other"];
+const SPLIT_METHODS = ['GCash', 'Maya', 'Bank Transfer'];
+const BASE_PAYMENT_METHODS = ['GCash', 'Maya', 'Bank Transfer', 'Cash', 'Shopee Platform Payouts', 'COD Payed', 'Credit Card', 'Other'];
 
 export function LogPaymentDialog(props: LogPaymentDialogProps) {
-  const { order, open, onOpenChange } = props;
+  const { order, open, onOpenChange, copilotActionId } = props;
   const supabase = useSupabase();
   const { userProfile } = useUserProfile();
   const { toast } = useToast();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [splitMode, setSplitMode] = useState(false);
+  const [presetShares, setPresetShares] = useState<Array<{ orderId: string; amount: number }> | null>(null);
+  const [mismatchConfirmed, setMismatchConfirmed] = useState(false);
+  const [mismatchReason, setMismatchReason] = useState('');
 
-  const isCashierOrMgmt = Boolean(
-    userProfile?.roles.some((r) => ["Cashier", "Owner", "Admin"].includes(r)),
-  );
-  const isCashierOnly = Boolean(userProfile?.roles.includes("Cashier"));
-
+  const isManagement = Boolean(userProfile?.roles.some((r) => ['Owner', 'Admin'].includes(r)));
+  const isCashierOrMgmt = Boolean(userProfile?.roles.some((r) => ['Cashier', 'Owner', 'Admin'].includes(r)));
+  const isCashierOnly = Boolean(userProfile?.roles.includes('Cashier'));
   const { info: creditInfo } = useCustomerCredit(order?.id, open);
 
   const form = useForm<PaymentFormValues>({
@@ -83,63 +66,127 @@ export function LogPaymentDialog(props: LogPaymentDialogProps) {
     defaultValues: {
       paymentDate: new Date(),
       amount: order.balanceDue > 0 ? order.balanceDue : 0,
-      paymentMethod: "GCash",
-      notes: "",
+      paymentMethod: 'GCash',
+      referenceNumber: '',
+      notes: '',
       proofOfPayment: [],
+      existingProofUrl: null,
       isTip: false,
+      excessDisposition: 'store_credit',
+      partialFeeEnabled: false,
+      partialFeeType: 'late_penalty',
+      partialFeeAmount: 0,
       cashAlreadyInBox: isCashierOnly,
     },
   });
 
-  const selectedMethod = form.watch("paymentMethod");
-  const watchAmount = Number(form.watch("amount") || 0);
-  const isStoreCredit = selectedMethod === "Store Credit";
+  const selectedMethod = form.watch('paymentMethod');
+  const watchAmount = Number(form.watch('amount') || 0);
+  const existingProofUrl = form.watch('existingProofUrl') ?? null;
+  const proofFiles = form.watch('proofOfPayment') as File[] | undefined;
+  const proofFile = Array.isArray(proofFiles) && proofFiles[0] instanceof File ? proofFiles[0] : null;
+  const watchRef = form.watch('referenceNumber') || '';
+  const isStoreCredit = selectedMethod === 'Store Credit';
 
   const customerCredit = creditInfo?.storeCredit || 0;
-  const availableMethods = useMemo(() => {
-    if (customerCredit > 0.009) {
-      return ["Store Credit", ...BASE_PAYMENT_METHODS];
-    }
-    return BASE_PAYMENT_METHODS;
-  }, [customerCredit]);
+  const availableMethods = useMemo(
+    () => (customerCredit > 0.009 ? ['Store Credit', ...BASE_PAYMENT_METHODS] : BASE_PAYMENT_METHODS),
+    [customerCredit]
+  );
+  const maxStoreCreditUsable = useMemo(
+    () => Math.min(customerCredit, Math.max(0, order.balanceDue || 0)),
+    [customerCredit, order.balanceDue]
+  );
 
-  const maxStoreCreditUsable = useMemo(() => {
-    return Math.min(customerCredit, Math.max(0, order.balanceDue || 0));
-  }, [customerCredit, order.balanceDue]);
-
-  const handleMethodChange = (value: string) => {
-    form.setValue("paymentMethod", value as any);
-    if (value === "Store Credit") {
-      setSplitMode(false);
-      form.setValue("amount", maxStoreCreditUsable);
-    }
-  };
-
+  const [precheckIncludeIds, setPrecheckIncludeIds] = useState<string[]>([]);
   const isSplit = !isStoreCredit && splitMode && SPLIT_METHODS.includes(selectedMethod);
-  const transfer = useGcashTransfer(order.id, open && isSplit);
+  const transferIncludeIds = useMemo(() => {
+    const ids = new Set<string>(precheckIncludeIds);
+    for (const s of presetShares || []) if (s.orderId) ids.add(s.orderId);
+    return Array.from(ids);
+  }, [precheckIncludeIds, presetShares]);
+  const transfer = useGcashTransfer(order.id, open && isSplit, presetShares, transferIncludeIds);
   const extraAmount = isSplit ? watchAmount - transfer.sharesTotal : watchAmount - (order.balanceDue || 0);
 
+  const copilot = useLogPaymentCopilot({
+    order,
+    supabase,
+    open,
+    copilotActionId,
+    form,
+    isSplit,
+    transfer,
+    setSplitMode,
+    setPresetShares,
+    onSuccess: props.onSuccess,
+    onOpenChange,
+    setIsSubmitting,
+  });
+
+  const receiptOcr = useReceiptPreviewOcr({
+    open,
+    selectedMethod,
+    proofFile,
+    existingProofUrl,
+    copilotCard: copilot.activeCard,
+    currentRef: watchRef,
+    onAutoFillRef: (ref) => form.setValue('referenceNumber', ref),
+  });
+  const mismatch = useMemo(
+    () => detectReceiptAmountMismatch(watchAmount, receiptOcr.result?.ocrAmount),
+    [watchAmount, receiptOcr.result?.ocrAmount],
+  );
+
   useEffect(() => {
-    if (order && open) {
-      form.reset({
-        paymentDate: new Date(),
-        amount: order.balanceDue > 0 ? order.balanceDue : 0,
-        paymentMethod: "GCash",
-        notes: "",
-        proofOfPayment: [],
-        isTip: false,
-        cashAlreadyInBox: isCashierOnly,
-      });
-      setSplitMode(false);
+    setMismatchConfirmed(false);
+    setMismatchReason('');
+  }, [watchAmount, receiptOcr.result?.ocrAmount]);
+
+  useEffect(() => {
+    if (copilot.precheck?.status === 'whole_amount_on_one_order') {
+      setPrecheckIncludeIds([copilot.precheck.existingOrderId]);
+    } else if (!copilot.precheck) {
+      setPrecheckIncludeIds([]);
     }
+  }, [copilot.precheck]);
+
+  useEffect(() => {
+    if (!order || !open) return;
+    form.reset({
+      paymentDate: new Date(),
+      amount: order.balanceDue > 0 ? order.balanceDue : 0,
+      paymentMethod: 'GCash',
+      referenceNumber: '',
+      notes: '',
+      proofOfPayment: [],
+      existingProofUrl: null,
+      isTip: false,
+      excessDisposition: 'store_credit',
+      partialFeeEnabled: false,
+      partialFeeType: 'late_penalty',
+      partialFeeAmount: 0,
+      cashAlreadyInBox: isCashierOnly,
+    });
+    setSplitMode(false);
+    setPresetShares(null);
+    setMismatchConfirmed(false);
+    setMismatchReason('');
   }, [order, open, form, isCashierOnly]);
+
+  const handleMethodChange = (value: string) => {
+    form.setValue('paymentMethod', value as PaymentFormValues['paymentMethod']);
+    if (value === 'Store Credit') {
+      setSplitMode(false);
+      form.setValue('amount', maxStoreCreditUsable);
+    }
+  };
 
   async function onSubmit(values: PaymentFormValues) {
     if (isStoreCredit) {
       if (values.amount > maxStoreCreditUsable + 0.009) {
         toast({
-          variant: "destructive",
-          title: "Amount too high",
+          variant: 'destructive',
+          title: 'Amount too high',
           description: `Cannot exceed available store credit or balance due (max ₱${maxStoreCreditUsable.toFixed(2)}).`,
         });
         return;
@@ -147,18 +194,11 @@ export function LogPaymentDialog(props: LogPaymentDialogProps) {
       setIsSubmitting(true);
       try {
         const { creditLeft } = await submitStoreCreditPayment(order.id, values.amount, values.notes);
-        toast({
-          title: "Store Credit Applied",
-          description: `₱${values.amount.toFixed(2)} paid with store credit. ₱${creditLeft.toFixed(2)} credit left.`,
-        });
-        if (props.onSuccess) props.onSuccess();
-        props.onOpenChange(false);
-      } catch (error: any) {
-        toast({
-          variant: "destructive",
-          title: "Save Failed",
-          description: error.message || "Could not apply store credit.",
-        });
+        toast({ title: 'Store Credit Applied', description: `₱${values.amount.toFixed(2)} paid with store credit. ₱${creditLeft.toFixed(2)} credit left.` });
+        props.onSuccess?.();
+        onOpenChange(false);
+      } catch (error: unknown) {
+        toast({ variant: 'destructive', title: 'Save Failed', description: error instanceof Error ? error.message : 'Could not apply store credit.' });
       } finally {
         setIsSubmitting(false);
       }
@@ -174,244 +214,208 @@ export function LogPaymentDialog(props: LogPaymentDialogProps) {
         toast({ variant: 'destructive', title: 'Orders add up to more than the GCash', description: "Lower an order's amount." });
         return;
       }
+    } else if (extraAmount <= 0.009 && values.partialFeeEnabled) {
+      if (!(values.partialFeeAmount > 0) || values.partialFeeAmount >= values.amount) {
+        toast({ variant: 'destructive', title: 'Check the SF / Penalty amount', description: 'Fee amount must be greater than ₱0 and less than the payment.' });
+        return;
+      }
     }
 
-    setIsSubmitting(true);
-    toast({
-      title: "Processing Payment...",
-      description: `Your payment for order #${order.id.substring(0, 7)} is being saved.`,
-    });
+    if (mismatch.status !== 'none') {
+      if (!mismatchConfirmed || !mismatchReason.trim()) {
+        toast({
+          variant: 'destructive',
+          title: 'Entered amount does not match screenshot',
+          description: `Receipt shows ₱${mismatch.screenshotAmount.toFixed(2)}. Use the quick-fix buttons or tick the confirmation checkbox with a reason.`,
+        });
+        return;
+      }
+      values.notes = `${(values.notes || '').trim()} [Amount diff confirmed: receipt ₱${mismatch.screenshotAmount.toFixed(2)}, entered ₱${mismatch.enteredAmount.toFixed(2)} — ${mismatchReason.trim()}]`.trim();
+    }
 
+    const precheckRes = await copilot.runPrecheck(values, isManagement);
+    if (!precheckRes.ok) return;
+    if (precheckRes.notes !== undefined) values.notes = precheckRes.notes;
+
+    setIsSubmitting(true);
     try {
       if (!supabase) return;
       if (isSplit) {
-        const result = await submitTransferPayment(supabase, transfer, values);
+        const result = await submitTransferPayment(supabase, transfer, values, receiptOcr.result);
+        await copilot.reportCopilotFormSave(values, { paymentIds: result.paymentIds, transferId: result.transferId });
         toast({ title: `Payment logged on ${result.transferCount} orders`, description: result.message });
-        if (props.onSuccess) props.onSuccess();
-        props.onOpenChange(false);
+        props.onSuccess?.();
+        onOpenChange(false);
         return;
       }
 
-      const { overpayment } = await submitStandardPayment(supabase, order, values);
-      if (overpayment > 0) {
-        toast({
-          title: "Overpayment Detected",
-          description: `₱${overpayment.toFixed(2)} has been added to the customer's store credit balance.`,
-        });
-      } else {
-        toast({
-          title: "Payment Logged Successfully",
-          description: `₱${values.amount.toFixed(2)} has been logged.`,
-        });
-      }
-
-      if (props.onSuccess) props.onSuccess();
-      props.onOpenChange(false);
-    } catch (error: any) {
-      console.error("Payment logging failed:", error);
-      toast({
-        variant: 'destructive',
-        title: 'Payment Save Failed',
-        description: error.message || 'Could not save the payment. Please try again.',
-      });
+      const { overpayment, paymentId } = await submitStandardPayment(supabase, order, values, receiptOcr.result);
+      await copilot.reportCopilotFormSave(values, { paymentIds: paymentId ? [paymentId] : [] });
+      toast(
+        overpayment > 0
+          ? { title: 'Overpayment Detected', description: `₱${overpayment.toFixed(2)} has been added to the customer's store credit balance.` }
+          : { title: 'Payment Logged Successfully', description: `₱${values.amount.toFixed(2)} has been logged.` }
+      );
+      props.onSuccess?.();
+      onOpenChange(false);
+    } catch (error: unknown) {
+      toast({ variant: 'destructive', title: 'Payment Save Failed', description: error instanceof Error ? error.message : 'Could not save the payment.' });
     } finally {
       setIsSubmitting(false);
     }
   }
 
+  const previewPhotoUrl = copilot.activeCard?.attachmentUrl || existingProofUrl;
+
   return (
-    <Dialog open={props.open} onOpenChange={(open) => {
-      if (!isSubmitting) props.onOpenChange(open);
-    }}>
-      <DialogContent className={cn("max-h-[90vh] overflow-y-auto", isSplit ? "sm:max-w-[560px]" : "sm:max-w-[425px]")}>
+    <Dialog open={open} onOpenChange={(o) => { if (!isSubmitting) onOpenChange(o); }}>
+      <DialogContent className={cn('max-h-[90vh] overflow-y-auto', previewPhotoUrl ? 'sm:max-w-[780px]' : isSplit ? 'sm:max-w-[560px]' : 'sm:max-w-[440px]')}>
         <DialogHeader>
-          <DialogTitle>Log Payment for Order</DialogTitle>
-          <DialogDescription>
-            Balance due: ₱{order.balanceDue.toFixed(2)}
-          </DialogDescription>
+          <DialogTitle>Log Payment for Order #{order.id.substring(0, 7).toUpperCase()}</DialogTitle>
+          <DialogDescription>Balance due: ₱{order.balanceDue.toFixed(2)}</DialogDescription>
         </DialogHeader>
-        <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4 py-4">
-            <FormField
-              control={form.control}
-              name="paymentDate"
-              render={({ field }) => (
-                <FormItem className="flex flex-col">
-                  <FormLabel>Payment Date</FormLabel>
-                  <Popover modal={false}>
-                    <PopoverTrigger asChild>
-                      <FormControl>
-                        <Button
-                          variant={"outline"}
-                          className={cn("w-full pl-3 text-left font-normal", !field.value && "text-muted-foreground")}
-                        >
-                          {field.value ? format(field.value, "PPP") : <span>Pick a date</span>}
-                          <CalendarIcon className="ml-auto h-4 w-4 opacity-50" />
-                        </Button>
-                      </FormControl>
-                    </PopoverTrigger>
-                    <PopoverContent className="w-auto p-0" align="start">
-                      <Calendar mode="single" selected={field.value} onSelect={field.onChange} initialFocus />
-                    </PopoverContent>
-                  </Popover>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
 
-            <FormField
-              control={form.control}
-              name="paymentMethod"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Payment Method</FormLabel>
-                  <Select onValueChange={handleMethodChange} value={field.value}>
-                    <FormControl>
-                      <SelectTrigger>
-                        <SelectValue placeholder="Select a payment method" />
-                      </SelectTrigger>
-                    </FormControl>
-                    <SelectContent>
-                      {availableMethods.map(method => (
-                        <SelectItem key={method} value={method}>{method}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {customerCredit > 0.009 && (
-                    <div className="space-y-1 mt-1">
-                      <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
-                        Customer has ₱{customerCredit.toFixed(2)} store credit
-                      </p>
-                      {creditInfo?.hasPendingPayment && (
-                        <div className="flex items-center gap-1 text-[11px] text-amber-600 bg-amber-50 dark:bg-amber-950/40 dark:text-amber-300 p-1.5 rounded border border-amber-200 dark:border-amber-800">
-                          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                          <span>Credit came from a payment not yet verified by owners.</span>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
+        <CopilotPaymentStrip
+          activeCard={copilot.activeCard}
+          suggestedCard={copilot.suggestedCard}
+          onAcceptSuggestion={copilot.applyCardToForm}
+          onDismissSuggestion={() => copilot.setSuggestedCard(null)}
+          onUnlinkActive={() => { copilot.setActiveCard(null); form.setValue('existingProofUrl', null); }}
+        />
 
-            <FormField
-              control={form.control}
-              name="amount"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{isSplit ? "Whole GCash amount (₱)" : isStoreCredit ? "Store credit to use (₱)" : "Amount (₱)"}</FormLabel>
-                  <FormControl>
-                    <Input
-                      type="number"
-                      step="0.01"
-                      max={isStoreCredit ? maxStoreCreditUsable : undefined}
-                      placeholder="0.00"
-                      {...field}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                  {isStoreCredit && (
-                    <div className="text-xs text-muted-foreground mt-1.5 bg-muted/40 p-2 rounded border">
-                      <span>Balance after: <b>₱{Math.max(0, (order.balanceDue || 0) - watchAmount).toFixed(2)}</b></span>
-                      <span className="mx-2">·</span>
-                      <span>Credit left: <b>₱{Math.max(0, customerCredit - watchAmount).toFixed(2)}</b></span>
-                    </div>
-                  )}
-                  {!isStoreCredit && (
-                    <OverpaymentTipNotice extraAmount={extraAmount} isSplit={isSplit} register={form.register} />
-                  )}
-                </FormItem>
-              )}
-            />
+        {copilot.precheck && (
+          <PaymentPrecheckAlert
+            outcome={copilot.precheck}
+            hasCopilotCard={Boolean(copilot.activeCard)}
+            appendAmount={
+              copilot.precheck.status === 'partly_logged'
+                ? Math.min(watchAmount > 0 ? watchAmount : copilot.precheck.remainingAmount, copilot.precheck.remainingAmount)
+                : undefined
+            }
+            isManagement={isManagement}
+            busy={isSubmitting}
+            overrideChecked={copilot.overrideChecked}
+            overrideReason={copilot.overrideReason}
+            onOverrideCheckedChange={copilot.setOverrideChecked}
+            onOverrideReasonChange={copilot.setOverrideReason}
+            onAppendShare={() => void copilot.handleAppendShare()}
+            onCloseCard={() => void copilot.handleCloseAlreadyLoggedCard()}
+            onSplitExisting={() => void copilot.handleSplitExisting()}
+            onDismiss={() => copilot.setPrecheck(null)}
+          />
+        )}
 
-            {!isStoreCredit && SPLIT_METHODS.includes(selectedMethod) && (
-              <label className="flex cursor-pointer items-start gap-2 rounded-lg border p-3 text-sm">
-                <input
-                  type="checkbox"
-                  className="mt-0.5 h-4 w-4 accent-primary"
-                  checked={splitMode}
-                  onChange={(e) => setSplitMode(e.target.checked)}
+        <div className={cn('grid gap-4', previewPhotoUrl ? 'md:grid-cols-[260px_1fr]' : 'grid-cols-1')}>
+          {previewPhotoUrl && <CopilotScreenshotPreview url={previewPhotoUrl} />}
+
+          <Form {...form}>
+            <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+              <PaymentBasicFields
+                form={form}
+                availableMethods={availableMethods}
+                selectedMethod={selectedMethod}
+                isStoreCredit={isStoreCredit}
+                isSplit={isSplit}
+                customerCredit={customerCredit}
+                hasPendingCreditPayment={Boolean(creditInfo?.hasPendingPayment)}
+                maxStoreCreditUsable={maxStoreCreditUsable}
+                onMethodChange={handleMethodChange}
+              />
+
+              {!isStoreCredit && (
+                <ReceiptMismatchNotice
+                  isScanning={receiptOcr.isScanning}
+                  ocrResult={receiptOcr.result}
+                  mismatch={mismatch}
+                  autoFilledRef={receiptOcr.autoFilledRef}
+                  canSplit={SPLIT_METHODS.includes(selectedMethod)}
+                  isSplit={isSplit}
+                  mismatchConfirmed={mismatchConfirmed}
+                  mismatchReason={mismatchReason}
+                  onConfirmChange={setMismatchConfirmed}
+                  onReasonChange={setMismatchReason}
+                  onUseScreenshotAmount={(amt) => form.setValue('amount', amt)}
+                  onSplitOrders={(amt) => {
+                    form.setValue('amount', amt);
+                    setSplitMode(true);
+                  }}
+                  onMarkDiffAsFee={(amt, diff) => {
+                    form.setValue('amount', amt);
+                    if (amt - Math.max(0, order.balanceDue || 0) > 0.009) {
+                      form.setValue('excessDisposition', 'shipping_fee');
+                    } else {
+                      form.setValue('partialFeeEnabled', true);
+                      form.setValue('partialFeeType', 'late_penalty');
+                      form.setValue('partialFeeAmount', diff);
+                    }
+                  }}
                 />
-                <span>
-                  <b>This GCash also paid other orders</b>
-                  <span className="block text-xs text-muted-foreground">
-                    Same customer only. Put the whole GCash amount above, then tick the orders.
-                  </span>
-                </span>
-              </label>
-            )}
+              )}
 
-            {isSplit && <TransferOrdersPicker transfer={transfer} mainOrderId={order.id} gcashAmount={watchAmount} />}
+              {isStoreCredit ? (
+                <div className="text-xs text-muted-foreground bg-muted/40 p-2 rounded border">
+                  <span>Balance after: <b>₱{Math.max(0, (order.balanceDue || 0) - watchAmount).toFixed(2)}</b></span>
+                  <span className="mx-2">·</span>
+                  <span>Credit left: <b>₱{Math.max(0, customerCredit - watchAmount).toFixed(2)}</b></span>
+                </div>
+              ) : (
+                <>
+                  <SpxRemittanceWarning orderId={order.id} creditInfo={creditInfo} extraAmount={extraAmount} isStoreCredit={isStoreCredit} />
+                  <PaymentExcessAndFeeSection
+                    form={form}
+                    extraAmount={extraAmount}
+                    isSplit={isSplit}
+                    watchAmount={watchAmount}
+                  />
+                </>
+              )}
 
-            {selectedMethod === "Cash" && (
-              <div className="rounded-lg border border-amber-200 bg-amber-50/70 dark:bg-amber-950/30 dark:border-amber-800 p-3 text-xs space-y-2">
-                <p className="text-amber-800 dark:text-amber-300">
-                  Walk-in cash is tracked in <b>Office Cash Box</b> (Czary / backup Jas). Proof photo is optional.
-                </p>
-                <p className="text-amber-800 dark:text-amber-300">
-                  Customer sent a GCash, InstaPay, bank or remittance screenshot? Pick <b>GCash</b> or{" "}
-                  <b>Bank Transfer</b> instead, not Cash.
-                </p>
-                {isCashierOrMgmt && (
-                  <label className="flex items-center gap-2 cursor-pointer font-medium text-foreground">
-                    <input
-                      type="checkbox"
-                      className="h-4 w-4 accent-primary"
-                      checked={Boolean(form.watch("cashAlreadyInBox"))}
-                      onChange={(e) => form.setValue("cashAlreadyInBox", e.target.checked)}
-                    />
-                    <span>Cash already received in Office Cash Box</span>
-                  </label>
-                )}
-              </div>
-            )}
+              <PaymentSplitAndCashSection
+                form={form}
+                selectedMethod={selectedMethod}
+                isStoreCredit={isStoreCredit}
+                splitMode={splitMode}
+                onSplitModeChange={setSplitMode}
+                isSplit={isSplit}
+                transfer={transfer}
+                mainOrderId={order.id}
+                watchAmount={watchAmount}
+                isCashierOrMgmt={isCashierOrMgmt}
+              />
 
-            {!isStoreCredit && (
+              {!isStoreCredit && (
+                <PaymentProofField
+                  control={form.control}
+                  selectedMethod={selectedMethod}
+                  copilotPhotoUrl={copilot.activeCard?.attachmentUrl ?? null}
+                  existingProofUrl={existingProofUrl}
+                  onUseCopilotPhoto={() => form.setValue('existingProofUrl', copilot.activeCard?.attachmentUrl ?? null)}
+                  onClearCopilotPhoto={() => form.setValue('existingProofUrl', null)}
+                />
+              )}
+
               <FormField
                 control={form.control}
-                name="proofOfPayment"
+                name="notes"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>
-                      Proof of Payment {selectedMethod === "Cash" ? <span className="text-xs text-muted-foreground">(Optional)</span> : <span className="text-destructive">*</span>}
-                    </FormLabel>
-                    <FormControl>
-                      <FileUpload 
-                        value={field.value} 
-                        onChange={field.onChange} 
-                        multiple={false}
-                      />
-                    </FormControl>
+                    <FormLabel>Notes</FormLabel>
+                    <FormControl><Textarea placeholder="Add any notes here..." {...field} /></FormControl>
                     <FormMessage />
                   </FormItem>
                 )}
               />
-            )}
 
-            <FormField
-              control={form.control}
-              name="notes"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Notes</FormLabel>
-                  <FormControl>
-                    <Textarea placeholder="Add any notes here..." {...field} />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            <DialogFooter className="pt-4">
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={isSubmitting}>Cancel</Button>
-              <Button type="submit" disabled={isSubmitting}>
-                {isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                {isStoreCredit ? "Apply Store Credit" : "Save Payment"}
-              </Button>
-            </DialogFooter>
-          </form>
-        </Form>
+              <DialogFooter className="pt-2">
+                <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={isSubmitting}>Cancel</Button>
+                <Button type="submit" disabled={isSubmitting}>
+                  {isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  {isStoreCredit ? 'Apply Store Credit' : 'Save Payment'}
+                </Button>
+              </DialogFooter>
+            </form>
+          </Form>
+        </div>
       </DialogContent>
     </Dialog>
   );

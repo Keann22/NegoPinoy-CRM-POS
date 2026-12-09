@@ -1,3 +1,5 @@
+import type { PaymentFeeType } from '@/types/payment-fee.types';
+
 /**
  * What a payment does to an order. Used by Log Payment for one order and by the
  * GCash-for-several-orders save, so both behave the same.
@@ -6,6 +8,7 @@
 export interface PayableOrder {
   amount_paid: number | string | null;
   total_amount: number | string | null;
+  shipping_fee?: number | string | null;
   status: string;
   payment_method?: string | null;
 }
@@ -13,17 +16,42 @@ export interface PayableOrder {
 export interface PaymentEffect {
   newAmountPaid: number;
   newBalanceDue: number;
+  newShippingFee: number;
+  newTotalAmount: number;
   /** Money above the order total that this payment added (earlier overpayment not counted again). */
   overpayment: number;
   newStatus: string;
 }
 
-export function paymentEffect(order: PayableOrder, amount: number, paymentMethod: string): PaymentEffect {
+export function paymentEffect(
+  order: PayableOrder,
+  amount: number,
+  paymentMethod: string,
+  fee?: { feeType?: PaymentFeeType | null; feeAmount?: number },
+): PaymentEffect {
   const oldPaid = Number(order.amount_paid || 0);
-  const total = Number(order.total_amount || 0);
-  const newAmountPaid = round2(oldPaid + amount);
-  const newBalanceDue = round2(Math.max(0, total - newAmountPaid));
-  const overpayment = round2(Math.max(0, Math.max(0, newAmountPaid - total) - Math.max(0, oldPaid - total)));
+  const oldTotal = Number(order.total_amount || 0);
+  const oldSf = Number(order.shipping_fee || 0);
+  const feeAmt = fee?.feeType
+    ? round2(Math.min(Math.max(0, Number(fee.feeAmount || 0)), Math.max(0, amount)))
+    : 0;
+  const principal = round2(amount - feeAmt);
+
+  let newShippingFee = oldSf;
+  let newTotalAmount = oldTotal;
+  let newAmountPaid = round2(oldPaid + amount);
+
+  if (fee?.feeType === 'shipping_fee' && feeAmt > 0) {
+    newShippingFee = round2(oldSf + feeAmt);
+    newTotalAmount = round2(oldTotal + feeAmt);
+  } else if ((fee?.feeType === 'late_penalty' || fee?.feeType === 'tip') && feeAmt > 0) {
+    newAmountPaid = round2(oldPaid + principal);
+  }
+
+  const newBalanceDue = round2(Math.max(0, newTotalAmount - newAmountPaid));
+  const overpayment = round2(
+    Math.max(0, Math.max(0, newAmountPaid - newTotalAmount) - Math.max(0, oldPaid - oldTotal)),
+  );
 
   // Fully paid only closes the order once it is already with the courier. A paid
   // lay-away that hasn't been packed must stay open, or it drops off the
@@ -33,7 +61,7 @@ export function paymentEffect(order: PayableOrder, amount: number, paymentMethod
   if (newBalanceDue <= 0 && ['Shipped', 'For Pick-up'].includes(order.status)) {
     newStatus = isCOD ? 'Payment Received (COD)' : 'Completed';
   }
-  return { newAmountPaid, newBalanceDue, overpayment, newStatus };
+  return { newAmountPaid, newBalanceDue, newShippingFee, newTotalAmount, overpayment, newStatus };
 }
 
 export interface ShareableOrder {

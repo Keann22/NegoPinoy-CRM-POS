@@ -110,7 +110,7 @@ export async function POST(request: Request) {
       for (let i = 0; i < ids.length; i += 200) {
         const { data, error: beforeErr } = await supabase
           .from('payments')
-          .select('id, order_id, amount, status, notes, payment_method')
+          .select('id, order_id, amount, status, notes, payment_method, fee_type, fee_amount')
           .in('id', ids.slice(i, i + 200));
         if (beforeErr) throw beforeErr;
         before.push(...((data || []) as PaymentBefore[]));

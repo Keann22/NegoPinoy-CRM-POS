@@ -29,6 +29,9 @@ export interface CustomerCreditInfo {
   storeCredit: number;
   balanceDue: number;
   hasPendingPayment: boolean;
+  spxRemittanceTotal?: number;
+  spxRemittanceCount?: number;
+  orderPaymentMethod?: string | null;
 }
 
 export interface ApplySpxShippingFeeInput {

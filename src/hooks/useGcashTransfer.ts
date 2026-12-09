@@ -28,36 +28,71 @@ export interface TransferPick {
  * "One GCash, several orders" state for Log Payment: the customer's orders that still
  * owe, which ones this GCash pays, and how much each gets (pre-filled; editable).
  */
-export function useGcashTransfer(mainOrderId: string, enabled: boolean) {
+export function useGcashTransfer(
+  mainOrderId: string,
+  enabled: boolean,
+  presetShares?: Array<{ orderId: string; amount: number }> | null,
+  includeOrderIds?: string[] | null
+) {
   const [orders, setOrders] = useState<TransferOrder[]>([]);
   const [picks, setPicks] = useState<Record<string, TransferPick>>({});
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const includeKey = (includeOrderIds || []).filter(Boolean).sort().join(',');
+
+  const applyPresetShares = useCallback((shares: Array<{ orderId: string; amount: number }>, orderList?: TransferOrder[]) => {
+    const list = orderList ?? orders;
+    const shareMap = new Map(shares.map((s) => [s.orderId, s.amount]));
+    setPicks(
+      Object.fromEntries(
+        list.map((o) => {
+          const preset = shareMap.get(o.id);
+          if (preset && preset > 0) return [o.id, { on: true, amount: String(preset) }];
+          return [o.id, { on: false, amount: o.suggestedShare > 0 ? String(o.suggestedShare) : '' }];
+        })
+      )
+    );
+  }, [orders]);
 
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
     setIsLoading(true);
     setLoadError(null);
-    fetch(`/api/payments/transfer?orderId=${encodeURIComponent(mainOrderId)}`, { cache: 'no-store' })
+    const qs = new URLSearchParams({ orderId: mainOrderId });
+    if (includeKey) qs.set('includeOrderIds', includeKey);
+    fetch(`/api/payments/transfer?${qs.toString()}`, { cache: 'no-store' })
       .then(async (res) => {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Could not load the orders');
         if (cancelled) return;
         const list = data.orders as TransferOrder[];
         setOrders(list);
-        // Only the opened order is picked at first; the agent ticks the others.
-        setPicks(Object.fromEntries(list.map((o) => [
-          o.id,
-          { on: o.id === mainOrderId, amount: o.suggestedShare > 0 ? String(o.suggestedShare) : '' },
-        ])));
+        if (presetShares && presetShares.length > 0) {
+          const shareMap = new Map(presetShares.map((s) => [s.orderId, s.amount]));
+          setPicks(
+            Object.fromEntries(
+              list.map((o) => {
+                const preset = shareMap.get(o.id);
+                if (preset && preset > 0) return [o.id, { on: true, amount: String(preset) }];
+                return [o.id, { on: false, amount: o.suggestedShare > 0 ? String(o.suggestedShare) : '' }];
+              })
+            )
+          );
+        } else {
+          // Only the opened order is picked at first; the agent ticks the others.
+          setPicks(Object.fromEntries(list.map((o) => [
+            o.id,
+            { on: o.id === mainOrderId, amount: o.suggestedShare > 0 ? String(o.suggestedShare) : '' },
+          ])));
+        }
       })
       .catch((err: unknown) => !cancelled && setLoadError(err instanceof Error ? err.message : String(err)))
       .finally(() => !cancelled && setIsLoading(false));
     return () => {
       cancelled = true;
     };
-  }, [mainOrderId, enabled]);
+  }, [mainOrderId, enabled, presetShares, includeKey]);
 
   const setPick = useCallback((orderId: string, patch: Partial<TransferPick>) => {
     setPicks((prev) => ({ ...prev, [orderId]: { ...prev[orderId], ...patch } }));
@@ -82,7 +117,7 @@ export function useGcashTransfer(mainOrderId: string, enabled: boolean) {
     return data as SaveTransferResult;
   }, [mainOrderId, shares]);
 
-  return { orders, picks, setPick, shares, sharesTotal, isLoading, loadError, save };
+  return { orders, picks, setPick, applyPresetShares, shares, sharesTotal, isLoading, loadError, save };
 }
 
 export type GcashTransferState = ReturnType<typeof useGcashTransfer>;

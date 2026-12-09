@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isLayawayOrder, paymentEffect, round2, suggestedShare } from './order-payment-rules';
+import { formatFeeNoteTag } from '@/lib/payments/payment-fee-rules';
 import { adjustCustomerStoreCredit } from './store-credit-service';
 import type {
   SaveTransferInput,
@@ -22,7 +23,7 @@ export class TransferError extends Error {
 
 const CLOSED_STATUSES = ['Cancelled', 'Returned'];
 const ORDER_COLUMNS =
-  'id, customer_id, status, order_date, created_at, total_amount, amount_paid, balance_due, installment_months, monthly_payment, payment_method';
+  'id, customer_id, status, order_date, created_at, total_amount, amount_paid, balance_due, shipping_fee, installment_months, monthly_payment, payment_method';
 
 interface OrderRow {
   id: string;
@@ -33,6 +34,7 @@ interface OrderRow {
   total_amount: number | string | null;
   amount_paid: number | string | null;
   balance_due: number | string | null;
+  shipping_fee?: number | string | null;
   installment_months: number | null;
   monthly_payment: number | string | null;
   payment_method: string | null;
@@ -74,8 +76,12 @@ async function lastPayments(supabase: SupabaseClient, orderIds: string[]): Promi
   return map;
 }
 
-/** The opened order first, then the same customer's other orders that still owe money. */
-export async function ordersForTransfer(supabase: SupabaseClient, orderId: string): Promise<TransferOrder[]> {
+/** The opened order first, then the same customer's other orders that still owe money (plus any explicitly requested order IDs). */
+export async function ordersForTransfer(
+  supabase: SupabaseClient,
+  orderId: string,
+  includeOrderIds?: string[]
+): Promise<TransferOrder[]> {
   const { data: main, error } = await supabase.from('orders').select(ORDER_COLUMNS).eq('id', orderId).single();
   if (error || !main) throw new TransferError('Order not found.', 404);
   const order = main as OrderRow;
@@ -92,6 +98,23 @@ export async function ordersForTransfer(supabase: SupabaseClient, orderId: strin
     .limit(50);
   if (othersError) throw othersError;
   const all = [order, ...(others as OrderRow[])];
+  const seen = new Set(all.map((o) => o.id));
+  const extraIds = (includeOrderIds || []).filter((id) => id && !seen.has(id));
+  if (extraIds.length > 0) {
+    const { data: extraRows, error: extraErr } = await supabase
+      .from('orders')
+      .select(ORDER_COLUMNS)
+      .eq('customer_id', order.customer_id)
+      .in('id', extraIds)
+      .not('status', 'in', `(${CLOSED_STATUSES.map((s) => `"${s}"`).join(',')})`);
+    if (extraErr) throw extraErr;
+    for (const row of (extraRows ?? []) as OrderRow[]) {
+      if (!seen.has(row.id)) {
+        seen.add(row.id);
+        all.push(row);
+      }
+    }
+  }
   const last = await lastPayments(supabase, all.filter(isLayawayOrder).map((o) => o.id));
   return all.map((o) => toTransferOrder(o, last.get(o.id) ?? null));
 }
@@ -143,12 +166,16 @@ export async function saveTransfer(supabase: SupabaseClient, input: SaveTransfer
   const transferId = randomUUID();
   const summary = shares.map((s) => `#${shortId(s.orderId)} ${peso(s.amount)}`).join(', ');
   const baseNote = (input.notes || '').trim();
+  const disposition = input.excessDisposition ?? (input.isTip ? 'tip' : 'store_credit');
+  const mainFeeType = extra > 0.009 && disposition !== 'store_credit' ? disposition : null;
+  const mainFeeAmount = mainFeeType ? extra : 0;
+  const ocr = input.preScannedOcr;
   const rows = shares.map((s) => {
     const isMain = s.orderId === input.mainOrderId;
     const amount = round2(isMain ? s.amount + extra : s.amount);
     let note = `[One GCash ${peso(transferAmount)} for ${summary}]`;
     if (isMain && extra > 0.009) {
-      note += input.isTip ? ` [Tip / keep the change: ${peso(extra)}]` : ` [Extra ${peso(extra)} to store credit]`;
+      note += mainFeeType ? ` ${formatFeeNoteTag(mainFeeType, extra)}` : ` [Extra ${peso(extra)} to store credit]`;
     }
     return {
       order_id: s.orderId,
@@ -159,6 +186,18 @@ export async function saveTransfer(supabase: SupabaseClient, input: SaveTransfer
       proof_url: input.proofUrl,
       transfer_id: transferId,
       transfer_amount: transferAmount,
+      ...(isMain && mainFeeType ? { fee_type: mainFeeType, fee_amount: mainFeeAmount } : {}),
+      ...(input.referenceNumber ? { reference_number: input.referenceNumber } : {}),
+      ...(input.ocrAmount != null
+        ? { ocr_amount: input.ocrAmount }
+        : ocr?.ocrAmount != null
+          ? { ocr_amount: ocr.ocrAmount }
+          : {}),
+      ...(isMain && ocr?.ocrPaymentDate ? { ocr_payment_date: ocr.ocrPaymentDate } : {}),
+      ...(isMain && ocr?.ocrPaymentTime ? { ocr_payment_time: ocr.ocrPaymentTime } : {}),
+      ...(isMain && ocr?.receiverCheckStatus ? { receiver_check_status: ocr.receiverCheckStatus } : {}),
+      ...(isMain && ocr?.receiverMatchedAccount ? { receiver_matched_account: ocr.receiverMatchedAccount } : {}),
+      ...(isMain && ocr?.receiverDetectedValue ? { receiver_detected_value: ocr.receiverDetectedValue } : {}),
     };
   });
 
@@ -166,10 +205,19 @@ export async function saveTransfer(supabase: SupabaseClient, input: SaveTransfer
   if (insertError) throw insertError;
   const payments = inserted as { id: string; order_id: string }[];
 
-  const undone: { id: string; amount_paid: unknown; balance_due: unknown; status: string }[] = [];
+  const undone: { id: string; amount_paid: unknown; balance_due: unknown; total_amount: unknown; shipping_fee: unknown; status: string }[] = [];
   const rollback = async () => {
     for (const o of undone) {
-      await supabase.from('orders').update({ amount_paid: o.amount_paid, balance_due: o.balance_due, status: o.status }).eq('id', o.id);
+      await supabase
+        .from('orders')
+        .update({
+          amount_paid: o.amount_paid,
+          balance_due: o.balance_due,
+          total_amount: o.total_amount,
+          shipping_fee: o.shipping_fee,
+          status: o.status,
+        })
+        .eq('id', o.id);
     }
     await supabase.from('payments').delete().eq('transfer_id', transferId);
   };
@@ -179,11 +227,26 @@ export async function saveTransfer(supabase: SupabaseClient, input: SaveTransfer
   try {
     for (const row of rows) {
       const o = orders.get(row.order_id)!;
-      const effect = paymentEffect(o, row.amount, input.paymentMethod);
+      const isMain = row.order_id === input.mainOrderId;
+      const effect = paymentEffect(
+        o,
+        row.amount,
+        input.paymentMethod,
+        isMain && mainFeeType ? { feeType: mainFeeType, feeAmount: mainFeeAmount } : undefined,
+      );
+      const orderUpdatePatch: Record<string, unknown> = {
+        amount_paid: effect.newAmountPaid,
+        balance_due: effect.newBalanceDue,
+        status: effect.newStatus,
+      };
+      if (isMain && mainFeeType === 'shipping_fee' && mainFeeAmount > 0) {
+        orderUpdatePatch.shipping_fee = effect.newShippingFee;
+        orderUpdatePatch.total_amount = effect.newTotalAmount;
+      }
       // Only if nobody changed the order since we read it.
       let update = supabase
         .from('orders')
-        .update({ amount_paid: effect.newAmountPaid, balance_due: effect.newBalanceDue, status: effect.newStatus })
+        .update(orderUpdatePatch)
         .eq('id', o.id);
       update = o.amount_paid === null ? update.is('amount_paid', null) : update.eq('amount_paid', Number(o.amount_paid));
       const { data: updated, error: updateError } = await update.select('id');
@@ -191,12 +254,19 @@ export async function saveTransfer(supabase: SupabaseClient, input: SaveTransfer
       if (!updated || updated.length === 0) {
         throw new TransferError(`#${shortId(o.id)} was changed by someone else just now. Try again.`, 409);
       }
-      undone.push({ id: o.id, amount_paid: o.amount_paid, balance_due: o.balance_due, status: o.status });
+      undone.push({
+        id: o.id,
+        amount_paid: o.amount_paid,
+        balance_due: o.balance_due,
+        total_amount: o.total_amount,
+        shipping_fee: o.shipping_fee ?? null,
+        status: o.status,
+      });
       if (effect.newBalanceDue <= 0.009) fullyPaidOrderIds.push(o.id);
-      if (row.order_id === input.mainOrderId) mainOverpayment = effect.overpayment;
+      if (isMain) mainOverpayment = effect.overpayment;
     }
 
-    if (mainOverpayment > 0.009 && !input.isTip) {
+    if (mainOverpayment > 0.009 && disposition === 'store_credit') {
       const mainPaymentId = payments.find((p) => p.order_id === input.mainOrderId)?.id ?? null;
       await adjustCustomerStoreCredit(supabase, {
         customerId,
@@ -214,8 +284,11 @@ export async function saveTransfer(supabase: SupabaseClient, input: SaveTransfer
   return {
     transferId,
     mainPaymentId: payments.find((p) => p.order_id === input.mainOrderId)!.id,
+    paymentIds: payments.map((p) => p.id),
     fullyPaidOrderIds,
-    storeCredit: input.isTip ? 0 : round2(mainOverpayment),
-    tip: input.isTip ? round2(mainOverpayment) : 0,
+    storeCredit: disposition === 'store_credit' ? round2(mainOverpayment) : 0,
+    tip: disposition === 'tip' ? round2(mainFeeAmount) : 0,
+    feeType: mainFeeType,
+    feeAmount: mainFeeAmount,
   };
 }

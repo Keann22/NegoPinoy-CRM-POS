@@ -1,0 +1,19 @@
+Hi team! Quick reminder lang sa pag-log ng payment sa CRM para laging tugma sa GCash statement at iwas mismatch:
+
+1 GOLDEN RULE:
+Laging i-type ang BUONG amount na nasa GCash / Bank screenshot. Huwag bawasan kahit may sobra o kulang ang order.
+
+Kapag may sobra o extra sa binayad ni customer, piliin lang kung saan napunta:
+1) Store Credit (default) — kung sobra yung bayad at ipon/credit muna kay customer (hal. may na-remove na out-of-stock item).
+2) Prepaid Shipping Fee (SF) — kung pang-shipping fee yung sobra.
+3) Late Payment Penalty — kung may penalty (hal. +₱50) sa hulugan.
+4) Tip / Keep the change — kung tip na lang talaga.
+
+Kapag hulugan (installment) + may penalty o SF (hindi pa puno yung order):
+- I-type pa rin ang buong GCash amount, tapos i-tick ang "Includes Shipping Fee or Late Penalty?" at ilagay ang penalty/SF (hal. ₱50) para hindi mabawas sa balance ng item yung penalty.
+
+Kapag 1 GCash = 2 or more orders (isang send lang para sa dalawang order):
+- I-type ang buong GCash amount, tapos i-tick ang "This GCash also paid other orders" at piliin yung mga orders na binayaran.
+
+NEW SA FORM:
+Pagkabit ng screenshot, babasahin agad ng system yung amount sa resibo. Pag iba yung na-type sa screenshot, lalabas ang yellow warning box na may quick buttons ("Use ₱...", "Split across orders", "₱... is SF / Penalty"). I-click lang yung tamang button bago mag-Save. Salamat!

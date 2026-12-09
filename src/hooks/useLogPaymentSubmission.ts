@@ -1,16 +1,55 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import * as z from 'zod';
 import { uploadProof, type GcashTransferState } from '@/hooks/useGcashTransfer';
+import { formatFeeNoteTag, resolveEffectiveFee } from '@/lib/payments/payment-fee-rules';
 import { paymentEffect } from '@/lib/services/payments/order-payment-rules';
 import { adjustCustomerStoreCredit } from '@/lib/services/payments/store-credit-service';
 import type { Order } from '@/app/dashboard/orders/page';
+import type { ExcessDisposition, ReceiptPreviewOcrResult } from '@/types/payment-fee.types';
+
+export const paymentSchema = z.object({
+  paymentDate: z.date({ required_error: 'A payment date is required.' }),
+  amount: z.coerce.number().positive('Amount must be positive'),
+  paymentMethod: z.enum(
+    ['Cash', 'GCash', 'Maya', 'Bank Transfer', 'Credit Card', 'Other', 'Shopee Platform Payouts', 'COD Payed', 'Store Credit'],
+    { required_error: 'Please select a payment method.' }
+  ),
+  referenceNumber: z.string().optional(),
+  notes: z.string().optional(),
+  proofOfPayment: z.any().optional(),
+  existingProofUrl: z.string().nullable().optional(),
+  isTip: z.boolean().default(false),
+  excessDisposition: z.enum(['store_credit', 'shipping_fee', 'late_penalty', 'tip']).default('store_credit'),
+  partialFeeEnabled: z.boolean().default(false),
+  partialFeeType: z.enum(['late_penalty', 'shipping_fee']).default('late_penalty'),
+  partialFeeAmount: z.coerce.number().min(0).default(0),
+  cashAlreadyInBox: z.boolean().optional(),
+}).superRefine((data, ctx) => {
+  if (data.paymentMethod !== 'Store Credit' && data.paymentMethod !== 'Cash') {
+    const hasFile = Array.isArray(data.proofOfPayment) && data.proofOfPayment.length > 0;
+    if (!hasFile && !data.existingProofUrl) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Proof of payment is required.',
+        path: ['proofOfPayment'],
+      });
+    }
+  }
+});
 
 export interface PaymentFormValues {
   paymentDate: Date;
   amount: number;
   paymentMethod: "Cash" | "GCash" | "Maya" | "Bank Transfer" | "Credit Card" | "Other" | "Shopee Platform Payouts" | "COD Payed" | "Store Credit";
+  referenceNumber?: string;
   notes?: string;
   proofOfPayment?: any;
+  existingProofUrl?: string | null;
   isTip: boolean;
+  excessDisposition: ExcessDisposition;
+  partialFeeEnabled: boolean;
+  partialFeeType: 'late_penalty' | 'shipping_fee';
+  partialFeeAmount: number;
   cashAlreadyInBox?: boolean;
 }
 
@@ -40,16 +79,25 @@ export async function submitStoreCreditPayment(
 export async function submitTransferPayment(
   supabase: SupabaseClient,
   transfer: GcashTransferState,
-  values: PaymentFormValues
-): Promise<{ transferCount: number; message: string }> {
-  const proofUrl = await uploadProof(supabase, values.proofOfPayment[0]);
+  values: PaymentFormValues,
+  preScannedOcr?: ReceiptPreviewOcrResult | null,
+): Promise<{ transferCount: number; message: string; transferId: string; paymentIds: string[] }> {
+  const hasNewFile = Array.isArray(values.proofOfPayment) && values.proofOfPayment.length > 0;
+  const proofUrl = hasNewFile
+    ? await uploadProof(supabase, values.proofOfPayment[0])
+    : (values.existingProofUrl || '');
+  if (!proofUrl) throw new Error('Proof of payment is required.');
+  const ref = values.referenceNumber?.trim() || null;
   const result = await transfer.save({
     transferAmount: values.amount,
     paymentDate: values.paymentDate.toISOString(),
     paymentMethod: values.paymentMethod,
+    referenceNumber: ref,
     notes: values.notes,
     proofUrl,
-    isTip: values.isTip,
+    isTip: values.excessDisposition === 'tip' || values.isTip,
+    excessDisposition: values.excessDisposition,
+    preScannedOcr: preScannedOcr ?? undefined,
   });
 
   fetch('/api/payments/extract-ocr', {
@@ -72,17 +120,22 @@ export async function submitTransferPayment(
   return {
     transferCount: transfer.shares.length,
     message: `₱${values.amount.toFixed(2)} GCash.${extraNote}`,
+    transferId: result.transferId,
+    paymentIds: result.paymentIds ?? [result.mainPaymentId],
   };
 }
 
 export async function submitStandardPayment(
   supabase: SupabaseClient,
   order: Order,
-  values: PaymentFormValues
-): Promise<{ overpayment: number }> {
+  values: PaymentFormValues,
+  preScannedOcr?: ReceiptPreviewOcrResult | null,
+): Promise<{ overpayment: number; paymentId: string | null }> {
   let proofUrl: string | null = null;
   if (values.proofOfPayment && values.proofOfPayment.length > 0) {
     proofUrl = await uploadProof(supabase, values.proofOfPayment[0]);
+  } else if (values.existingProofUrl) {
+    proofUrl = values.existingProofUrl;
   }
 
   const { data: currentOrderData, error: fetchError } = await supabase
@@ -95,17 +148,46 @@ export async function submitStandardPayment(
     throw new Error("Order does not exist!");
   }
 
-  const effect = paymentEffect(currentOrderData, values.amount, values.paymentMethod);
-  const { newAmountPaid, newBalanceDue, newStatus } = effect;
-  let overpaymentAmount = effect.overpayment;
+  const balanceDue = Math.max(0, Number(currentOrderData.total_amount || 0) - Number(currentOrderData.amount_paid || 0));
+  const effectiveDisposition: ExcessDisposition =
+    values.isTip && values.excessDisposition === 'store_credit' ? 'tip' : values.excessDisposition;
+  const feeInfo = resolveEffectiveFee({
+    amount: values.amount,
+    balanceDue,
+    isSplit: false,
+    excessDisposition: effectiveDisposition,
+    partialFeeEnabled: values.partialFeeEnabled,
+    partialFeeType: values.partialFeeType,
+    partialFeeAmount: values.partialFeeAmount,
+  });
 
-  let notes = values.notes;
-  if (values.isTip && overpaymentAmount > 0) {
-    notes = (notes ? notes + "\n" : "") + `[Tip / Keep the change: ₱${overpaymentAmount.toFixed(2)}]`;
-    overpaymentAmount = 0;
+  const effect = paymentEffect(currentOrderData, values.amount, values.paymentMethod, {
+    feeType: feeInfo.feeType,
+    feeAmount: feeInfo.feeAmount,
+  });
+  const { newAmountPaid, newBalanceDue, newShippingFee, newTotalAmount, newStatus } = effect;
+  const overpaymentAmount = feeInfo.feeType ? 0 : effect.overpayment;
+
+  let notes = values.notes || '';
+  const feeTag = formatFeeNoteTag(feeInfo.feeType, feeInfo.feeAmount);
+  if (feeTag) {
+    notes = `${notes.trim()} ${feeTag}`.trim();
   }
 
   const isCash = values.paymentMethod === 'Cash';
+  const ref = values.referenceNumber?.trim() || null;
+  const ocrPatch =
+    preScannedOcr && preScannedOcr.source === 'ocr'
+      ? {
+          ...(preScannedOcr.ocrAmount != null ? { ocr_amount: preScannedOcr.ocrAmount } : {}),
+          ...(preScannedOcr.ocrPaymentDate ? { ocr_payment_date: preScannedOcr.ocrPaymentDate } : {}),
+          ...(preScannedOcr.ocrPaymentTime ? { ocr_payment_time: preScannedOcr.ocrPaymentTime } : {}),
+          ...(preScannedOcr.receiverCheckStatus ? { receiver_check_status: preScannedOcr.receiverCheckStatus } : {}),
+          ...(preScannedOcr.receiverMatchedAccount ? { receiver_matched_account: preScannedOcr.receiverMatchedAccount } : {}),
+          ...(preScannedOcr.receiverDetectedValue ? { receiver_detected_value: preScannedOcr.receiverDetectedValue } : {}),
+        }
+      : {};
+
   const { data: paymentData, error: paymentError } = await supabase
     .from('payments')
     .insert({
@@ -113,9 +195,12 @@ export async function submitStandardPayment(
       payment_date: values.paymentDate.toISOString(),
       amount: values.amount,
       payment_method: values.paymentMethod,
-      notes,
+      notes: notes || null,
       proof_url: proofUrl,
+      ...(feeInfo.feeType ? { fee_type: feeInfo.feeType, fee_amount: feeInfo.feeAmount } : {}),
+      ...(ref ? { reference_number: ref } : {}),
       ...(isCash ? { cashier_status: 'pending_cashier' } : {}),
+      ...ocrPatch,
     })
     .select()
     .single();
@@ -141,13 +226,19 @@ export async function submitStandardPayment(
     }).catch(err => console.error("OCR trigger failed:", err));
   }
 
+  const orderUpdate: Record<string, unknown> = {
+    amount_paid: newAmountPaid,
+    balance_due: newBalanceDue,
+    status: newStatus,
+  };
+  if (feeInfo.feeType === 'shipping_fee' && feeInfo.feeAmount > 0) {
+    orderUpdate.shipping_fee = newShippingFee;
+    orderUpdate.total_amount = newTotalAmount;
+  }
+
   const { error: updateError } = await supabase
     .from('orders')
-    .update({
-      amount_paid: newAmountPaid,
-      balance_due: newBalanceDue,
-      status: newStatus,
-    })
+    .update(orderUpdate)
     .eq('id', order.id);
 
   if (updateError) throw updateError;
@@ -170,5 +261,5 @@ export async function submitStandardPayment(
     }).catch(() => {});
   }
 
-  return { overpayment: overpaymentAmount };
+  return { overpayment: overpaymentAmount, paymentId: paymentData?.id ? String(paymentData.id) : null };
 }
