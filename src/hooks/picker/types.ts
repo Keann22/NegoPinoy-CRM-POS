@@ -19,6 +19,7 @@ export type PickRow = {
   quantity: number;       // units needed (component: recipe qty x set qty)
   isComponent: boolean;
   setName?: string;       // parent set name, for component rows only
+  images?: string[] | null;
 };
 
 /** A display group in the Picker table: a plain item, or a set with its parts. */

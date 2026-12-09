@@ -9,6 +9,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Checkbox } from '@/components/ui/checkbox';
 import { ReprintOrderButton } from '@/components/dashboard/orders/reprint-order-button';
 import { ReadyToPickNoteSection } from '@/components/dashboard/tasks/ready-to-pick-note-section';
+import { ProductPhotoTrigger } from '@/components/dashboard/picker/product-photo-trigger';
+import type { ProductPhotoTarget } from '@/components/dashboard/product-photo-dialog';
 import { cn } from '@/lib/utils';
 import type { ReadyToPickOrder } from '@/types/ready-to-pick.types';
 
@@ -31,10 +33,11 @@ interface Props {
   onSkip: () => void;
   staff: ComponentProps<typeof ReadyToPickNoteSection>['staff'];
   onReload: () => void;
+  onViewPhoto: (target: ProductPhotoTarget) => void;
 }
 
 /** One order on Ready to Pick: the items and shelf numbers, Pick Now, or "Hindi pa ipi-pick". */
-export function ReadyToPickOrderCard({ order, index, selected, onToggle, onSkip, staff, onReload }: Props) {
+export function ReadyToPickOrderCard({ order, index, selected, onToggle, onSkip, staff, onReload, onViewPhoto }: Props) {
   const stillMissing = order.stillMissing ?? [];
   const pickNowCount = Math.max(0, (order.osItemCount ?? 0) - stillMissing.length);
   return (
@@ -92,7 +95,11 @@ export function ReadyToPickOrderCard({ order, index, selected, onToggle, onSkip,
         <ul className="divide-y rounded-md border bg-muted/30 text-sm">
           {order.items.map((item) => (
             <li key={item.productId} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-              <span className="font-medium">{item.name}</span>
+              <ProductPhotoTrigger
+                name={item.name}
+                images={item.images}
+                onClick={() => onViewPhoto({ product_name: item.name, images: item.images })}
+              />
               <span className="flex items-center gap-2 text-xs text-muted-foreground">
                 <Badge variant="secondary" className="font-mono">Need {item.neededQty}</Badge>
                 <span className="font-medium text-emerald-700 dark:text-emerald-400">Shelf: {item.shelfStock}</span>
@@ -104,7 +111,18 @@ export function ReadyToPickOrderCard({ order, index, selected, onToggle, onSkip,
         {stillMissing.length > 0 && (
           <div className="mt-2 rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
             <span className="font-medium text-foreground">Still missing (not on the shelf yet, leave for later):</span>{' '}
-            {stillMissing.map((m) => `${m.qty}× ${m.name}`).join(' · ')}
+            {stillMissing.map((m, idx) => (
+              <span key={m.productId}>
+                {idx > 0 && ' · '}
+                <ProductPhotoTrigger
+                  prefix={`${m.qty}× `}
+                  name={m.name}
+                  images={m.images}
+                  onClick={() => onViewPhoto({ product_name: m.name, images: m.images })}
+                  className="text-xs font-normal text-muted-foreground"
+                />
+              </span>
+            ))}
           </div>
         )}
         <ReadyToPickNoteSection orderId={order.id} notes={order.notes} staff={staff} onSaved={onReload} />

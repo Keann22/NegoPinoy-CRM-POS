@@ -2,6 +2,8 @@ import { useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { resolveOpenOrderIssues } from '@/lib/services/order-issues-service';
 import { handleStockStatusTransition } from '@/lib/services/orders/order-update';
+import type { ProductPhotoTarget } from '@/components/dashboard/product-photo-dialog';
+import { cleanProductImages, resolveProductImages } from '@/lib/product-images';
 import type { OrderItem, PickGroup, PickRow, ProductMemoryHint } from './types';
 import { fetchProductMemoriesForPicker } from './pickerMemoryHelper';
 import { usePickMarks } from './usePickMarks';
@@ -22,7 +24,7 @@ export function usePickerData(
   const { outOfStockQty } = marks;
   const [productMemories, setProductMemories] = useState<Map<string, ProductMemoryHint>>(new Map());
   const [loading, setLoading] = useState(false);
-  const [viewingPhotoItem, setViewingPhotoItem] = useState<OrderItem | null>(null);
+  const [viewingPhotoItem, setViewingPhotoItem] = useState<ProductPhotoTarget>(null);
 
   const resetData = () => {
     setOrderDetails(null);
@@ -56,7 +58,7 @@ export function usePickerData(
     try {
       const { data, error } = await supabase
         .from('orders')
-        .select('id, status, customer_id, sales_person_name, customers(full_name), order_items(id, product_id, product_name, quantity, products(images, assembly_recipe, stock_level))')
+        .select('id, status, customer_id, sales_person_name, customers(full_name), order_items(id, product_id, product_name, quantity, products(images, parent_id, assembly_recipe, stock_level))')
         .eq('id', orderId)
         .single();
 
@@ -70,14 +72,6 @@ export function usePickerData(
 
       setOrderDetails(data);
       const rawItems = (data.order_items || []) as any[];
-      const items = rawItems.map((item: any) => ({
-        id: item.id,
-        product_id: item.product_id,
-        product_name: item.product_name,
-        quantity: item.quantity,
-        images: item.products?.images ?? null
-      }));
-      setOrderItems(items);
 
       const allComponentIds = new Set<string>();
       for (const item of rawItems) {
@@ -93,7 +87,7 @@ export function usePickerData(
       if (allComponentIds.size > 0) {
         const { data: compProducts } = await supabase
           .from('products')
-          .select('id, name, variant_name, stock_level')
+          .select('id, name, variant_name, stock_level, images, parent_id')
           .in('id', Array.from(allComponentIds));
         compProductsList = compProducts || [];
         for (const p of compProductsList) {
@@ -104,7 +98,54 @@ export function usePickerData(
         }
       }
 
+      // Fetch parent images for variants that don't have their own photos.
+      const missingParentIds = new Set<string>();
+      for (const item of rawItems) {
+        if (cleanProductImages(item.products?.images).length === 0 && item.products?.parent_id) {
+          missingParentIds.add(String(item.products.parent_id));
+        }
+      }
+      for (const p of compProductsList) {
+        if (cleanProductImages(p.images).length === 0 && p.parent_id) {
+          missingParentIds.add(String(p.parent_id));
+        }
+      }
+      const parentImagesMap = new Map<string, string[]>();
+      if (missingParentIds.size > 0) {
+        const { data: parentProducts } = await supabase
+          .from('products')
+          .select('id, images')
+          .in('id', Array.from(missingParentIds));
+        for (const parent of parentProducts || []) {
+          parentImagesMap.set(String(parent.id), cleanProductImages(parent.images));
+        }
+      }
+
+      const compImagesMap = new Map<string, string[]>();
+      for (const p of compProductsList) {
+        compImagesMap.set(
+          String(p.id),
+          resolveProductImages(p.images, p.parent_id ? parentImagesMap.get(String(p.parent_id)) : null)
+        );
+      }
+
+      const itemImagesOf = (item: any): string[] =>
+        resolveProductImages(
+          item.products?.images,
+          item.products?.parent_id ? parentImagesMap.get(String(item.products.parent_id)) : null
+        );
+
+      const items = rawItems.map((item: any) => ({
+        id: item.id,
+        product_id: item.product_id,
+        product_name: item.product_name,
+        quantity: item.quantity,
+        images: itemImagesOf(item),
+      }));
+      setOrderItems(items);
+
       const groups: PickGroup[] = rawItems.map((item: any) => {
+        const groupImages = itemImagesOf(item);
         const recipe = Array.isArray(item.products?.assembly_recipe) ? item.products.assembly_recipe : [];
         if (recipe.length > 0) {
           const rows: PickRow[] = recipe.map((comp: any) => {
@@ -118,13 +159,14 @@ export function usePickerData(
               quantity: compQty,
               isComponent: true,
               setName: item.product_name,
+              images: compImagesMap.get(String(compId)) ?? null,
             };
           });
           return {
             orderItemId: item.id,
             productName: item.product_name,
             quantity: item.quantity,
-            images: item.products?.images ?? null,
+            images: groupImages,
             isSet: true,
             rows,
           };
@@ -133,7 +175,7 @@ export function usePickerData(
           orderItemId: item.id,
           productName: item.product_name,
           quantity: item.quantity,
-          images: item.products?.images ?? null,
+          images: groupImages,
           isSet: false,
           rows: [{
             key: item.id,
@@ -142,6 +184,7 @@ export function usePickerData(
             productName: item.product_name,
             quantity: item.quantity,
             isComponent: false,
+            images: groupImages,
           }],
         };
       });

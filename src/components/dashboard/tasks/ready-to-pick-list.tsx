@@ -11,6 +11,7 @@ import { PickSkipDialog } from '@/components/dashboard/tasks/pick-skip-dialog';
 import { ReadyToPickOrderCard } from '@/components/dashboard/tasks/ready-to-pick-order-card';
 import { ReadyToPickParkedLists } from '@/components/dashboard/tasks/ready-to-pick-parked';
 import { ReadyToPickPrintList } from '@/components/dashboard/tasks/ready-to-pick-print-list';
+import { ProductPhotoDialog, type ProductPhotoTarget } from '@/components/dashboard/product-photo-dialog';
 import { printOnly } from '@/components/print-portal';
 import { useReadyToPick } from '@/hooks/useReadyToPick';
 import { useReprintOrders } from '@/hooks/useReprintOrders';
@@ -30,6 +31,7 @@ export function ReadyToPickList() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [compactPrint, setCompactPrint] = useState(true);
   const [skipOrder, setSkipOrder] = useState<ReadyToPickOrder | null>(null);
+  const [viewingPhoto, setViewingPhoto] = useState<ProductPhotoTarget>(null);
 
   // Fully on the shelf first, then orders where only some OS items are (pick those now).
   const pwiFullCount = data?.pickedWithIssue.length ?? 0;
@@ -272,12 +274,18 @@ export function ReadyToPickList() {
             onSkip={() => setSkipOrder(order)}
             staff={staff}
             onReload={() => void reload()}
+            onViewPhoto={setViewingPhoto}
           />
         ))}
       </div>
 
       <ReadyToPickParkedLists shipLater={data?.shipLater ?? []} askedSales={data?.askedSales ?? []} />
       <PickSkipDialog order={skipOrder} onOpenChange={(o) => { if (!o) setSkipOrder(null); }} onSaved={() => void reload()} />
+      <ProductPhotoDialog
+        product={viewingPhoto}
+        open={!!viewingPhoto}
+        onOpenChange={(o) => { if (!o) setViewingPhoto(null); }}
+      />
     </div>
   );
 }

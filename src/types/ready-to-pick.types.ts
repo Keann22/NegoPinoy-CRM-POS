@@ -4,6 +4,7 @@ export interface ReadyToPickItem {
   neededQty: number;
   shelfStock: number;
   shelfLocation: string | null;
+  images?: string[] | null;
 }
 
 export interface ReadyToPickOrder {
@@ -31,6 +32,7 @@ export interface ReadyToPickMissing {
   productId: string;
   name: string;
   qty: number;
+  images?: string[] | null;
 }
 
 export interface ReadyToPickResponse {

@@ -9,6 +9,7 @@ import { Loader2, ClipboardList, ScanLine, X, Check, AlertCircle, AlertTriangle,
 import { cn } from '@/lib/utils';
 import { usePicker } from '@/hooks/usePicker';
 import { ProductPhotoDialog } from '@/components/dashboard/product-photo-dialog';
+import { ProductPhotoTrigger } from '@/components/dashboard/picker/product-photo-trigger';
 import { BorrowDialog, type BorrowTarget } from '@/components/dashboard/picker/borrow-dialog';
 import { ReportDamagedDialog } from '@/components/dashboard/supplier-returns/report-damaged-dialog';
 import { ShelfGuardDialog } from '@/components/dashboard/picker/shelf-guard-dialog';
@@ -178,6 +179,7 @@ export default function PickerApp() {
               <div className="space-y-4">
                 <div className="flex justify-between items-center border-b pb-2">
                   <h3 className="font-semibold text-lg text-slate-800">Order Items</h3>
+                  <span className="text-xs text-muted-foreground">Tap a product to view photo</span>
                 </div>
 
                 <div className="border rounded-md overflow-hidden">
@@ -317,13 +319,12 @@ export default function PickerApp() {
                         };
 
                         const setNameButton = (
-                          <button
-                            type="button"
-                            onClick={() => setViewingPhotoItem({ product_name: group.productName, images: group.images } as any)}
-                            className="font-medium text-slate-800 underline decoration-dotted underline-offset-2 hover:text-primary text-left"
-                          >
-                            {group.productName}
-                          </button>
+                          <ProductPhotoTrigger
+                            name={group.productName}
+                            images={group.images}
+                            onClick={() => setViewingPhotoItem({ product_name: group.productName, images: group.images })}
+                            className="text-slate-800"
+                          />
                         );
 
                         if (!group.isSet) {
@@ -347,7 +348,18 @@ export default function PickerApp() {
                               </td>
                               <td className="p-3" colSpan={2}></td>
                             </tr>
-                            {group.rows.map(row => renderRow(row.key, row.productId, <span className="text-slate-700">{row.productName}</span>, row.quantity, true))}
+                            {group.rows.map(row => renderRow(
+                              row.key,
+                              row.productId,
+                              <ProductPhotoTrigger
+                                name={row.productName}
+                                images={row.images}
+                                onClick={() => setViewingPhotoItem({ product_name: row.productName, images: row.images })}
+                                className="font-normal text-slate-700"
+                              />,
+                              row.quantity,
+                              true
+                            ))}
                           </React.Fragment>
                         );
                       })}

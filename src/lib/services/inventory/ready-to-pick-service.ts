@@ -4,6 +4,7 @@ import { getUnpickedQtyMap, shelfNumberOf } from './shelf-stock-service';
 import { getDeferredPicks, getOpenPickSkips } from '../shipping/pick-skip-service';
 import { PICK_SKIP_REASONS } from '@/types/pick-skips.types';
 import { allocateShelfUnits, coverageOrderCompare, type CoverageOrder } from '@/lib/priority/shelf-coverage';
+import { cleanProductImages, resolveProductImages } from '@/lib/product-images';
 import type { ReadyToPickItem, ReadyToPickMissing, ReadyToPickOrder, ReadyToPickParked, ReadyToPickResponse } from '@/types/ready-to-pick.types';
 
 const MIN_LAYAWAY_PAID_RATIO = 0.9;
@@ -201,7 +202,7 @@ export async function getReadyToPickOrders(supabase: SupabaseClient): Promise<Re
     fetchAllPages<any>((from, to) =>
       supabase
         .from('products')
-        .select('id, name, variant_name, shelf_stock, stock_level, shelf_location, assembly_recipe')
+        .select('id, name, variant_name, shelf_stock, stock_level, shelf_location, assembly_recipe, images, parent_id')
         .in('id', chunk)
         .order('id')
         .range(from, to)
@@ -220,7 +221,7 @@ export async function getReadyToPickOrders(supabase: SupabaseClient): Promise<Re
       fetchAllPages<any>((from, to) =>
         supabase
           .from('products')
-          .select('id, name, variant_name, shelf_stock, stock_level, shelf_location, assembly_recipe')
+          .select('id, name, variant_name, shelf_stock, stock_level, shelf_location, assembly_recipe, images, parent_id')
           .in('id', chunk)
           .order('id')
           .range(from, to)
@@ -228,6 +229,40 @@ export async function getReadyToPickOrders(supabase: SupabaseClient): Promise<Re
     );
     compProducts.forEach((p) => productMap.set(String(p.id), p));
   }
+
+  // Fetch parent images for variants that don't have their own photos.
+  const missingParentIds = new Set<string>();
+  for (const p of productMap.values()) {
+    if (cleanProductImages(p.images).length === 0 && p.parent_id && !productMap.has(String(p.parent_id))) {
+      missingParentIds.add(String(p.parent_id));
+    }
+  }
+  const parentImagesMap = new Map<string, string[]>();
+  if (missingParentIds.size > 0) {
+    const parentProducts = await fetchInChunks(Array.from(missingParentIds), (chunk) =>
+      fetchAllPages<any>((from, to) =>
+        supabase
+          .from('products')
+          .select('id, images')
+          .in('id', chunk)
+          .order('id')
+          .range(from, to)
+      )
+    );
+    for (const parent of parentProducts) {
+      parentImagesMap.set(String(parent.id), cleanProductImages(parent.images));
+    }
+  }
+
+  const imagesOf = (productId: string): string[] => {
+    const p = productMap.get(productId);
+    if (!p) return [];
+    const parentId = p.parent_id ? String(p.parent_id) : null;
+    const parentImgs = parentId
+      ? (productMap.get(parentId)?.images ?? parentImagesMap.get(parentId) ?? null)
+      : null;
+    return resolveProductImages(p.images, parentImgs);
+  };
 
   // Only compute fallback unpicked map if any referenced product has null shelf_stock.
   const needsFallback = Array.from(productMap.values()).some(
@@ -290,6 +325,7 @@ export async function getReadyToPickOrders(supabase: SupabaseClient): Promise<Re
           neededQty,
           shelfStock: shelfOf(productId),
           shelfLocation: p?.shelf_location ? String(p.shelf_location) : null,
+          images: imagesOf(productId),
         };
       })
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -328,7 +364,12 @@ export async function getReadyToPickOrders(supabase: SupabaseClient): Promise<Re
       units.filter((u) => coveredKeys.has(u.productId)).forEach((u) => u.needs.forEach((q, id) => pickNow.set(id, (pickNow.get(id) || 0) + q)));
       const stillMissing = units
         .filter((u) => !coveredKeys.has(u.productId))
-        .map((u) => ({ productId: u.productId, name: productLabel(productMap.get(u.productId)), qty: u.qty }))
+        .map((u) => ({
+          productId: u.productId,
+          name: productLabel(productMap.get(u.productId)),
+          qty: u.qty,
+          images: imagesOf(u.productId),
+        }))
         .sort((a, b) => a.name.localeCompare(b.name));
       partial.push(cardOf(o, toItems(pickNow), stillMissing));
       continue;
