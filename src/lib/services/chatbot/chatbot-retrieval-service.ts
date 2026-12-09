@@ -1,14 +1,34 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { MatchedFaqItem, MatchedProductContext, PastAnswerExample, ProductAvailabilityStatus, ProductSpecs } from '@/types';
+import type {
+  ImageSearchMatch,
+  MatchedFaqItem,
+  MatchedProductContext,
+  PastAnswerExample,
+  ProductAvailabilityStatus,
+  ProductSpecs,
+} from '@/types';
+import { resolveProductImages } from '@/lib/product-images';
 import { formatProductSpecsLine } from '@/lib/product-specs';
 import { shelfNumberOf } from '@/lib/services/inventory/shelf-stock-service';
-import { embedImageBase64, embedImageUrl, toPgVector } from '@/lib/services/product-image-embedding-service';
+import {
+  embedImageBase64,
+  embedImageUrl,
+  isIndexableImageUrl,
+  toPgVector,
+} from '@/lib/services/product-image-embedding-service';
 import { listActiveFlags } from '@/lib/services/supplier-stock/supplier-flag-service';
 import { ChatbotError, searchVerifiedFaqs } from './chatbot-knowledge-service';
 import { getRecentAdReferral, type AdReferralContext } from './chatbot-ad-referral-service';
 import { loadCustomerContext, type RetrievedCustomerProfile } from './chatbot-customer-context';
 import { searchPastAnswers } from './chatbot-past-answers-service';
-import { extractSearchKeywords, namesAProduct, scoreProductText, sizesIn, stripSizes } from './chatbot-product-ranking';
+import {
+  extractSearchKeywords,
+  isPaymentReceiptCaption,
+  namesAProduct,
+  scoreProductText,
+  sizesIn,
+  stripSizes,
+} from './chatbot-product-ranking';
 
 // Hard confidentiality wall: NEVER select initial_unit_cost, supplier_id, or supplier_pricing here.
 const SAFE_PRODUCT_COLUMNS =
@@ -49,8 +69,10 @@ interface RawSafeProduct {
   installment_price: number | null;
   shelf_stock: number | null;
   stock_level: number | null;
+  images?: string[] | null;
 }
 
+const VISUAL_MATCH_THRESHOLD = 0.72;
 
 async function searchProductsForInquiry(
   supabase: SupabaseClient,
@@ -58,11 +80,14 @@ async function searchProductsForInquiry(
   imageInput?: { url?: string | null; dataUri?: string | null },
   maxKeywords = 6
 ): Promise<MatchedProductContext[]> {
-  const sourceById = new Map<string, { source: 'text' | 'alias' | 'image'; similarity?: number }>();
+  const sourceById = new Map<
+    string,
+    { source: 'text' | 'alias' | 'image'; similarity?: number; matchedImageUrl?: string | null }
+  >();
   const rawById = new Map<string, RawSafeProduct>();
 
   // 1. Visual product search from customer screenshot/photo
-  const isLikelyReceipt = /\b(gcash|reference|ref\.?\s*no|sent\s+p?\d|successfully\s+sent|instapay|pesonet)\b/i.test(queryText);
+  const isLikelyReceipt = isPaymentReceiptCaption(queryText);
   if (!isLikelyReceipt && (imageInput?.dataUri || imageInput?.url)) {
     try {
       const vec = imageInput.dataUri
@@ -70,15 +95,32 @@ async function searchProductsForInquiry(
         : await embedImageUrl(imageInput.url!);
       const { data: imgMatches } = await supabase.rpc('match_products_by_image_embedding', {
         query_embedding: toPgVector(vec),
-        match_threshold: 0.68,
+        match_threshold: VISUAL_MATCH_THRESHOLD,
         match_count: 6,
       });
+      const typedMatches = (imgMatches as ImageSearchMatch[]) || [];
       const matchedIds = Array.from(
-        new Set(((imgMatches as Array<{ product_id: string; root_id: string; similarity: number }>) || []).flatMap((m) => [m.product_id, m.root_id]))
+        new Set(typedMatches.flatMap((m) => [m.product_id, m.root_id]))
       ).filter(Boolean);
 
-      for (const m of (imgMatches as Array<{ product_id: string; similarity: number }>) || []) {
-        sourceById.set(String(m.product_id), { source: 'image', similarity: Number(m.similarity || 0) });
+      for (const m of typedMatches) {
+        const sim = Number(m.similarity || 0);
+        const refImg = isIndexableImageUrl(m.matched_image_url) ? m.matched_image_url : null;
+        const pid = String(m.product_id || '');
+        const rid = String(m.root_id || '');
+        if (pid) {
+          const prev = sourceById.get(pid);
+          if (!prev || (prev.similarity ?? 0) < sim) {
+            sourceById.set(pid, { source: 'image', similarity: sim, matchedImageUrl: refImg });
+          }
+        }
+        if (rid && rid !== pid) {
+          const prevRoot = sourceById.get(rid);
+          const rootSim = sim * 0.95;
+          if (!prevRoot || (prevRoot.similarity ?? 0) < rootSim) {
+            sourceById.set(rid, { source: 'image', similarity: rootSim, matchedImageUrl: refImg });
+          }
+        }
       }
       if (matchedIds.length > 0) {
         const { data: imgProds } = await supabase
@@ -90,7 +132,15 @@ async function searchProductsForInquiry(
           .limit(30);
         for (const p of (imgProds || []) as RawSafeProduct[]) {
           rawById.set(p.id, p);
-          if (!sourceById.has(p.id)) sourceById.set(p.id, { source: 'image' });
+          if (!sourceById.has(p.id)) {
+            const parentSrc = p.parent_id ? sourceById.get(p.parent_id) : undefined;
+            sourceById.set(
+              p.id,
+              parentSrc?.source === 'image'
+                ? parentSrc
+                : { source: 'image', similarity: VISUAL_MATCH_THRESHOLD }
+            );
+          }
         }
       }
     } catch (err) {
@@ -187,6 +237,25 @@ async function searchProductsForInquiry(
     .map((x) => x.r);
   if (leafRows.length === 0) return [];
 
+  // Fetch parent images for variants that have no own photo and whose parent isn't in rawById.
+  const missingParentIds = Array.from(
+    new Set(
+      leafRows
+        .filter((r) => resolveProductImages(r.images).length === 0 && r.parent_id && !rawById.has(r.parent_id))
+        .map((r) => r.parent_id!)
+    )
+  );
+  const parentImagesById = new Map<string, string[] | null>();
+  if (missingParentIds.length > 0) {
+    const { data: parentImgRows } = await supabase
+      .from('products')
+      .select('id, images')
+      .in('id', missingParentIds);
+    for (const pr of (parentImgRows || []) as Array<{ id: string; images?: string[] | null }>) {
+      parentImagesById.set(pr.id, pr.images ?? null);
+    }
+  }
+
   // 4. Enrich with Out at Supplier flags
   const activeFlags = await listActiveFlags(supabase, leafRows.map((r) => r.id));
   const flagByProd = new Map(activeFlags.map((f) => [f.productId, f]));
@@ -209,6 +278,11 @@ async function searchProductsForInquiry(
     }
 
     const src = sourceById.get(r.id) || { source: 'text' as const };
+    const parentImgs = r.parent_id
+      ? parentImagesById.get(r.parent_id) ?? rawById.get(r.parent_id)?.images
+      : null;
+    const fallbackImg = resolveProductImages(r.images, parentImgs)[0] ?? null;
+
     return {
       productId: r.id,
       parentId: r.parent_id,
@@ -229,6 +303,7 @@ async function searchProductsForInquiry(
       descriptionSnippet: specsAndDescription(r.specs, r.description),
       matchSource: src.source,
       similarity: src.similarity,
+      imageUrl: src.matchedImageUrl || fallbackImg,
     };
   });
 }
@@ -258,6 +333,11 @@ export async function retrieveChatbotContext(
     // then the last chat lines.
     const productSearch = (async () => {
       const own = await searchProductsForInquiry(supabase, input.searchText, imageInput);
+      // Fresh visual photo match wins over older chat context; never re-run image embedding below.
+      const hasVisualMatch = own.some(
+        (p) => p.matchSource === 'image' && (p.similarity ?? 0) >= VISUAL_MATCH_THRESHOLD
+      );
+      if (hasVisualMatch) return own;
       // "Magkano bawat set / tong 38cm / yung malaki": the product is the one the chat was about.
       const vague = !namesAProduct(input.searchText);
       if (own.length && !vague) return own;
@@ -268,7 +348,7 @@ export async function retrieveChatbotContext(
       if (input.contextText?.trim()) {
         // Newest chat lines first, sizes only from the customer, so the product words fit the search.
         const newestFirst = input.contextText.slice(-900).split('\n').reverse().join('\n');
-        const viaChat = await searchProductsForInquiry(supabase, `${sizesIn(input.searchText)}\n${stripSizes(newestFirst)}`, imageInput, 10);
+        const viaChat = await searchProductsForInquiry(supabase, `${sizesIn(input.searchText)}\n${stripSizes(newestFirst)}`, undefined, 10);
         if (viaChat.length) return merge(viaChat);
       }
       const ad = await adPromise;

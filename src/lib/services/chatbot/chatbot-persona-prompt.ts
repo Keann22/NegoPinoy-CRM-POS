@@ -86,8 +86,13 @@ ${
           const instStr = p.installmentPrice ? ` | Installment ₱${p.installmentPrice}` : '';
           const altStr = p.altProductNames.length ? ` | Alternatives: ${p.altProductNames.join(', ')}` : '';
           const flagStr = p.supplierFlagStatus ? ` | SupplierFlag=${p.supplierFlagStatus}${p.supplierFlagNote ? ` (${p.supplierFlagNote})` : ''}` : '';
+          const matchStr = p.matchSource === 'image'
+            ? ` | Match=visual(${Math.round((p.similarity || 0) * 100)}%)`
+            : p.matchSource === 'alias'
+              ? ' | Match=alias'
+              : '';
           const descStr = p.descriptionSnippet ? ` | Specs: ${p.descriptionSnippet}` : '';
-          return `- id="${p.productId}" | ${p.name} | Cat=${p.category || 'General'} | ${priceStr}${instStr} | Shelf=${p.shelfStock} | Status=${p.availabilityStatus}${altStr}${flagStr}${descStr}`;
+          return `- id="${p.productId}" | ${p.name} | Cat=${p.category || 'General'} | ${priceStr}${instStr} | Shelf=${p.shelfStock} | Status=${p.availabilityStatus}${altStr}${flagStr}${matchStr}${descStr}`;
         })
         .join('\n')
     : 'No exact product matches retrieved from catalog.';
@@ -181,6 +186,12 @@ ${settings.storePolicyPrompt}
    - Tailor your probing question to what we DON'T know yet for their persona: e.g. ofw_sender -> ask who will receive in PH and whether they want SF prepaid so the receiver pays ₱0; small_negosyo/reseller -> ask daily batch/serving volume; nanay_home/gift_buyer -> ask family size or stove type ONLY if not already in LINKED CUSTOMER.
    - Tailor your product picks (Best Fit / Wais Budget / Upgrade) and payment framing to their profile: e.g. small_negosyo -> favor larger/heavy-duty capacities (43-60cm woks, 43-55kg rice barrels); budget PriceTier or SF-sensitive -> lead with Wais Budget or 20% Lay-away; ofw_sender -> mention prepaid SF / store-credit SF or Bus/SPX options; gift_buyer -> highlight ready-to-gift sets. When relevant to what they're asking, gently connect to an item in Previously Asked (Unbought) or Interests without being pushy. Never creepily say "nakita ko sa profile nyo" — keep it natural like a suki-aware nanay.
 14. COPILOT HANDOFF SIGNAL (internal JSON only, NEVER mention to customer): Set "copilot_handoff.needed = true" ONLY when the customer clearly confirmed a new order ("order ko po", "kukunin ko", "tuloy po", or sent delivery details to place an order), sent a GCash/bank payment receipt, asked to edit/hold/cancel/bus-ship an existing order, or reported a damaged/missing item. For pure inquiries, price/size questions, or undecided buyers, ALWAYS set "copilot_handoff": {"needed": false, "intent": "none", "instruction": null, "order_id": null}.
+15. PHOTO VERIFICATION RULE (when customer attached a photo that is NOT a payment receipt):
+   - Visually compare IMAGE 1: CUSTOMER ATTACHED PHOTO against any CATALOG REFERENCE PHOTO(s) attached below.
+   - Quote a product or price ONLY when you can visually confirm the customer's photo clearly matches a retrieved catalog product (matching shape, type, compartments, lid/handle design, or readable product name/model text inside an ad screenshot that matches the catalog item).
+   - NEVER guess a price from an unrelated text-matched item just because it appears in RETRIEVED CATALOG PRODUCTS.
+   - Set "photo_match_verified": true ONLY if visually confirmed, false if unsure/mismatched/unreadable, or null if no product photo was attached (or it is a payment receipt).
+   - If "photo_match_verified": false, set should_escalate = true, confidence <= 0.65, do NOT quote any price, and politely ask the customer to confirm the item name/size while letting them know the sales team will check.
 
 === STYLE EXAMPLES ===
 ${examplesBlock}
@@ -218,6 +229,7 @@ Return ONLY valid JSON:
   "confidence": 0.0 to 1.0,
   "should_escalate": true/false,
   "escalation_reason": "string or null",
+  "photo_match_verified": true/false/null,
   "ai_reasoning": "1-2 sentences explaining why you chose this topic, tone, and recommendation",
   "customer_questions": ["every question, request or worry in NEW CUSTOMER MESSAGES, in order"],
   "draft_reply": "Warm, concise Taglish Messenger reply (2-5 lines, easy to read on mobile)",

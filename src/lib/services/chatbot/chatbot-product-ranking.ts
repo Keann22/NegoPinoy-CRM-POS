@@ -72,6 +72,17 @@ export function isLikelyPaymentReceiptText(text: string): boolean {
   return PAYMENT_RECEIPT_TEXT_RE.test(text || '');
 }
 
+const PRICE_QUESTION_RE = /\b(magkano|mag\s+kano|hm|hmp|how\s+much|presyo|price)\b/i;
+
+/**
+ * A photo caption that says the photo is a payment, not a product: payment words and no price
+ * question. "Magkano po ito? Pwede hulog?" or "payment terms po?" with a product photo is a
+ * product inquiry; the payment words alone used to switch off the photo match and its guard.
+ */
+export function isPaymentReceiptCaption(text: string): boolean {
+  return isLikelyPaymentReceiptText(text) && !PRICE_QUESTION_RE.test(text || '');
+}
+
 /** Details about the buyer's kitchen, not the product: they count less than the item word. */
 const CONTEXT_WORDS = new Set(['gas', 'stove', 'kalan', 'induction', 'electric', 'bahay', 'negosyo', 'pamilya', 'family']);
 

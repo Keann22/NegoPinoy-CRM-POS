@@ -1,0 +1,174 @@
+import type { CopilotHandoffIntent, MatchedProductContext } from '@/types';
+import { isIndexableImageUrl } from '@/lib/services/product-image-embedding-service';
+import { isPaymentReceiptCaption, namesAProduct } from './chatbot-product-ranking';
+
+export const VISUAL_MATCH_MIN_SIMILARITY = 0.72;
+
+export const UNVERIFIED_PHOTO_REPLY =
+  'Hello po! Salamat po sa pag-send ng photo. Para sigurado po kami sa tamang presyo at size, pwede po bang pa-confirm ang pangalan o sukat ng item? Iche-check na rin po ito ng aming sales team para masagot kayo agad! 😊';
+
+export interface CandidateReferencePhoto {
+  productId: string;
+  name: string;
+  effectivePrice: number;
+  matchSource: MatchedProductContext['matchSource'];
+  similarity?: number;
+  imageUrl: string;
+}
+
+/**
+ * Picks up to `maxPhotos` distinct-family catalog reference photos so Gemini Vision can
+ * compare the customer's attached photo side-by-side before quoting a price.
+ */
+export function selectCandidateReferencePhotos(
+  matchedProducts: MatchedProductContext[],
+  maxPhotos = 3
+): CandidateReferencePhoto[] {
+  const indexed = matchedProducts
+    .map((p, idx) => ({ p, idx }))
+    .filter(({ p }) => isIndexableImageUrl(p.imageUrl));
+
+  indexed.sort((a, b) => {
+    const aImg = a.p.matchSource === 'image' ? 1 : 0;
+    const bImg = b.p.matchSource === 'image' ? 1 : 0;
+    if (aImg !== bImg) return bImg - aImg;
+    if (aImg && bImg) {
+      const simDiff = (b.p.similarity ?? 0) - (a.p.similarity ?? 0);
+      if (Math.abs(simDiff) > 1e-6) return simDiff;
+    }
+    return a.idx - b.idx;
+  });
+
+  const seenFamilies = new Set<string>();
+  const out: CandidateReferencePhoto[] = [];
+  for (const { p } of indexed) {
+    const familyKey = p.parentId || p.productId;
+    if (seenFamilies.has(familyKey)) continue;
+    seenFamilies.add(familyKey);
+    out.push({
+      productId: p.productId,
+      name: p.name,
+      effectivePrice: p.effectivePrice,
+      matchSource: p.matchSource,
+      similarity: p.similarity,
+      imageUrl: String(p.imageUrl).trim(),
+    });
+    if (out.length >= maxPhotos) break;
+  }
+  return out;
+}
+
+/** Downloads an image URL as base64 within `timeoutMs` and a 3.5 MB ceiling, or returns null. */
+export async function loadInlineImageFromUrl(
+  url: string,
+  timeoutMs = 4500
+): Promise<{ mimeType: string; data: string } | null> {
+  if (!url) return null;
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) return null;
+    const len = Number(res.headers.get('content-length') || 0);
+    if (len > 3_500_000) return null;
+    const rawMime = (res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim().toLowerCase();
+    if (!rawMime.startsWith('image/')) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.byteLength === 0 || buf.byteLength > 3_500_000) return null;
+    return { mimeType: rawMime === 'image/jpg' ? 'image/jpeg' : rawMime, data: buf.toString('base64') };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+export interface PhotoGuardInput {
+  hasImage: boolean;
+  customerImageLoaded: boolean;
+  latestCustomerText: string;
+  matchedProducts: MatchedProductContext[];
+  photoMatchVerified: boolean | null;
+  copilotHandoffIntent: CopilotHandoffIntent;
+  shouldEscalate: boolean;
+  escalationReason: string | null;
+  confidence: number;
+  draftReply: string;
+}
+
+export interface PhotoGuardResult {
+  shouldEscalate: boolean;
+  escalationReason: string | null;
+  confidence: number;
+  draftReply: string;
+  guarded: boolean;
+}
+
+const PRICE_QUOTE_RE = /₱\s*\d|(?:\bphp|\bp)\s*\d{3,}/i;
+
+/**
+ * Hard server-side guard: prevents the chatbot from guessing a price on an unverified
+ * or unreadable customer product photo when the customer did not name the product.
+ */
+export function applyUnverifiedPhotoGuard(input: PhotoGuardInput): PhotoGuardResult {
+  if (
+    !input.hasImage ||
+    isPaymentReceiptCaption(input.latestCustomerText) ||
+    input.copilotHandoffIntent === 'payment_proof'
+  ) {
+    return {
+      shouldEscalate: input.shouldEscalate,
+      escalationReason: input.escalationReason,
+      confidence: input.confidence,
+      draftReply: input.draftReply,
+      guarded: false,
+    };
+  }
+
+  const customerNamedProduct = namesAProduct(input.latestCustomerText);
+  const hasVisualMatch = input.matchedProducts.some(
+    (p) => p.matchSource === 'image' && (p.similarity ?? 0) >= VISUAL_MATCH_MIN_SIMILARITY
+  );
+  const quotesPrice = PRICE_QUOTE_RE.test(input.draftReply);
+
+  if (input.photoMatchVerified === false) {
+    return {
+      shouldEscalate: true,
+      escalationReason:
+        input.escalationReason || 'Unverified product photo — needs human confirmation of exact item and price.',
+      confidence: Math.min(input.confidence, 0.6),
+      draftReply: quotesPrice && !customerNamedProduct ? UNVERIFIED_PHOTO_REPLY : input.draftReply,
+      guarded: true,
+    };
+  }
+
+  if (!input.customerImageLoaded && !customerNamedProduct && !hasVisualMatch) {
+    return {
+      shouldEscalate: true,
+      escalationReason:
+        input.escalationReason || 'Customer photo could not be loaded for visual verification.',
+      confidence: Math.min(input.confidence, 0.55),
+      draftReply: quotesPrice ? UNVERIFIED_PHOTO_REPLY : input.draftReply,
+      guarded: true,
+    };
+  }
+
+  if (!hasVisualMatch && !customerNamedProduct && input.photoMatchVerified !== true && quotesPrice) {
+    return {
+      shouldEscalate: true,
+      escalationReason:
+        input.escalationReason || 'No verified visual match for customer photo — prevented unverified price quote.',
+      confidence: Math.min(input.confidence, 0.6),
+      draftReply: UNVERIFIED_PHOTO_REPLY,
+      guarded: true,
+    };
+  }
+
+  return {
+    shouldEscalate: input.shouldEscalate,
+    escalationReason: input.escalationReason,
+    confidence: input.confidence,
+    draftReply: input.draftReply,
+    guarded: false,
+  };
+}

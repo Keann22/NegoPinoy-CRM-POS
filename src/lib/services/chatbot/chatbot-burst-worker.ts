@@ -15,6 +15,7 @@ import {
   classifyMetaThread,
   earlierTranscriptText,
   isMetaSystemOrNoise,
+  pickRecentCustomerImageUrl,
   pickUnansweredCustomerLogs,
   isTransferTriggerMessage,
   isTrivialCustomerMessage,
@@ -283,10 +284,7 @@ export async function scanTransferredInquiries(
     }
 
     const latestCustomerText = customerLines.map((l) => l.message_text).filter(Boolean).join('\n');
-    const attachmentUrl = [...customerLines]
-      .reverse()
-      .map((l) => (l.metadata?.image_url ? String(l.metadata.image_url) : null))
-      .find(Boolean) ?? null;
+    const attachmentUrl = pickRecentCustomerImageUrl(logsChron, customerLines);
 
     const transcriptText = earlierTranscriptText(cls.cleanTranscript, customerLines[0]?.created_at ?? null);
 
@@ -298,7 +296,9 @@ export async function scanTransferredInquiries(
         psid,
         searchText: latestCustomerText,
         attachmentUrl,
-        contextText: chatContextForSearch(cls.cleanTranscript, latestCustomerText),
+        contextText: chatContextForSearch(cls.cleanTranscript, latestCustomerText, {
+          referenceAt: customerLines[customerLines.length - 1]?.created_at ?? null,
+        }),
       });
       const prevNeeds = (existingSess?.buyer_needs_json as BuyerNeedsMemory) || {};
       const prevDraft = (existingSess?.order_draft_json as ChatbotSession['orderDraft']) ?? null;

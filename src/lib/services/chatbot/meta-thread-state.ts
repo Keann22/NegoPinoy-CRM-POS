@@ -1,4 +1,5 @@
 import type { MetaThreadOwnerState, MetaTransferReason } from '@/types';
+import { isLikelyPaymentReceiptText } from './chatbot-product-ranking';
 
 export interface ThreadLogRow {
   id: string;
@@ -118,26 +119,118 @@ export function earlierTranscriptText(
   opts: { maxLines?: number; maxChars?: number } = {}
 ): string {
   const cutoff = firstUnansweredAt ? new Date(firstUnansweredAt).getTime() : Infinity;
+  const newestMs = transcript.reduce((max, t) => {
+    const ms = new Date(t.createdAt).getTime();
+    return Number.isFinite(ms) && ms > max ? ms : max;
+  }, 0);
+  const refMs = Number.isFinite(cutoff) && cutoff < Infinity ? cutoff : newestMs || Date.now();
+  const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+
   const lines = transcript
     .filter((t) => new Date(t.createdAt).getTime() < cutoff)
     .slice(-(opts.maxLines ?? 30))
-    .map((t) => `[${t.sender === 'customer' ? 'CUSTOMER' : 'OUR PAGE (sales or Meta AI)'}]: ${t.text}`);
+    .map((t) => {
+      const role = t.sender === 'customer' ? 'CUSTOMER' : 'OUR PAGE (sales or Meta AI)';
+      const lineMs = new Date(t.createdAt).getTime();
+      if (Number.isFinite(lineMs) && refMs - lineMs > sevenDaysMs) {
+        const dateTag = new Date(t.createdAt).toLocaleDateString('en-PH', {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+          timeZone: 'Asia/Manila',
+        });
+        return `[${role} · ${dateTag}]: ${t.text}`;
+      }
+      return `[${role}]: ${t.text}`;
+    });
   const maxChars = opts.maxChars ?? 5000;
   while (lines.length > 1 && lines.join('\n').length > maxChars) lines.shift();
   return lines.join('\n');
 }
 
 /**
+ * Messenger stickers (the thumbs-up included) come in as image attachments, so they are saved
+ * as photos: 360 of 1,098 customer "photos" in the 30 days to 2026-12-09. Facebook serves them
+ * from its sticker path (/t39.1997-6/). A sticker isn't a product photo to match.
+ */
+export function isStickerImageUrl(url: string | null | undefined): boolean {
+  return Boolean(url && /\/t39\.1997-6\//.test(url));
+}
+
+/**
+ * Finds the most recent non-receipt customer photo URL in `customerLines`, or carries over
+ * an unanswered photo sent shortly before in `logsChron` (e.g. customer sent `[Sent a photo]`
+ * followed by `"Hi po.magkano po ganito"` across a Meta handover or separate burst).
+ */
+export function pickRecentCustomerImageUrl<T extends ThreadLogRow>(
+  logsChron: T[],
+  customerLines: T[],
+  maxLookbackMinutes = 15
+): string | null {
+  for (let i = customerLines.length - 1; i >= 0; i--) {
+    const img = customerLines[i]?.metadata?.image_url ? String(customerLines[i].metadata!.image_url).trim() : '';
+    if (img && !isStickerImageUrl(img)) return img;
+  }
+
+  if (customerLines.length === 0) return null;
+  const newestCreatedAt = customerLines[customerLines.length - 1]?.created_at;
+  const latestCustomerMs = newestCreatedAt ? new Date(newestCreatedAt).getTime() : NaN;
+  if (!Number.isFinite(latestCustomerMs)) return null;
+
+  const firstBurstId = customerLines[0]?.id;
+  const firstBurstIdx = firstBurstId ? logsChron.findIndex((l) => l.id === firstBurstId) : -1;
+  const startIdx = firstBurstIdx >= 0 ? firstBurstIdx - 1 : logsChron.length - 1;
+  const maxLookbackMs = maxLookbackMinutes * 60_000;
+
+  for (let i = startIdx; i >= 0; i--) {
+    const row = logsChron[i];
+    const rowMs = new Date(row.created_at).getTime();
+    if (Number.isFinite(rowMs) && latestCustomerMs - rowMs > maxLookbackMs) break;
+    const text = (row.message_text || '').trim();
+    if (isMetaSystemOrNoise(text)) continue;
+
+    if (row.sender_type !== 'customer') {
+      if (row.metadata?.sent_by_bot === true || META_HANDOFF_RE.test(text)) continue;
+      break;
+    }
+
+    const img = row.metadata?.image_url ? String(row.metadata.image_url).trim() : '';
+    // A photo row's text is "[Sent a photo]", so a receipt is only caught here when it came with
+    // a caption; the burst's own caption is checked again in retrieval and the photo guard.
+    if (img && !isStickerImageUrl(img) && !isLikelyPaymentReceiptText(row.message_text || '')) {
+      return img;
+    }
+  }
+  return null;
+}
+
+/**
  * The last few chat lines before the customer's latest burst, for the product search fallback
  * (the product is often named only earlier: by Meta's AI, an ad card or sales).
+ * Capped to `maxAgeDays` (default 14d) so stale messages from months ago never hijack vague inquiries.
  */
 export function chatContextForSearch(
   transcript: MetaThreadClassification['cleanTranscript'],
-  latestCustomerText: string
+  latestCustomerText: string,
+  opts: { referenceAt?: string | null; maxAgeDays?: number } = {}
 ): string {
   const burst = new Set(latestCustomerText.split('\n').map((s) => s.trim()));
+  const maxAgeMs = (opts.maxAgeDays ?? 14) * 24 * 60 * 60 * 1000;
+  const parsedRef = opts.referenceAt ? new Date(opts.referenceAt).getTime() : NaN;
+  const maxTranscriptMs = transcript.reduce((max, t) => {
+    const ms = new Date(t.createdAt).getTime();
+    return Number.isFinite(ms) && ms > max ? ms : max;
+  }, 0);
+  const refMs = Number.isFinite(parsedRef) ? parsedRef : maxTranscriptMs || Date.now();
+
   return transcript
-    .filter((t) => !burst.has(t.text.trim()))
+    .filter((t) => {
+      const trimmed = t.text.trim();
+      if (!trimmed || trimmed === '[Sent a photo]' || burst.has(trimmed)) return false;
+      const ms = new Date(t.createdAt).getTime();
+      if (Number.isFinite(ms) && refMs - ms > maxAgeMs) return false;
+      return true;
+    })
     .slice(-8)
     .map((t) => t.text)
     .join('\n')

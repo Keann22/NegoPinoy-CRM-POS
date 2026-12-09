@@ -13,6 +13,12 @@ import { callColabChatJson, isColabLlmEnabled } from '@/lib/ai/colab-llm';
 import { ChatbotError } from './chatbot-knowledge-service';
 import { mergeOrderIntakeDraft } from './chatbot-order-intake';
 import { buildChatbotPrompt } from './chatbot-persona-prompt';
+import {
+  applyUnverifiedPhotoGuard,
+  loadInlineImageFromUrl,
+  selectCandidateReferencePhotos,
+} from './chatbot-photo-guard';
+import { isPaymentReceiptCaption } from './chatbot-product-ranking';
 import type { RetrievedChatbotContext } from './chatbot-retrieval-service';
 
 export interface GeneratedChatbotReply {
@@ -106,21 +112,7 @@ async function resolveInlineImage(
     return parsed.base64 ? { mimeType: parsed.mimeType, data: parsed.base64 } : null;
   }
   if (!attachmentUrl) return null;
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 8000);
-  try {
-    const res = await fetch(attachmentUrl, { signal: ctrl.signal });
-    if (!res.ok) return null;
-    const len = Number(res.headers.get('content-length') || 0);
-    if (len > 3_500_000) return null;
-    const mimeType = (res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
-    const buf = Buffer.from(await res.arrayBuffer());
-    return { mimeType, data: buf.toString('base64') };
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(t);
-  }
+  return loadInlineImageFromUrl(attachmentUrl, 8000);
 }
 
 export function mergeBuyerNeeds(
@@ -177,7 +169,33 @@ export async function generateChatbotReply(input: {
 
   const inlineImg = await resolveInlineImage(input.attachmentUrl, input.imageDataUri);
   const parts: Array<Record<string, unknown>> = [{ text: promptText }];
-  if (inlineImg) parts.push({ inline_data: { mime_type: inlineImg.mimeType, data: inlineImg.data } });
+  let referencePhotosSent = 0;
+  if (inlineImg) {
+    parts.push({ text: '--- IMAGE 1: CUSTOMER ATTACHED PHOTO ---' });
+    parts.push({ inline_data: { mime_type: inlineImg.mimeType, data: inlineImg.data } });
+
+    if (
+      !useColab &&
+      !isPaymentReceiptCaption(input.latestCustomerText) &&
+      input.context.matchedProducts.length > 0
+    ) {
+      const candidates = selectCandidateReferencePhotos(input.context.matchedProducts, 3);
+      const refImages = await Promise.all(candidates.map((c) => loadInlineImageFromUrl(c.imageUrl, 3500)));
+      refImages.forEach((refImg, idx) => {
+        if (!refImg) return;
+        const c = candidates[idx];
+        const simTag =
+          c.matchSource === 'image' && c.similarity != null
+            ? `, visual ${Math.round(c.similarity * 100)}%`
+            : '';
+        referencePhotosSent++;
+        parts.push({
+          text: `--- CATALOG REFERENCE PHOTO #${referencePhotosSent}: ${c.name} (id="${c.productId}", ₱${c.effectivePrice}${simTag}) ---`,
+        });
+        parts.push({ inline_data: { mime_type: refImg.mimeType, data: refImg.data } });
+      });
+    }
+  }
 
   const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
   const backoffs = [1500, 4000];
@@ -343,13 +361,31 @@ export async function generateChatbotReply(input: {
   const draftReply = toMessengerText(String(parsed.draft_reply || '')) ||
     'Hello po! Pasensya na po, paki-confirm lang ng detalye para ma-check po namin nang tama para sa inyo. Salamat po!';
 
-  return {
-    topic,
-    confidence,
+  // "Verified" counts only when the model saw a catalog photo to compare with. On Colab no
+  // reference photo is sent (and a text-only model never sees the customer's photo either), so
+  // its "true" is a guess; it then falls to the guard's visual-match / price checks.
+  const rawPhotoMatch = typeof parsed.photo_match_verified === 'boolean' ? parsed.photo_match_verified : null;
+  const photoMatchVerified = rawPhotoMatch === true && referencePhotosSent === 0 ? null : rawPhotoMatch;
+  const guarded = applyUnverifiedPhotoGuard({
+    hasImage: Boolean(input.attachmentUrl || input.imageDataUri),
+    customerImageLoaded: Boolean(inlineImg),
+    latestCustomerText: input.latestCustomerText,
+    matchedProducts: input.context.matchedProducts,
+    photoMatchVerified,
+    copilotHandoffIntent: copilotHandoff.intent,
     shouldEscalate,
     escalationReason,
-    aiReasoning: String(parsed.ai_reasoning || 'Generated using Wais na Nanay persona.'),
+    confidence,
     draftReply,
+  });
+
+  return {
+    topic,
+    confidence: guarded.confidence,
+    shouldEscalate: guarded.shouldEscalate,
+    escalationReason: guarded.escalationReason,
+    aiReasoning: String(parsed.ai_reasoning || 'Generated using Wais na Nanay persona.'),
+    draftReply: guarded.draftReply,
     buyerNeeds,
     recommendedPicks,
     orderDraft,

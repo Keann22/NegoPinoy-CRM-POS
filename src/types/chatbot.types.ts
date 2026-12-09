@@ -152,6 +152,7 @@ export interface MatchedProductContext {
   descriptionSnippet: string | null;
   matchSource: 'text' | 'alias' | 'image';
   similarity?: number;
+  imageUrl?: string | null;
 }
 
 export interface RecommendedPick {

@@ -21,11 +21,13 @@ import { createClient } from '@supabase/supabase-js';
 import { retrieveChatbotContext } from '../src/lib/services/chatbot/chatbot-retrieval-service';
 import { generateChatbotReply } from '../src/lib/services/chatbot/chatbot-reply-engine';
 import { loadChatbotSettingsAndRules } from '../src/lib/services/chatbot/chatbot-settings-service';
+import { assertBulkLlmAllowed, callColabChatJson, isColabLlmEnabled } from '../src/lib/ai/colab-llm';
 import {
   chatContextForSearch,
   classifyMetaThread,
   earlierTranscriptText,
   extractTransferReason,
+  pickRecentCustomerImageUrl,
   pickUnansweredCustomerLogs,
   isMetaSystemOrNoise,
   isTrivialCustomerMessage,
@@ -50,13 +52,21 @@ const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env
 const pht = (iso: string) => new Date(new Date(iso).getTime() + 8 * 3600_000).toISOString().slice(0, 16).replace('T', ' ');
 
 async function sql<T>(query: string): Promise<T[]> {
-  const res = await fetch(`https://api.supabase.com/v1/projects/${process.env.SUPABASE_PROJECT_REF}/database/query`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${process.env.SUPABASE_ACCESS_TOKEN}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query }),
-  });
-  if (!res.ok) throw new Error(`SQL ${res.status}: ${await res.text()}`);
-  return (await res.json()) as T[];
+  // Retries dropped connections (2026-12-03: connects to Supabase sometimes hung 10-15 s).
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const res = await fetch(`https://api.supabase.com/v1/projects/${process.env.SUPABASE_PROJECT_REF}/database/query`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${process.env.SUPABASE_ACCESS_TOKEN}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query }),
+      });
+      if (!res.ok) throw new Error(`SQL ${res.status}: ${await res.text()}`);
+      return (await res.json()) as T[];
+    } catch (err) {
+      if (attempt >= 4 || (err instanceof Error && err.message.startsWith('SQL '))) throw err;
+      await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
+    }
+  }
 }
 
 async function pool<T, R>(items: T[], size: number, fn: (item: T) => Promise<R>): Promise<R[]> {
@@ -200,6 +210,21 @@ ${bot}
 
 Return JSON: {"topic":"...","verdict":"...","ok_to_send":true,"bot_only_hands_off":false,"next_step":null,"pushy":false,"problems":[],"note":"one short sentence"}`;
 
+  if (isColabLlmEnabled()) {
+    const raw = await callColabChatJson({ promptText: prompt, temperature: 0, maxTokens: 512 });
+    const g = JSON.parse(raw || '{}') as Partial<Grade>;
+    return {
+      topic: TOPICS.includes(g.topic as Grade['topic']) ? (g.topic as Grade['topic']) : 'other',
+      verdict: VERDICTS.includes(g.verdict as Grade['verdict']) ? (g.verdict as Grade['verdict']) : 'different',
+      ok_to_send: Boolean(g.ok_to_send),
+      bot_only_hands_off: Boolean(g.bot_only_hands_off),
+      next_step: g.next_step === true ? true : g.next_step === false ? false : null,
+      pushy: Boolean(g.pushy),
+      problems: Array.isArray(g.problems) ? g.problems.map(String).slice(0, 3) : [],
+      note: String(g.note || ''),
+    };
+  }
+
   const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
   for (let attempt = 0; ; attempt++) {
     const res = await fetch(
@@ -240,8 +265,7 @@ async function replay(p: Prepared, settings: Settings) {
   const askedAt = p.burst[p.burst.length - 1].created_at;
   const cls = classifyMetaThread(p.before);
   const customerText = p.burst.map((l) => l.message_text).join('\n');
-  const attachmentUrl =
-    [...p.burst].reverse().map((l) => (l.metadata?.image_url ? String(l.metadata.image_url) : null)).find(Boolean) ?? null;
+  const attachmentUrl = pickRecentCustomerImageUrl(p.before, p.burst);
   const transcript = earlierTranscriptText(cls.cleanTranscript, p.burst[0]?.created_at ?? null);
 
   const context = await retrieveChatbotContext(supabase, {
@@ -249,7 +273,7 @@ async function replay(p: Prepared, settings: Settings) {
     searchText: customerText,
     attachmentUrl,
     hideOwnPastAnswers: true, // never show the chatbot the real reply it is graded against
-    contextText: chatContextForSearch(cls.cleanTranscript, customerText),
+    contextText: chatContextForSearch(cls.cleanTranscript, customerText, { referenceAt: askedAt }),
   });
   // Hide orders the customer made after this chat.
   if (context.customer) {
@@ -274,6 +298,7 @@ async function replay(p: Prepared, settings: Settings) {
     replyMinutes: Math.round((new Date(p.replyAt).getTime() - new Date(p.transfer.created_at).getTime()) / 60000),
     transferReason: extractTransferReason(p.transfer.message_text),
     customerLinked: Boolean(context.customer),
+    hadPersona: Boolean(context.customer?.personaSummary || context.customer?.personaType),
     hadPhoto: Boolean(attachmentUrl),
     customer: customerText,
     transcript,
@@ -389,6 +414,7 @@ async function main() {
     }
   });
   console.log(`Usable: ${usable.length}. Drafting and grading...`);
+  assertBulkLlmAllowed({ scriptName: 'chatbot-replay-test.ts', callCount: usable.length * 2 });
 
   const settings = await loadChatbotSettingsAndRules(supabase);
   let errors = 0;
