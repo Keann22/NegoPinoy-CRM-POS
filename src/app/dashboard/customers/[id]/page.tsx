@@ -1,22 +1,30 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { LogPaymentDialog } from '@/components/dashboard/log-payment-dialog';
 import { format } from 'date-fns';
+import { Merge } from 'lucide-react';
 import { type Order } from '@/app/dashboard/orders/page';
 import { Badge } from '@/components/ui/badge';
 import Link from 'next/link';
 import { AddCustomerDialog } from '@/components/dashboard/add-customer-dialog';
+import { MergeOrdersDialog } from '@/components/dashboard/orders/merge-orders-dialog';
 import { StoreCreditLedgerTable } from '@/components/dashboard/customers/StoreCreditLedgerTable';
 import { LiveChatMatchCard } from '@/components/dashboard/customers/LiveChatMatchCard';
 import { CustomerPersonaCard } from '@/components/dashboard/customers/CustomerPersonaCard';
 import { CustomerDetailHeader } from '@/components/dashboard/customers/CustomerDetailHeader';
 import { useCustomerDetail, type CustomerProfileData } from '@/hooks/useCustomerDetail';
 import { useRoleCheck } from '@/hooks/useRoleCheck';
+import {
+  extractBoxTrackingNumber,
+  hasBoxesConfigItems,
+  isOrderMergeableStatus,
+} from '@/lib/services/orders/order-merge-rules';
+import type { MergeCandidateOrder } from '@/types/order-merge.types';
 
 const getStatusVariant = (status: Order['orderStatus']) => {
   if (['Shipped', 'Completed', 'Waiting for Stock'].includes(status)) return 'outline';
@@ -32,7 +40,9 @@ export default function CustomerDetailPage() {
 
   const [logPaymentOrder, setLogPaymentOrder] = useState<Order | null>(null);
   const [editingCustomer, setEditingCustomer] = useState<CustomerProfileData | null>(null);
+  const [mergeDialogOpen, setMergeDialogOpen] = useState(false);
   const { isManagement, userProfile } = useRoleCheck();
+  const canMergeOrders = Boolean(isManagement || userProfile?.roles?.includes('Sales'));
 
   const {
     customer,
@@ -52,7 +62,37 @@ export default function CustomerDetailPage() {
       customer.assignedAgentId !== userProfile.id
   );
 
-  if (isLoading) {
+  const mergeableOrders = useMemo<MergeCandidateOrder[]>(
+    () =>
+      orders
+        .filter(
+          (o) =>
+            isOrderMergeableStatus(o.orderStatus) &&
+            !o.tracking_number &&
+            !o.trackingNumber &&
+            !extractBoxTrackingNumber(o.boxes_config)
+        )
+        .map((o) => ({
+          id: o.id,
+          customerId: o.customerId || customer?.id || '',
+          customerName: customer?.fullName || 'Customer',
+          orderDate: o.orderDate,
+          orderStatus: o.orderStatus,
+          paymentType: o.paymentType,
+          totalAmount: Number(o.totalAmount || 0),
+          amountPaid: Number(o.amountPaid || 0),
+          balanceDue: Number(o.balanceDue || 0),
+          shippingFee: Number(o.shipping_fee ?? o.shippingFee ?? 0),
+          trackingNumber: o.tracking_number || o.trackingNumber || null,
+          installmentMonths: o.installmentMonths ?? null,
+          hasBoxesConfig: hasBoxesConfigItems(o.boxes_config),
+          hasPackedMetadata: Boolean(o.packed_at || o.shipping_verified),
+          shippingPaymentType: o.shipping_payment_type ?? null,
+        })),
+    [orders, customer?.id, customer?.fullName]
+  );
+
+  if (isLoading && !customer) {
     return null; // Handled by loading.tsx
   }
 
@@ -161,9 +201,16 @@ export default function CustomerDetailPage() {
 
         {/* Order History Section */}
         <Card>
-          <CardHeader>
-            <CardTitle>Order History</CardTitle>
-            <CardDescription>A complete log of all orders from this customer.</CardDescription>
+          <CardHeader className="flex flex-row items-center justify-between gap-2">
+            <div>
+              <CardTitle>Order History</CardTitle>
+              <CardDescription>A complete log of all orders from this customer.</CardDescription>
+            </div>
+            {mergeableOrders.length >= 2 && !isLockedOtherOwner && canMergeOrders && (
+              <Button variant="outline" size="sm" onClick={() => setMergeDialogOpen(true)}>
+                <Merge className="mr-2 h-4 w-4" /> Merge Orders
+              </Button>
+            )}
           </CardHeader>
           <CardContent>
             <Table>
@@ -293,6 +340,14 @@ export default function CustomerDetailPage() {
           }}
         />
       )}
+
+      <MergeOrdersDialog
+        open={mergeDialogOpen}
+        onOpenChange={setMergeDialogOpen}
+        orders={mergeableOrders}
+        selectableMode
+        onMerged={() => refresh()}
+      />
     </>
   );
 }

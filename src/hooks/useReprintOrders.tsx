@@ -22,6 +22,10 @@ import type { OrderItemChange } from '@/types/order-changes';
 export type ReprintConfirmClear = {
   count: number;
   onConfirm: () => Promise<void> | void;
+  title?: string;
+  description?: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
 };
 
 type Job = {
@@ -149,11 +153,12 @@ export function useReprintOrders() {
     >
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Did the reprint finish?</AlertDialogTitle>
+          <AlertDialogTitle>{pendingConfirm?.title || 'Did the reprint finish?'}</AlertDialogTitle>
           <AlertDialogDescription>
-            {pendingConfirm?.count === 1
-              ? 'Mark this changed order as reprinted and clear it from the list? If printing failed or you cancelled, choose "Keep in list".'
-              : `Mark these ${pendingConfirm?.count ?? 0} changed orders as reprinted and clear them from the list? If printing failed or you cancelled, choose "Keep in list".`}
+            {pendingConfirm?.description ||
+              (pendingConfirm?.count === 1
+                ? 'Mark this changed order as reprinted and clear it from the list? If printing failed or you cancelled, choose "Keep in list".'
+                : `Mark these ${pendingConfirm?.count ?? 0} changed orders as reprinted and clear them from the list? If printing failed or you cancelled, choose "Keep in list".`)}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -163,7 +168,7 @@ export function useReprintOrders() {
             disabled={confirming}
             onClick={() => setPendingConfirm(null)}
           >
-            Keep in list
+            {pendingConfirm?.cancelLabel || 'Keep in list'}
           </Button>
           <Button
             type="button"
@@ -171,7 +176,7 @@ export function useReprintOrders() {
             onClick={() => void handleConfirmPrinted()}
           >
             {confirming && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            Yes, mark as reprinted
+            {pendingConfirm?.confirmLabel || 'Yes, mark as reprinted'}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

@@ -87,6 +87,8 @@ export type Order = {
   updatedAt?: string;
   spx_sync_data?: any;
   boxes_config?: any;
+  packed_at?: string | null;
+  shipping_verified?: boolean | null;
   /** 'sf only' | 'paid items, sf only' | 'cod' | 'free shipping'; preset on replacement orders. */
   shipping_payment_type?: string | null;
 };

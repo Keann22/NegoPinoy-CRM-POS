@@ -6,6 +6,9 @@ import type { OrderItemChange } from '@/types/order-changes';
 const manilaStamp = (d: Date) =>
   d.toLocaleString('en-PH', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
+const formatPrintPeso = (n: number) =>
+  Number(n || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
 /**
  * One printed order form (what pickers and packers work from). A reprint passes
  * `reprint`: the form says it replaces the earlier copy, and when the order was
@@ -23,12 +26,20 @@ export function OrderFormPrint({
   const changes = reprint?.changes || [];
   const changeOf = (productId?: string) => changes.find((c) => c.product_id === productId);
   const removed = changes.filter((c) => c.after === 0);
+  const isCombined = Boolean(order.shippingDetails?.includes('[Merged orders:'));
+  const taggedProducts = new Set<string>();
 
   return (
     <div className="border-2 border-black flex flex-col">
-      {reprint && (
+      {(reprint || isCombined) && (
         <div className="border-b-2 border-black px-2 py-1 text-xs font-bold uppercase flex justify-between">
-          <span>{changes.length > 0 ? '★ Updated order: replaces the earlier copy' : 'Reprint'}</span>
+          <span>
+            {isCombined
+              ? '★ Combined order — replaces the earlier sheets'
+              : changes.length > 0
+                ? '★ Updated order: replaces the earlier copy'
+                : 'Reprint'}
+          </span>
           <span>Printed {manilaStamp(new Date())}</span>
         </div>
       )}
@@ -74,7 +85,10 @@ export function OrderFormPrint({
           </thead>
           <tbody>
             {(order.items ?? []).map((item, i) => {
-              const c = changeOf(item.productId);
+              const rawChange = changeOf(item.productId);
+              const firstForProduct = item.productId ? !taggedProducts.has(item.productId) : true;
+              if (rawChange && item.productId && firstForProduct) taggedProducts.add(item.productId);
+              const c = firstForProduct ? rawChange : undefined;
               const tag = !c ? null : c.before === 0 ? 'NEW' : c.after > c.before ? `+${c.after - c.before} MORE` : `WAS ${c.before}`;
               return (
                 <tr key={item.id} className={tag ? 'font-bold' : undefined}>
@@ -112,8 +126,34 @@ export function OrderFormPrint({
             <div className="mt-1 text-gray-500">Processed by: <span className="font-semibold text-black">{order.salesPersonName}</span></div>
           )}
         </div>
-        <div className="w-1/3 p-2 text-sm flex items-center">
-          <div>Collection (COD): <span className="font-bold whitespace-nowrap">₱ {order.totalAmount}</span></div>
+        <div className="w-1/3 p-2 text-sm flex flex-col justify-center">
+          {(() => {
+            const total = Number(order.totalAmount || 0);
+            const paid = Number(order.amountPaid ?? 0);
+            const balance = order.balanceDue != null ? Number(order.balanceDue) : Math.max(0, total - paid);
+            if (paid > 0.009) {
+              return (
+                <>
+                  <div className="text-xs text-gray-700">Total: <span className="whitespace-nowrap">₱ {formatPrintPeso(total)}</span></div>
+                  <div className="text-xs text-gray-700">Paid: <span className="whitespace-nowrap">₱ {formatPrintPeso(paid)}</span></div>
+                  <div className="mt-0.5">
+                    Collection (COD):{' '}
+                    <span className="font-bold whitespace-nowrap">
+                      {balance <= 0.009 ? 'PAID (₱ 0.00)' : `₱ ${formatPrintPeso(balance)}`}
+                    </span>
+                  </div>
+                </>
+              );
+            }
+            return (
+              <div>
+                Collection (COD):{' '}
+                <span className="font-bold whitespace-nowrap">
+                  {balance <= 0.009 ? 'PAID (₱ 0.00)' : `₱ ${formatPrintPeso(balance)}`}
+                </span>
+              </div>
+            );
+          })()}
         </div>
       </div>
     </div>

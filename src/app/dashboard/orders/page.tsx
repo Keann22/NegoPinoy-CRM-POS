@@ -25,14 +25,16 @@ import { WaybillSummaryDialog } from '@/components/dashboard/waybill-summary-dia
 import { OnHoldReasonDialog } from '@/components/dashboard/on-hold-reason-dialog';
 import { OpenReturnDialog } from '@/components/dashboard/customer-returns/open-return-dialog';
 import { CancelOrderDialog, type CancelOrderTarget } from '@/components/dashboard/orders/cancel-order-dialog';
+import { MergeOrdersDialog } from '@/components/dashboard/orders/merge-orders-dialog';
 import { DispatchPaymentGateDialog } from '@/components/dashboard/orders/dispatch-payment-gate-dialog';
 import type { CustomerReturnSource } from '@/types/customer-returns.types';
-import { evaluateDispatchPaymentGate, type DispatchGateResult } from '@/lib/services/shipping/dispatch-payment-guard';
+import type { MergeCandidateOrder } from '@/types/order-merge.types';
+import { extractBoxTrackingNumber, hasBoxesConfigItems } from '@/lib/services/orders/order-merge-rules';
+import type { DispatchGateResult } from '@/lib/services/shipping/dispatch-payment-guard';
 
 import { OrdersFilterBar } from '@/components/dashboard/orders/OrdersFilterBar';
 import { OrdersTable } from '@/components/dashboard/orders/OrdersTable';
-import { handleStockStatusTransition } from '@/lib/services/orders/order-update';
-import { resolveOpenOrderIssues, STATUSES_THAT_CLEAR_ORDER_ISSUES } from '@/lib/services/order-issues-service';
+import { useOrderStatusActions } from '@/hooks/useOrderStatusActions';
 
 import type { FormattedOrder, Order, OrderStatus } from '@/types';
 
@@ -66,6 +68,7 @@ export default function OrdersPage() {
   const [onHoldOrder, setOnHoldOrder] = useState<Order | null>(null);
   const [processReturnOrder, setProcessReturnOrder] = useState<{ order: Order; source: CustomerReturnSource } | null>(null);
   const [cancelOrderTarget, setCancelOrderTarget] = useState<CancelOrderTarget | null>(null);
+  const [mergeDialogOpen, setMergeDialogOpen] = useState(false);
   const [dispatchGateTarget, setDispatchGateTarget] = useState<{ order: Order; gate: DispatchGateResult } | null>(null);
 
   // ── Filter/selection state ─────────────────────────────────────────────────
@@ -117,6 +120,30 @@ export default function OrdersPage() {
     });
   }, [orders, customerMap, date, statusFilter, typeFilter, searchQuery]);
 
+  const selectedMergeOrders: MergeCandidateOrder[] = useMemo(() => {
+    if (!orders || selectedOrderIds.length === 0) return [];
+    const sel = new Set(selectedOrderIds);
+    return orders
+      .filter((o) => sel.has(o.id))
+      .map((o) => ({
+        id: o.id,
+        customerId: o.customerId,
+        customerName: customerMap.get(o.customerId) || 'Unknown Customer',
+        orderDate: o.orderDate,
+        orderStatus: o.orderStatus,
+        paymentType: o.paymentType,
+        totalAmount: Number(o.totalAmount || 0),
+        amountPaid: Number(o.amountPaid || 0),
+        balanceDue: Number(o.balanceDue || 0),
+        shippingFee: Number(o.shipping_fee ?? o.shippingFee ?? 0),
+        trackingNumber: o.tracking_number || o.trackingNumber || extractBoxTrackingNumber(o.boxes_config),
+        installmentMonths: o.installmentMonths ?? null,
+        hasBoxesConfig: hasBoxesConfigItems(o.boxes_config),
+        hasPackedMetadata: Boolean(o.packed_at || o.shipping_verified),
+        shippingPaymentType: o.shipping_payment_type ?? null,
+      }));
+  }, [orders, selectedOrderIds, customerMap]);
+
   const totalPages = Math.ceil((formattedOrders?.length || 0) / rowsPerPage) || 1;
   const paginatedOrders = useMemo(() => {
     const startIndex = (currentPage - 1) * rowsPerPage;
@@ -124,108 +151,12 @@ export default function OrdersPage() {
   }, [formattedOrders, currentPage, rowsPerPage]);
 
   // ── Mutations ──────────────────────────────────────────────────────────────
-  /**
-   * Applies the stock side-effect (if any) for a status transition, then updates the order row.
-   * Cancelling restores previously-deducted stock; un-cancelling re-deducts it, since stock
-   * is taken out immediately at order creation rather than at pick/pack/ship.
-   */
-  const applyOrderStatusChange = async (orderId: string, currentStatus: OrderStatus | undefined, newStatus: OrderStatus) => {
-    if (!supabase || currentStatus === newStatus) return;
-
-    await handleStockStatusTransition(supabase, orderId, currentStatus, newStatus);
-
-    const updatePayload: any = { status: newStatus };
-    if (['Shipped', 'Completed', 'Payment Received (COD)'].includes(newStatus)) {
-      updatePayload.completed_at = new Date().toISOString();
-    } else {
-      updatePayload.completed_at = null;
-    }
-    const { error } = await supabase.from('orders').update(updatePayload).eq('id', orderId);
-    if (error) throw error;
-
-    if (STATUSES_THAT_CLEAR_ORDER_ISSUES.includes(newStatus)) {
-      await resolveOpenOrderIssues(supabase, orderId);
-    }
-  };
-
-  const handleStatusChange = async (orderId: string, newStatus: OrderStatus) => {
-    if (!supabase) return;
-    try {
-      const targetOrder = orders?.find(o => o.id === orderId);
-      if (newStatus === 'Completed' && targetOrder) {
-        const gate = evaluateDispatchPaymentGate({
-          id: targetOrder.id,
-          paymentType: targetOrder.paymentType,
-          totalAmount: targetOrder.totalAmount,
-          amountPaid: targetOrder.amountPaid,
-          balanceDue: targetOrder.balanceDue,
-          shippingFee: targetOrder.shipping_fee ?? targetOrder.shippingFee,
-          installmentMonths: targetOrder.installmentMonths,
-          monthlyPayment: targetOrder.monthlyPayment,
-          trackingNumber: targetOrder.tracking_number || targetOrder.trackingNumber,
-          notes: targetOrder.notes,
-          shippingPaymentType: targetOrder.shipping_payment_type,
-        }, 'Completed');
-        if (!gate.allowed) {
-          setDispatchGateTarget({ order: targetOrder, gate });
-          return;
-        }
-      }
-      await applyOrderStatusChange(orderId, targetOrder?.orderStatus, newStatus);
-      toast({ title: 'Order Status Updated', description: `Order has been set to "${newStatus}".` });
-      refetch();
-    } catch (error: any) {
-      toast({ variant: 'destructive', title: 'Update failed', description: error.message });
-    }
-  };
-
-  const handleBulkStatusChange = async (newStatus: OrderStatus) => {
-    if (!supabase || selectedOrderIds.length === 0) return;
-    if (newStatus === 'Returned') {
-      toast({ variant: 'destructive', title: 'Cannot bulk-return', description: 'Process returns individually so the item, quantity, and reason can be captured.' });
-      return;
-    }
-    if (newStatus === 'Cancelled') {
-      toast({ variant: 'destructive', title: 'Cannot bulk-cancel', description: 'Cancel orders one by one so the reason, paid amount, and warehouse put-back task are handled properly.' });
-      return;
-    }
-    try {
-      let skippedUnpaid = 0;
-      for (const orderId of selectedOrderIds) {
-        const targetOrder = orders?.find(o => o.id === orderId);
-        if (newStatus === 'Completed' && targetOrder) {
-          const gate = evaluateDispatchPaymentGate({
-            id: targetOrder.id,
-            paymentType: targetOrder.paymentType,
-            totalAmount: targetOrder.totalAmount,
-            amountPaid: targetOrder.amountPaid,
-            balanceDue: targetOrder.balanceDue,
-            shippingFee: targetOrder.shipping_fee ?? targetOrder.shippingFee,
-            installmentMonths: targetOrder.installmentMonths,
-            monthlyPayment: targetOrder.monthlyPayment,
-            trackingNumber: targetOrder.tracking_number || targetOrder.trackingNumber,
-            notes: targetOrder.notes,
-            shippingPaymentType: targetOrder.shipping_payment_type,
-          }, 'Completed');
-          if (!gate.allowed) {
-            skippedUnpaid++;
-            continue;
-          }
-        }
-        await applyOrderStatusChange(orderId, targetOrder?.orderStatus, newStatus);
-      }
-      toast({
-        title: skippedUnpaid > 0 ? 'Bulk Update Completed (Some Skipped)' : 'Bulk Update Successful',
-        description: skippedUnpaid > 0
-          ? `Updated ${selectedOrderIds.length - skippedUnpaid} orders; skipped ${skippedUnpaid} unpaid Walk-In/non-SPX order(s).`
-          : `${selectedOrderIds.length} orders updated to "${newStatus}".`,
-      });
-      setSelectedOrderIds([]);
-      refetch();
-    } catch (error: any) {
-      toast({ variant: 'destructive', title: 'Update failed', description: error.message });
-    }
-  };
+  const { applyOrderStatusChange, handleStatusChange, handleBulkStatusChange } = useOrderStatusActions({
+    orders,
+    refetch,
+    setDispatchGateTarget,
+    setSelectedOrderIds,
+  });
 
   return (
     <>
@@ -250,6 +181,16 @@ export default function OrdersPage() {
         onOpenChange={(open) => !open && setCancelOrderTarget(null)}
         source="orders list"
         onCancelled={() => refetch()}
+      />
+
+      <MergeOrdersDialog
+        open={mergeDialogOpen}
+        onOpenChange={setMergeDialogOpen}
+        orders={selectedMergeOrders}
+        onMerged={() => {
+          setSelectedOrderIds([]);
+          refetch();
+        }}
       />
 
       <DispatchPaymentGateDialog
@@ -299,7 +240,9 @@ export default function OrdersPage() {
             statusFilter={statusFilter} onStatusChange={(s) => { setStatusFilter(s); setCurrentPage(1); }}
             typeFilter={typeFilter} onTypeChange={(t) => { setTypeFilter(t); setCurrentPage(1); }}
             date={date} onDateChange={(d) => { setDate(d); setCurrentPage(1); }}
-            selectedOrderIds={selectedOrderIds} onBulkStatusChange={handleBulkStatusChange}
+            selectedOrderIds={selectedOrderIds} onBulkStatusChange={(s) => handleBulkStatusChange(selectedOrderIds, s)}
+            canMergeOrders={canCreateOrder}
+            onMergeOrders={() => setMergeDialogOpen(true)}
           />
           <OrdersTable
             orders={paginatedOrders}

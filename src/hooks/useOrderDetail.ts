@@ -29,6 +29,7 @@ type OrderDetailCustomer = {
   fullName: string;
   email: string;
   address?: string;
+  assignedAgentId?: string | null;
 };
 
 type OrderDetailPayment = {
@@ -89,6 +90,9 @@ export function useOrderDetail(orderId: string) {
             insurance_fee: data.insurance_fee,
             shipping_fee: data.shipping_fee,
             shipping_payment_type: data.shipping_payment_type,
+            boxes_config: data.boxes_config,
+            packed_at: data.packed_at ?? null,
+            shipping_verified: data.shipping_verified ?? null,
             tracking_number: data.tracking_number,
             spx_sync_data: data.spx_sync_data,
             notes: data.notes,
@@ -111,7 +115,7 @@ export function useOrderDetail(orderId: string) {
       try {
         const { data, error } = await supabase
           .from('customers')
-          .select('id, full_name, email, address_line, region, province, city, barangay, street_address')
+          .select('id, full_name, email, assigned_agent_id, address_line, region, province, city, barangay, street_address')
           .eq('id', order.customerId)
           .single();
         if (error) throw error;
@@ -127,7 +131,7 @@ export function useOrderDetail(orderId: string) {
           } else if (data.address_line) {
             address = data.address_line;
           }
-          setCustomer({ id: data.id, fullName: data.full_name, email: data.email, address });
+          setCustomer({ id: data.id, fullName: data.full_name, email: data.email, address, assignedAgentId: data.assigned_agent_id ?? null });
         }
       } catch (err) {
         console.error('Customer fetch error:', err);

@@ -17,6 +17,8 @@ export type Order = {
   customerId: string;
   orderDate: string;
   totalAmount: number;
+  amountPaid?: number;
+  balanceDue?: number;
   orderStatus: string;
   paymentType: string;
   shippingDetails?: string;
@@ -65,12 +67,26 @@ export function useProcessedOrders() {
         const toIso = toDate.toISOString();
 
         const PAGE_SIZE = 1000;
-        let all: any[] = [];
+        type ProcessedOrderRow = {
+          id: string;
+          customer_id: string;
+          created_at: string;
+          order_date: string | null;
+          status: string;
+          payment_method: string;
+          total_amount: number | string | null;
+          amount_paid: number | string | null;
+          balance_due: number | string | null;
+          notes: string | null;
+          sales_person_name: string | null;
+          is_printed: boolean | null;
+        };
+        let all: ProcessedOrderRow[] = [];
         let page = 0;
         while (true) {
           let query = supabase
             .from('orders')
-            .select('id, customer_id, created_at, order_date, status, payment_method, total_amount, notes, sales_person_name, is_printed')
+            .select('id, customer_id, created_at, order_date, status, payment_method, total_amount, amount_paid, balance_due, notes, sales_person_name, is_printed')
             .gte('order_date', fromIso)
             .lte('order_date', toIso)
             .order('order_date', { ascending: false })
@@ -90,17 +106,24 @@ export function useProcessedOrders() {
           page++;
         }
 
-        const mapped = all.map((o: any) => ({
-          id: o.id,
-          customerId: o.customer_id,
-          orderDate: o.order_date || o.created_at,
-          orderStatus: o.status,
-          paymentType: o.payment_method,
-          totalAmount: Number(o.total_amount),
-          shippingDetails: o.notes,
-          salesPersonName: o.sales_person_name || null,
-          isPrinted: o.is_printed || false,
-        }));
+        const mapped = all.map((o) => {
+          const total = Number(o.total_amount || 0);
+          const paid = Number(o.amount_paid || 0);
+          const balance = o.balance_due != null ? Number(o.balance_due) : Math.max(0, total - paid);
+          return {
+            id: o.id,
+            customerId: o.customer_id,
+            orderDate: o.order_date || o.created_at,
+            orderStatus: o.status,
+            paymentType: o.payment_method,
+            totalAmount: total,
+            amountPaid: paid,
+            balanceDue: balance,
+            shippingDetails: o.notes ?? undefined,
+            salesPersonName: o.sales_person_name || undefined,
+            isPrinted: o.is_printed || false,
+          };
+        });
         setAllOrders(mapped);
       } catch (err) {
         console.error('Error fetching orders:', err);
@@ -144,18 +167,19 @@ export function useProcessedOrders() {
 
         // Fetch customers for these orders only (Chunked)
         const chunkSize = 150;
-        let customersData: any[] = [];
+        type CustRow = { id: string; full_name: string | null; address_line: string | null; mobile_number: string | null };
+        let customersData: CustRow[] = [];
         for (let i = 0; i < customerIds.length; i += chunkSize) {
             const chunk = customerIds.slice(i, i + chunkSize);
             const { data } = await supabase
               .from('customers')
               .select('id, full_name, address_line, mobile_number')
               .in('id', chunk);
-            if (data) customersData = customersData.concat(data);
+            if (data) customersData = customersData.concat(data as CustRow[]);
         }
 
-        const customerMap = new Map<string, any>();
-        customersData.forEach((c: any) => {
+        const customerMap = new Map<string, { name: string; address: string; mobile: string }>();
+        customersData.forEach((c) => {
           customerMap.set(c.id, {
               name: c.full_name || 'Unknown Customer',
               address: c.address_line || '',
@@ -164,27 +188,36 @@ export function useProcessedOrders() {
         });
 
         // Fetch order items for these orders only (Chunked)
-        let itemsData: any[] = [];
+        type ItemRow = {
+          id: string;
+          order_id: string;
+          quantity: number | null;
+          selling_price_at_sale: number | null;
+          product_id: string | null;
+          products: { name: string | null } | { name: string | null }[] | null;
+        };
+        let itemsData: ItemRow[] = [];
         for (let i = 0; i < orderIds.length; i += chunkSize) {
             const chunk = orderIds.slice(i, i + chunkSize);
             const { data } = await supabase
               .from('order_items')
               .select('id, order_id, quantity, selling_price_at_sale, product_id, products(name)')
               .in('order_id', chunk);
-            if (data) itemsData = itemsData.concat(data);
+            if (data) itemsData = itemsData.concat(data as ItemRow[]);
         }
 
         // Group items by order_id
         const itemsMap = new Map<string, OrderItem[]>();
-        (itemsData || []).forEach((item: any) => {
+        itemsData.forEach((item) => {
+          const prod = Array.isArray(item.products) ? item.products[0] : item.products;
           const existing = itemsMap.get(item.order_id) || [];
           existing.push({
             id: item.id,
             orderId: item.order_id,
-            productId: item.product_id,
-            productName: item.products?.name || 'Unknown Product',
-            quantity: item.quantity,
-            sellingPriceAtSale: item.selling_price_at_sale,
+            productId: item.product_id ?? undefined,
+            productName: prod?.name || 'Unknown Product',
+            quantity: item.quantity ?? 0,
+            sellingPriceAtSale: item.selling_price_at_sale ?? undefined,
           });
           itemsMap.set(item.order_id, existing);
         });

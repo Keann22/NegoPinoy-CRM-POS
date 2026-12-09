@@ -6,7 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Calendar } from '@/components/ui/calendar';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, DropdownMenuItem } from '@/components/ui/dropdown-menu';
-import { Calendar as CalendarIcon, FilterX, Search } from 'lucide-react';
+import { Calendar as CalendarIcon, FilterX, Merge, Search } from 'lucide-react';
 import { format } from 'date-fns';
 import { cn } from '@/lib/utils';
 import { DateRange } from 'react-day-picker';
@@ -24,6 +24,8 @@ interface OrdersFilterBarProps {
   onDateChange: (d: DateRange | undefined) => void;
   selectedOrderIds: string[];
   onBulkStatusChange: (status: OrderStatus) => void;
+  canMergeOrders?: boolean;
+  onMergeOrders?: () => void;
 }
 
 export function OrdersFilterBar({
@@ -32,6 +34,7 @@ export function OrdersFilterBar({
   typeFilter, onTypeChange,
   date, onDateChange,
   selectedOrderIds, onBulkStatusChange,
+  canMergeOrders, onMergeOrders,
 }: OrdersFilterBarProps) {
   const hasActiveFilters = !!(date || statusFilter !== 'all' || typeFilter !== 'all' || searchQuery.trim() !== '');
 
@@ -107,6 +110,12 @@ export function OrdersFilterBar({
             ))}
           </DropdownMenuContent>
         </DropdownMenu>
+      )}
+
+      {canMergeOrders && selectedOrderIds.length >= 2 && onMergeOrders && (
+        <Button variant="default" onClick={onMergeOrders}>
+          <Merge className="mr-2 h-4 w-4" /> Merge Orders ({selectedOrderIds.length})
+        </Button>
       )}
     </div>
   );

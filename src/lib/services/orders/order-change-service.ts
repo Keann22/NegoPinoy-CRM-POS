@@ -15,7 +15,8 @@ export async function recordOrderChange(
   supabase: SupabaseClient,
   orderId: string,
   changes: OrderItemChange[],
-  changedBy: string
+  changedBy: string,
+  options?: { force?: boolean }
 ): Promise<boolean> {
   if (changes.length === 0) return false;
   const { data: order, error } = await supabase
@@ -26,13 +27,13 @@ export async function recordOrderChange(
   if (error) throw error;
   if (!order || ORDER_STATUSES_DONE.includes(order.status)) return false;
   const picked = STATUSES_AFTER_PICKING.includes(order.status);
-  if (!order.is_printed && !picked) return false;
+  if (!order.is_printed && !picked && !options?.force) return false;
 
   const { error: insErr } = await supabase.from('order_change_alerts').insert({
     order_id: orderId,
     changes,
     status_at_change: order.status,
-    was_printed: !!order.is_printed,
+    was_printed: Boolean(order.is_printed || options?.force),
     changed_by: changedBy,
   });
   if (insErr) throw insErr;
@@ -56,7 +57,13 @@ export async function listOpenOrderChanges(supabase: SupabaseClient): Promise<Or
     .select('id, status, customer_id, customers(full_name)')
     .in('id', orderIds);
   if (oErr) throw oErr;
-  const orderMap = new Map((orders || []).map((o: any) => [o.id, o]));
+  interface OrderSummaryRow {
+    id: string;
+    status: string;
+    customer_id: string | null;
+    customers: { full_name: string | null } | { full_name: string | null }[] | null;
+  }
+  const orderMap = new Map(((orders || []) as OrderSummaryRow[]).map((o) => [o.id, o]));
 
   // Shipped or cancelled since: nothing left for the warehouse to fix.
   const finished = orderIds.filter((id) => {
@@ -79,7 +86,8 @@ export async function listOpenOrderChanges(supabase: SupabaseClient): Promise<Or
 
   const notices: OrderChangeNotice[] = [];
   byOrder.forEach((list, orderId) => {
-    const o: any = orderMap.get(orderId);
+    const o = orderMap.get(orderId);
+    if (!o) return;
     const changes = mergeOrderChanges(list.map((r) => (Array.isArray(r.changes) ? r.changes : [])));
     if (changes.length === 0) return; // edited back to how it was printed
     const customer = Array.isArray(o.customers) ? o.customers[0] : o.customers;
@@ -115,5 +123,12 @@ export async function handleOrderChanges(
     .is('handled_at', null)
     .select('id');
   if (error) throw error;
+  if (how === 'reprinted') {
+    const { error: printErr } = await supabase
+      .from('orders')
+      .update({ is_printed: true })
+      .in('id', orderIds);
+    if (printErr) throw printErr;
+  }
   return data?.length || 0;
 }
