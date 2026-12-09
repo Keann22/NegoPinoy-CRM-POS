@@ -180,6 +180,7 @@ export function isFuturePaymentPromiseText(text: string): boolean {
 export interface GuardPaymentRow {
   orderId: string;
   amount: number;
+  paymentMethod?: string | null;
   referenceNumber?: string | null;
   transferId?: string | null;
   transferAmount?: number | null;
@@ -252,4 +253,38 @@ export function matchPaymentCardHandled(
   const amounts = [totalAmt, ...(payload.shares || []).map((s) => Number(s.amount || 0))].filter((x) => x > 0);
   const hit = customerStaffRecent.find((pay) => amounts.some((x) => Math.abs(x - Number(pay.amount || 0)) <= 1));
   return hit ? `₱${Number(hit.amount).toLocaleString('en-PH')} already logged on ${shortOrderId(hit.orderId)}` : null;
+}
+
+/**
+ * Surfaces a warning when a pending GCash card targets an order that already has a
+ * recent `COD Payed` entry without a reference number (possible mislogged COD remittance).
+ */
+export function findCodPayedConflictNote(
+  payload: PaymentProofPayload,
+  payments: GuardPaymentRow[]
+): string | null {
+  const targetExpected = new Map<string, number>();
+  for (const s of payload.shares || []) {
+    if (s.orderId) {
+      targetExpected.set(s.orderId, (targetExpected.get(s.orderId) ?? 0) + Number(s.amount || 0));
+    }
+  }
+  if (targetExpected.size === 0 && payload.orderId) {
+    targetExpected.set(payload.orderId, Number(payload.totalAmount || 0));
+  }
+  if (targetExpected.size === 0) return null;
+
+  const hit = payments.find((pay) => {
+    if (pay.paymentMethod !== 'COD Payed') return false;
+    if (digitsOnly(pay.referenceNumber).length >= 8) return false;
+    if (!targetExpected.has(pay.orderId)) return false;
+    const amt = Number(pay.amount || 0);
+    const expected = targetExpected.get(pay.orderId) ?? 0;
+    return amt > 0 && (expected <= 0 || amt >= expected - 1);
+  });
+  if (!hit) return null;
+
+  const msVal = new Date(hit.createdAt).getTime();
+  const phDate = Number.isFinite(msVal) ? new Date(msVal + 8 * 3600_000).toISOString().slice(0, 10) : '';
+  return `${shortOrderId(hit.orderId)} already has a ₱${Number(hit.amount).toLocaleString('en-PH')} COD Payed entry${phDate ? ` (${phDate})` : ''} — check if it was mislogged as COD instead of GCash before logging again.`;
 }

@@ -17,6 +17,7 @@ import {
   digitsOnly,
   extractOrderNumbers,
   extractPhones,
+  findCodPayedConflictNote,
   isDuplicateCard,
   matchPaymentCardHandled,
   tooLateStatus,
@@ -68,6 +69,7 @@ function orderIdsOf(payload: CopilotActionPayload | null): string[] {
   const ids = new Set<string>();
   if ('orderId' in payload && payload.orderId) ids.add(payload.orderId);
   if (payload.kind === 'order_hold_or_reschedule') for (const id of payload.withOrderIds || []) ids.add(id);
+  if (payload.kind === 'payment_proof') for (const s of payload.shares || []) if (s.orderId) ids.add(s.orderId);
   return [...ids];
 }
 
@@ -400,9 +402,39 @@ export async function findHandledCards(
       const reason = handledReason(a, sinceOf(a), data);
       if (reason) notes.set(a.id, reason);
     }
-    if (opts.dryRun) return notes;
-    const stillOpen = due.filter((a) => !notes.has(a.id)).map((a) => a.id);
+
+    const mappedPayments = data.payments.map((pay) => ({
+      orderId: str(pay.order_id),
+      amount: Number(pay.amount || 0),
+      paymentMethod: str(pay.payment_method),
+      referenceNumber: pay.reference_number ? str(pay.reference_number) : null,
+      transferId: pay.transfer_id ? str(pay.transfer_id) : null,
+      transferAmount: pay.transfer_amount != null ? Number(pay.transfer_amount) : null,
+      createdAt: str(pay.created_at),
+      isStaff: isStaffPayment(pay),
+    }));
+
     const stamp = new Date().toISOString();
+    const stampedIds = new Set<string>();
+    for (const a of due) {
+      if (notes.has(a.id) || a.proposedPayload?.kind !== 'payment_proof') continue;
+      const conflictNote = findCodPayedConflictNote(a.proposedPayload, mappedPayments);
+      if (!conflictNote || (a.guardNotes ?? []).includes(conflictNote)) continue;
+      const nextNotes = [...(a.guardNotes ?? []), conflictNote];
+      const nextVerdict = a.guardVerdict === 'not_an_action' ? 'not_an_action' : 'check';
+      a.guardVerdict = nextVerdict;
+      a.guardNotes = nextNotes;
+      if (!opts.dryRun) {
+        await supabase
+          .from('messenger_ai_actions')
+          .update({ guard_verdict: nextVerdict, guard_notes: nextNotes, guard_checked_at: stamp })
+          .eq('id', a.id);
+        stampedIds.add(a.id);
+      }
+    }
+
+    if (opts.dryRun) return notes;
+    const stillOpen = due.filter((a) => !notes.has(a.id) && !stampedIds.has(a.id)).map((a) => a.id);
     for (let i = 0; i < stillOpen.length; i += 150) {
       await supabase.from('messenger_ai_actions').update({ guard_checked_at: stamp }).in('id', stillOpen.slice(i, i + 150));
     }

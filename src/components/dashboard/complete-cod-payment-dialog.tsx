@@ -10,7 +10,14 @@ import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "
 import { useSupabase } from "@/lib/supabase/hooks";
 import { useToast } from "@/hooks/use-toast";
 import { resolveOpenOrderIssues, STATUSES_THAT_CLEAR_ORDER_ISSUES } from "@/lib/services/order-issues-service";
-import { Loader2 } from "lucide-react";
+import { AlertTriangle, ExternalLink, Loader2 } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  evaluateCodCompletionWarnings,
+  extractPendingPaymentProofs,
+  type CodCompletionWarning,
+} from "@/lib/payments/cod-complete-guard";
+import type { MessengerAiAction } from "@/types";
 import type { Order } from "@/app/dashboard/orders/page";
 import { useEffect, useState } from "react";
 
@@ -35,6 +42,9 @@ export function CompleteCodPaymentDialog({ order, open, onOpenChange, onSuccess 
   const supabase = useSupabase();
   const { toast } = useToast();
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [warnings, setWarnings] = useState<CodCompletionWarning[]>([]);
+  const [loadingGuard, setLoadingGuard] = useState(false);
+  const [confirmedOverride, setConfirmedOverride] = useState(false);
 
   const form = useForm<CodFormValues>({
     resolver: zodResolver(codSchema),
@@ -53,12 +63,59 @@ export function CompleteCodPaymentDialog({ order, open, onOpenChange, onSuccess 
     }
   }, [order, open, form]);
 
+  useEffect(() => {
+    if (!order || !open) {
+      setWarnings([]);
+      setConfirmedOverride(false);
+      setLoadingGuard(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingGuard(true);
+    setConfirmedOverride(false);
+    setWarnings([]);
+
+    (async () => {
+      const [ordRes, copilotRes] = await Promise.all([
+        supabase
+          ? supabase
+              .from('orders')
+              .select('tracking_number, shipping_payment_type')
+              .eq('id', order.id)
+              .maybeSingle()
+          : Promise.resolve({ data: null }),
+        fetch(`/api/messenger-ai/for-order?orderId=${encodeURIComponent(order.id)}`)
+          .then(async (res) => {
+            if (!res.ok) return [];
+            const json = (await res.json()) as { primary?: MessengerAiAction[]; hints?: MessengerAiAction[] };
+            return extractPendingPaymentProofs([...(json.primary ?? []), ...(json.hints ?? [])]);
+          })
+          .catch(() => []),
+      ]);
+      if (cancelled) return;
+      const ordRow = ordRes?.data as { tracking_number?: string | null; shipping_payment_type?: string | null } | null;
+      setWarnings(
+        evaluateCodCompletionWarnings({
+          trackingNumber: ordRow?.tracking_number ?? null,
+          shippingPaymentType: ordRow?.shipping_payment_type ?? null,
+          pendingPaymentProofs: copilotRes,
+        })
+      );
+      setLoadingGuard(false);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [order, open, supabase]);
+
   const amountCollected = form.watch("amountCollected") || 0;
   const amountRemitted = form.watch("amountRemitted") || 0;
   const processingFee = Math.max(0, amountCollected - amountRemitted);
 
   async function onSubmit(values: CodFormValues) {
     if (!order || !supabase) return;
+    if (warnings.length > 0 && !confirmedOverride) return;
     
     setIsSubmitting(true);
     try {
@@ -165,6 +222,59 @@ export function CompleteCodPaymentDialog({ order, open, onOpenChange, onSuccess 
                 )}
             </div>
 
+            {loadingGuard && (
+              <p className="text-xs text-muted-foreground">
+                Checking order shipping &amp; pending GCash proofs...
+              </p>
+            )}
+
+            {!loadingGuard && warnings.length > 0 && (
+              <div
+                className={`rounded-lg border p-3 space-y-2.5 text-xs ${
+                  warnings.some((w) => w.severity === 'high')
+                    ? 'border-rose-500/40 bg-rose-500/10 text-rose-950 dark:text-rose-200'
+                    : 'border-amber-500/40 bg-amber-500/10 text-amber-950 dark:text-amber-200'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>Double-check before logging COD Remittance</span>
+                </div>
+                <ul className="space-y-1.5 pl-1">
+                  {warnings.map((w) => (
+                    <li key={w.code} className="leading-snug">
+                      <span className="font-semibold">{w.title}:</span> {w.detail}
+                    </li>
+                  ))}
+                </ul>
+                <div>
+                  <a
+                    href={`/dashboard/orders/${order.id}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-semibold underline"
+                  >
+                    Open Order &rarr; Log Payment
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+                <label
+                  htmlFor="cod-remittance-override"
+                  className="flex items-start gap-2 pt-1 border-t border-current/15 cursor-pointer"
+                >
+                  <Checkbox
+                    id="cod-remittance-override"
+                    checked={confirmedOverride}
+                    onCheckedChange={(checked) => setConfirmedOverride(checked === true)}
+                    className="mt-0.5"
+                  />
+                  <span className="leading-snug font-medium">
+                    I confirm this is a real courier COD remittance (not GCash, bank transfer, or cash).
+                  </span>
+                </label>
+              </div>
+            )}
+
             <FormField
               control={form.control}
               name="amountCollected"
@@ -183,6 +293,59 @@ export function CompleteCodPaymentDialog({ order, open, onOpenChange, onSuccess 
                 </FormItem>
               )}
             />
+
+            {loadingGuard && (
+              <p className="text-xs text-muted-foreground">
+                Checking order shipping &amp; pending GCash proofs...
+              </p>
+            )}
+
+            {!loadingGuard && warnings.length > 0 && (
+              <div
+                className={`rounded-lg border p-3 space-y-2.5 text-xs ${
+                  warnings.some((w) => w.severity === 'high')
+                    ? 'border-rose-500/40 bg-rose-500/10 text-rose-950 dark:text-rose-200'
+                    : 'border-amber-500/40 bg-amber-500/10 text-amber-950 dark:text-amber-200'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>Double-check before logging COD Remittance</span>
+                </div>
+                <ul className="space-y-1.5 pl-1">
+                  {warnings.map((w) => (
+                    <li key={w.code} className="leading-snug">
+                      <span className="font-semibold">{w.title}:</span> {w.detail}
+                    </li>
+                  ))}
+                </ul>
+                <div>
+                  <a
+                    href={`/dashboard/orders/${order.id}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-semibold underline"
+                  >
+                    Open Order &rarr; Log Payment
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+                <label
+                  htmlFor="cod-remittance-override"
+                  className="flex items-start gap-2 pt-1 border-t border-current/15 cursor-pointer"
+                >
+                  <Checkbox
+                    id="cod-remittance-override"
+                    checked={confirmedOverride}
+                    onCheckedChange={(checked) => setConfirmedOverride(checked === true)}
+                    className="mt-0.5"
+                  />
+                  <span className="leading-snug font-medium">
+                    I confirm this is a real courier COD remittance (not GCash, bank transfer, or cash).
+                  </span>
+                </label>
+              </div>
+            )}
 
             <FormField
               control={form.control}
@@ -213,7 +376,10 @@ export function CompleteCodPaymentDialog({ order, open, onOpenChange, onSuccess 
               <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={isSubmitting}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={isSubmitting}>
+              <Button
+                type="submit"
+                disabled={isSubmitting || loadingGuard || (warnings.length > 0 && !confirmedOverride)}
+              >
                 {isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Confirm & Complete
               </Button>

@@ -7,6 +7,7 @@ import {
   colorTokens,
   extractOrderNumbers,
   extractPhones,
+  findCodPayedConflictNote,
   isDuplicateCard,
   isFuturePaymentPromiseText,
   matchPaymentCardHandled,
@@ -210,6 +211,85 @@ check('matchPaymentCardHandled: matching ref alone closes, summed transfer_id sh
       [{ orderId: 'o1', amount: 2000, referenceNumber: '9999888877776', createdAt: '2026-12-02T00:00:00Z', isStaff: true }],
       custOrders
     ),
+    null
+  );
+});
+
+check('findCodPayedConflictNote: flags COD Payed without ref on same order, ignores GCash / partial / other order', () => {
+  const gemmaPayload = {
+    kind: 'payment_proof' as const,
+    orderId: '39d8400f-ae89-4735-b4eb-5b7b9342fdc1',
+    totalAmount: 4747,
+    paymentMethod: 'GCash' as const,
+    referenceNumber: '8047659821994',
+    shares: [{ orderId: '39d8400f-ae89-4735-b4eb-5b7b9342fdc1', amount: 4747 }],
+  };
+  const note1 = findCodPayedConflictNote(gemmaPayload, [
+    {
+      orderId: '39d8400f-ae89-4735-b4eb-5b7b9342fdc1',
+      amount: 4747,
+      paymentMethod: 'COD Payed',
+      referenceNumber: null,
+      createdAt: '2026-12-09T05:39:44Z',
+      isStaff: false,
+    },
+  ]);
+  assert.ok(note1);
+  assert.match(note1, /#39D8400/);
+  assert.match(note1, /4,747/);
+  assert.match(note1, /2026-12-09/);
+
+  // #BCC23FB case: full ₱1,060.50 COD Payed over ₱377.20 GCash card
+  const michealPayload = {
+    kind: 'payment_proof' as const,
+    orderId: 'bcc23fb6-1b9f-44f8-851a-c463fab56334',
+    totalAmount: 377.2,
+    paymentMethod: 'GCash' as const,
+    referenceNumber: '6047212770820',
+    shares: [{ orderId: 'bcc23fb6-1b9f-44f8-851a-c463fab56334', amount: 377.2 }],
+  };
+  const note2 = findCodPayedConflictNote(michealPayload, [
+    {
+      orderId: 'bcc23fb6-1b9f-44f8-851a-c463fab56334',
+      amount: 1060.5,
+      paymentMethod: 'COD Payed',
+      referenceNumber: null,
+      createdAt: '2026-12-09T02:31:21Z',
+      isStaff: false,
+    },
+  ]);
+  assert.ok(note2);
+  assert.match(note2, /#BCC23FB/);
+  assert.match(note2, /1,060\.5/);
+
+  // GCash payment, different order, or smaller partial COD Payed -> null
+  assert.equal(
+    findCodPayedConflictNote(gemmaPayload, [
+      {
+        orderId: '39d8400f-ae89-4735-b4eb-5b7b9342fdc1',
+        amount: 4747,
+        paymentMethod: 'GCash',
+        referenceNumber: null,
+        createdAt: '2026-12-09T05:39:44Z',
+        isStaff: true,
+      },
+      {
+        orderId: 'other-order',
+        amount: 4747,
+        paymentMethod: 'COD Payed',
+        referenceNumber: null,
+        createdAt: '2026-12-09T05:39:44Z',
+        isStaff: false,
+      },
+      {
+        orderId: '39d8400f-ae89-4735-b4eb-5b7b9342fdc1',
+        amount: 500,
+        paymentMethod: 'COD Payed',
+        referenceNumber: null,
+        createdAt: '2026-12-09T05:39:44Z',
+        isStaff: false,
+      },
+    ]),
     null
   );
 });

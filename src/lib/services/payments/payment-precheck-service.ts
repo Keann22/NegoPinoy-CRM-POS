@@ -81,7 +81,7 @@ export async function assertNotDuplicatePayment(
       .limit(1);
     if (refHits && refHits.length > 0) {
       throw new CopilotError(
-        `This payment reference is already logged on ${shortOrderId(String(refHits[0].order_id))}. Close this card with "Already handled" so it will not double-log.`,
+        `This payment reference is already logged on ${shortOrderId(String(refHits[0].order_id))}. Close this card with "Done — AI is right" so it will not double-log.`,
         409
       );
     }
@@ -102,7 +102,7 @@ export async function assertNotDuplicatePayment(
     );
     if (match) {
       throw new CopilotError(
-        `${shortOrderId(s.orderId)} already has a ₱${s.amount.toLocaleString('en-PH')} payment logged recently. Close this card with "Already handled" instead to avoid double-logging or fake store credit.`,
+        `${shortOrderId(s.orderId)} already has a ₱${s.amount.toLocaleString('en-PH')} payment logged recently. Close this card with "Done — AI is right" instead to avoid double-logging or fake store credit.`,
         409
       );
     }
