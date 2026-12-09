@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { ACTION_LABELS, reconcileRules } from './payment-discrepancy-rules';
+import { adjustCustomerStoreCredit } from './store-credit-service';
 import {
   isReconciled,
   loadPayments,
@@ -140,7 +141,7 @@ async function changeAmount(
   }
 
   if (action === 'overpayment_credit' && newExcess > 0.009) {
-    const creditError = await addStoreCredit(supabase, order.customer_id, newExcess);
+    const creditError = await addStoreCredit(supabase, order.customer_id, newExcess, order.id, payment.id);
     if (creditError) {
       await supabase.from('orders').update({ amount_paid: oldPaid, balance_due: Math.max(0, total - oldPaid) }).eq('id', order.id);
       await undoPayment();
@@ -226,17 +227,20 @@ async function addStoreCredit(
   supabase: SupabaseClient,
   customerId: string | null,
   amount: number,
+  orderId: string,
+  paymentId: string,
 ): Promise<string | null> {
   if (!customerId) return 'the order has no customer';
-  const { data: customer, error } = await supabase
-    .from('customers')
-    .select('store_credit')
-    .eq('id', customerId)
-    .single();
-  if (error) return error.message;
-  const { error: updateError } = await supabase
-    .from('customers')
-    .update({ store_credit: Number(customer?.store_credit || 0) + amount })
-    .eq('id', customerId);
-  return updateError ? updateError.message : null;
+  try {
+    await adjustCustomerStoreCredit(supabase, {
+      customerId,
+      delta: amount,
+      reason: 'overpayment',
+      orderId,
+      paymentId,
+    });
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message : 'Failed to update store credit';
+  }
 }

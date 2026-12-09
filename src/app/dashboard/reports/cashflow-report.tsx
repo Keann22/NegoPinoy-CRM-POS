@@ -11,6 +11,7 @@ import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from '@/
 import Link from 'next/link';
 import { fetchAllPages } from '@/lib/services/report-orders-service';
 import { REFUND_STORE_CREDIT_EXPENSE_CATEGORY } from '@/types/customer-returns.types';
+import { STORE_CREDIT_LIABILITY_EXPENSE_CATEGORY } from '@/types/store-credit.types';
 
 type Payment = { amount: number; paymentDate: string; method?: string; orderId?: string; };
 type Expense = { amount: number; expenseDate: string; category: string; description?: string; };
@@ -55,7 +56,8 @@ export function CashFlowReport({ date: externalDate, setDate: externalSetDate }:
                 })));
 
                 // Store credit given on a return is a cost, not cash out (P&L only).
-                setAllExpenses(expensesData.filter((e: any) => e.category !== REFUND_STORE_CREDIT_EXPENSE_CATEGORY).map((e: any) => ({
+                // Store credit from an edited order / early settlement never left as cash either.
+                setAllExpenses(expensesData.filter((e: any) => e.category !== REFUND_STORE_CREDIT_EXPENSE_CATEGORY && e.category !== STORE_CREDIT_LIABILITY_EXPENSE_CATEGORY).map((e: any) => ({
                     amount: Number(e.amount) || 0,
                     expenseDate: e.created_at,
                     category: e.category || 'Uncategorized',

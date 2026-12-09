@@ -21,9 +21,9 @@ export interface PaymentEffect {
 export function paymentEffect(order: PayableOrder, amount: number, paymentMethod: string): PaymentEffect {
   const oldPaid = Number(order.amount_paid || 0);
   const total = Number(order.total_amount || 0);
-  const newAmountPaid = oldPaid + amount;
-  const newBalanceDue = Math.max(0, total - newAmountPaid);
-  const overpayment = Math.max(0, Math.max(0, newAmountPaid - total) - Math.max(0, oldPaid - total));
+  const newAmountPaid = round2(oldPaid + amount);
+  const newBalanceDue = round2(Math.max(0, total - newAmountPaid));
+  const overpayment = round2(Math.max(0, Math.max(0, newAmountPaid - total) - Math.max(0, oldPaid - total)));
 
   // Fully paid only closes the order once it is already with the courier. A paid
   // lay-away that hasn't been packed must stay open, or it drops off the

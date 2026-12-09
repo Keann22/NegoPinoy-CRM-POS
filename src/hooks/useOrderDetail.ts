@@ -8,6 +8,7 @@ import {
   REFUND_STORE_CREDIT_EXPENSE_CATEGORY,
   REFUND_VOIDED_SALE_EXPENSE_CATEGORY,
 } from '@/types/customer-returns.types';
+import { STORE_CREDIT_LIABILITY_EXPENSE_CATEGORY } from '@/types/store-credit.types';
 
 export type OrderExpensesSummary = {
   shippingFee: number;
@@ -221,7 +222,7 @@ export function useOrderDetail(orderId: string) {
             case 'Processing Fee':
               next.processingFee += amt;
               break;
-            case 'Customer Store Credit Liability':
+            case STORE_CREDIT_LIABILITY_EXPENSE_CATEGORY: // edits/settlements before 2026-12-09
             case REFUND_STORE_CREDIT_EXPENSE_CATEGORY:
               next.storeCreditIssued += amt;
               break;
@@ -232,6 +233,17 @@ export function useOrderDetail(orderId: string) {
             default:
               break;
           }
+        }
+        // Edits / early settlements since 2026-12-09 write only the ledger, not an expense.
+        const { data: ledger } = await supabase
+          .from('store_credit_entries')
+          .select('amount')
+          .eq('order_id', orderId)
+          .in('reason', ['edit_refund', 'early_settlement'])
+          .gt('amount', 0);
+        if (cancelled) return;
+        for (const row of (ledger || []) as { amount: number | null }[]) {
+          next.storeCreditIssued += Number(row.amount) || 0;
         }
         setExpenses(next);
       } catch (err) {

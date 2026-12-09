@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { notifyOwners } from '@/lib/services/customer-returns/customer-return-service';
+import { adjustCustomerStoreCredit } from '@/lib/services/payments/store-credit-service';
 import type { BusSfAnswer, BusSfPrompt, BusTrip } from '@/types/bus-shipping.types';
 import { round2 } from './bus-fee-rules';
 import { shortOrder } from './bus-order-search';
@@ -137,7 +138,15 @@ export async function answerBusSfPrompt(
     const { data: c } = await supabase.from('customers').select('store_credit').eq('id', r.customer_id).single();
     const credit = Number(c?.store_credit || 0);
     const take = round2(Math.min(credit, extra));
-    if (take > 0) await supabase.from('customers').update({ store_credit: round2(credit - take) }).eq('id', r.customer_id);
+    if (take > 0) {
+      await adjustCustomerStoreCredit(supabase, {
+        customerId: r.customer_id,
+        delta: -take,
+        reason: 'bus_sf_tip',
+        orderId: r.bus_shipment_orders?.[0]?.order_id ?? null,
+        createdByName: actorName,
+      });
+    }
     note = `Extra ${peso(extra)} is a tip / keep the change (${peso(take)} taken out of store credit)`;
   } else if (answer === 'refund') {
     note = `Refund extra ${peso(extra)}: owners told`;

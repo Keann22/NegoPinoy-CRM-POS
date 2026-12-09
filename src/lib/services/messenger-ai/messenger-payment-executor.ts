@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { saveTransfer } from '@/lib/services/payments/gcash-transfer-service';
 import { paymentEffect, round2 } from '@/lib/services/payments/order-payment-rules';
+import { adjustCustomerStoreCredit } from '@/lib/services/payments/store-credit-service';
 import { afterReferenceRead, checkReceiver } from '@/lib/services/payments/payment-reference-check';
 import { createTask, listPeople } from '@/lib/services/staff-tasks/staff-task-service';
 import { shortOrderId } from '@/lib/shipping/ship-hold-rules';
@@ -142,13 +143,14 @@ export async function applyPaymentProof(
   if (ordUpdErr) throw ordUpdErr;
 
   if (effect.overpayment > 0.009 && ord.customer_id) {
-    const { data: c } = await supabase
-      .from('customers')
-      .select('store_credit')
-      .eq('id', ord.customer_id)
-      .single();
-    const nextCredit = round2(Number(c?.store_credit || 0) + effect.overpayment);
-    await supabase.from('customers').update({ store_credit: nextCredit }).eq('id', ord.customer_id);
+    await adjustCustomerStoreCredit(supabase, {
+      customerId: ord.customer_id,
+      delta: effect.overpayment,
+      reason: 'overpayment',
+      orderId: target.orderId,
+      paymentId: payRow?.id ? String(payRow.id) : null,
+      createdByName: caller.name,
+    });
   }
 
   await supabase.from('order_logs').insert({

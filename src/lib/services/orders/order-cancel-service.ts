@@ -3,7 +3,7 @@ import { addOrderNote } from '@/lib/services/order-trail-service';
 import { handleStockStatusTransition } from '@/lib/services/orders/order-update';
 import { notifyOwners } from '@/lib/services/customer-returns/customer-return-service';
 import { round2 } from '@/lib/services/payments/order-payment-rules';
-import { recordStoreCreditEntry } from '@/lib/services/payments/store-credit-service';
+import { adjustCustomerStoreCredit } from '@/lib/services/payments/store-credit-service';
 import { setProgress, type TaskCaller } from '@/lib/services/staff-tasks/staff-task-service';
 import { shortOrderId } from '@/lib/shipping/ship-hold-rules';
 
@@ -179,23 +179,10 @@ export async function cancelOrder(
       if (!order.customer_id) {
         throw new OrderCancelError('Order has no customer linked to receive store credit.');
       }
-      const { data: cust, error: custErr } = await supabase
-        .from('customers')
-        .select('store_credit')
-        .eq('id', order.customer_id)
-        .single();
-      if (custErr || !cust) throw new OrderCancelError('Customer not found for store credit.');
-      const nextCredit = round2((Number(cust.store_credit) || 0) + paid);
-      const { error: credErr } = await supabase
-        .from('customers')
-        .update({ store_credit: nextCredit })
-        .eq('id', order.customer_id);
-      if (credErr) throw credErr;
-
-      await recordStoreCreditEntry(supabase, {
+      // One atomic update + ledger row (no read-then-write race with another payment).
+      await adjustCustomerStoreCredit(supabase, {
         customerId: order.customer_id,
-        amount: paid,
-        balanceAfter: nextCredit,
+        delta: paid,
         reason: 'cancelled_order',
         orderId: order.id,
         createdByName: caller.name,

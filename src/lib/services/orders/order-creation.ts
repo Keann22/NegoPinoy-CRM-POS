@@ -12,6 +12,7 @@ export interface CreateOrderContext {
   callerIsSales?: boolean;
   selectedCustomerStoreCredit?: number;
   selectedCustomerId?: string;
+  onStoreCreditError?: (message: string) => void;
 }
 
 /**
@@ -114,32 +115,50 @@ export async function createOrder(
       .is('assigned_agent_id', null);
   }
 
-  // If customer asked to apply store credit, apply it as a Store Credit payment
-  const storeCreditAvailable = Number(context.selectedCustomerStoreCredit || 0);
-  if (values.applyOverpayment && storeCreditAvailable > 0.009) {
+  // If customer asked to apply store credit, read fresh store_credit and apply as a Store Credit payment
+  if (values.applyOverpayment) {
+    let storeCreditAvailable = Number(context.selectedCustomerStoreCredit || 0);
+    if (values.customerId) {
+      const { data: freshCust } = await supabase
+        .from('customers')
+        .select('store_credit')
+        .eq('id', values.customerId)
+        .maybeSingle();
+      if (freshCust && freshCust.store_credit != null) {
+        storeCreditAvailable = Number(freshCust.store_credit) || 0;
+      }
+    }
     const creditToApply = Math.round(Math.min(storeCreditAvailable, balanceDue) * 100) / 100;
-    if (creditToApply > 0) {
-      if (typeof window !== 'undefined') {
-        const res = await fetch('/api/payments/store-credit', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+    if (creditToApply > 0.009) {
+      try {
+        if (typeof window !== 'undefined') {
+          const res = await fetch('/api/payments/store-credit', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              orderId,
+              amount: creditToApply,
+              note: 'Store credit applied at order creation',
+            }),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            const msg = typeof err?.error === 'string' ? err.error : `Store credit failed (HTTP ${res.status})`;
+            console.error('Failed to apply store credit at order creation:', err);
+            context.onStoreCreditError?.(msg);
+          }
+        } else {
+          await applyStoreCredit(supabase, {
             orderId,
             amount: creditToApply,
+            actorName: context.salesPersonName,
             note: 'Store credit applied at order creation',
-          }),
-        });
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          console.error('Failed to apply store credit at order creation:', err);
+          });
         }
-      } else {
-        await applyStoreCredit(supabase, {
-          orderId,
-          amount: creditToApply,
-          actorName: context.salesPersonName,
-          note: 'Store credit applied at order creation',
-        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to apply store credit';
+        console.error('Failed to apply store credit at order creation:', err);
+        context.onStoreCreditError?.(msg);
       }
     }
   }

@@ -30,6 +30,30 @@ interface CustomerRow {
   store_credit: number | string | null;
 }
 
+export async function adjustCustomerStoreCredit(
+  supabase: SupabaseClient,
+  input: {
+    customerId: string;
+    delta: number;
+    reason: string;
+    orderId?: string | null;
+    paymentId?: string | null;
+    createdByName?: string | null;
+  }
+): Promise<number> {
+  const delta = round2(Number(input.delta || 0));
+  const { data, error } = await supabase.rpc('adjust_customer_store_credit', {
+    p_customer_id: input.customerId,
+    p_delta: delta,
+    p_reason: input.reason,
+    p_order_id: input.orderId ?? null,
+    p_payment_id: input.paymentId ?? null,
+    p_created_by_name: input.createdByName ?? null,
+  });
+  if (error) throw error;
+  return round2(Number(data ?? 0));
+}
+
 export async function recordStoreCreditEntry(
   supabase: SupabaseClient,
   entry: {
@@ -240,8 +264,8 @@ export async function applyStoreCredit(
     order_id: order.id,
     status: 'Store credit used',
     user_name: actorName,
-    notes: `Applied ₱${amount.toFixed(2)} store credit`,
     snapshot_data: {
+      note: `Applied ₱${amount.toFixed(2)} store credit`,
       amount,
       creditBefore: currentCredit,
       creditAfter: newCredit,

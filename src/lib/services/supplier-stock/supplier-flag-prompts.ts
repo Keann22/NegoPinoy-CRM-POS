@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { notifyNames, notifyOwners } from '@/lib/services/customer-returns/customer-return-service';
 import { getAdminAndInventoryLeadNames } from '@/lib/services/staff-message-service';
-import { recordStoreCreditEntry } from '@/lib/services/payments/store-credit-service';
+import { adjustCustomerStoreCredit } from '@/lib/services/payments/store-credit-service';
 import { round2 } from '@/lib/services/payments/order-payment-rules';
 import {
   CLOSED_ANSWERS, SUPPLIER_FLAG_RULES, WAIT_ANSWERS, canWait,
@@ -187,13 +187,8 @@ export async function answerSupplierPrompt(
 async function addCancelledCredit(supabase: SupabaseClient, p: SupplierPrompt, actorName: string) {
   const { data: o } = await supabase.from('orders').select('customer_id').eq('id', p.orderId).single();
   if (!o?.customer_id) throw new SupplierFlagError('This order has no customer to give store credit to.');
-  const { data: c, error } = await supabase.from('customers').select('store_credit').eq('id', o.customer_id).single();
-  if (error || !c) throw new SupplierFlagError('Customer not found.');
-  const balance = round2((Number(c.store_credit) || 0) + p.amount);
-  const { error: upErr } = await supabase.from('customers').update({ store_credit: balance }).eq('id', o.customer_id);
-  if (upErr) throw upErr;
-  await recordStoreCreditEntry(supabase, {
-    customerId: o.customer_id, amount: p.amount, balanceAfter: balance,
+  await adjustCustomerStoreCredit(supabase, {
+    customerId: o.customer_id, delta: p.amount,
     reason: 'cancelled_order', orderId: p.orderId, createdByName: actorName,
   });
 }

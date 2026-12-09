@@ -128,6 +128,12 @@ export async function submitCreateOrder(params: {
       callerIsSales: userProfile.roles.some((r) => r === 'Sales'),
       selectedCustomerStoreCredit: selectedCustomer?.store_credit,
       selectedCustomerId: selectedCustomer?.id,
+      onStoreCreditError: (msg) =>
+        toast({
+          variant: 'destructive',
+          title: 'Order saved, but store credit was NOT applied',
+          description: `${msg} Open the order and apply Store Credit manually.`,
+        }),
     });
 
     toast({

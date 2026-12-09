@@ -1,3 +1,11 @@
+/**
+ * Old expense category for store credit from an edited order or an early settlement.
+ * Not a cost or cash out: the order total already went down. Written until 2026-12-09
+ * (60 rows, some duplicated); P&L and Cash Flow leave it out. The ledger
+ * (store_credit_entries 'edit_refund' / 'early_settlement') records these now.
+ */
+export const STORE_CREDIT_LIABILITY_EXPENSE_CATEGORY = 'Customer Store Credit Liability';
+
 export interface ApplyStoreCreditInput {
   orderId: string;
   amount: number;

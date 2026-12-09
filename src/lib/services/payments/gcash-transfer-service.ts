@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isLayawayOrder, paymentEffect, round2, suggestedShare } from './order-payment-rules';
+import { adjustCustomerStoreCredit } from './store-credit-service';
 import type {
   SaveTransferInput,
   SaveTransferResult,
@@ -196,17 +197,14 @@ export async function saveTransfer(supabase: SupabaseClient, input: SaveTransfer
     }
 
     if (mainOverpayment > 0.009 && !input.isTip) {
-      const { data: customer, error: custError } = await supabase
-        .from('customers')
-        .select('store_credit')
-        .eq('id', customerId)
-        .single();
-      if (custError) throw custError;
-      const { error: creditError } = await supabase
-        .from('customers')
-        .update({ store_credit: Number(customer?.store_credit || 0) + mainOverpayment })
-        .eq('id', customerId);
-      if (creditError) throw creditError;
+      const mainPaymentId = payments.find((p) => p.order_id === input.mainOrderId)?.id ?? null;
+      await adjustCustomerStoreCredit(supabase, {
+        customerId,
+        delta: mainOverpayment,
+        reason: 'overpayment',
+        orderId: input.mainOrderId,
+        paymentId: mainPaymentId,
+      });
     }
   } catch (err) {
     await rollback();

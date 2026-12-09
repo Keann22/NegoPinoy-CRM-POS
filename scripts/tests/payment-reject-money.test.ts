@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { paidChange } from '../../src/lib/services/payments/payment-reject-money';
+import { paidChange, storeCreditMethodDelta } from '../../src/lib/services/payments/payment-reject-money';
 
 let passed = 0;
 function check(name: string, fn: () => void) {
@@ -38,6 +38,18 @@ check('Lay-away part payment: reject ₱460 of ₱920 paid on ₱2,300', () => {
   assert.deepEqual(paidChange({ total_amount: 2300, amount_paid: 920 }, -460), {
     newPaid: 460, newBalance: 1840, creditChange: 0,
   });
+});
+
+check('Rejecting a Store Credit payment restores the credit (+amount)', () => {
+  assert.equal(storeCreditMethodDelta('Store Credit', -583.67), 583.67);
+});
+
+check('Restoring a Store Credit payment takes the credit back (-amount)', () => {
+  assert.equal(storeCreditMethodDelta('Store Credit', 583.67), -583.67);
+});
+
+check('Non-Store-Credit method has 0 direct method credit delta', () => {
+  assert.equal(storeCreditMethodDelta('GCash', -500), 0);
 });
 
 console.log(`\nAll ${passed} payment reject money tests passed.`);

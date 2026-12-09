@@ -33,6 +33,8 @@ export interface OrderCarriedAmounts {
   creditApplied: number;
   shippingFee: number;
   amountPaid: number;
+  oldTotal: number;
+  oldStatus?: string | null;
 }
 
 export async function readOrderCarriedAmounts(
@@ -41,15 +43,16 @@ export async function readOrderCarriedAmounts(
 ): Promise<OrderCarriedAmounts> {
   const { data, error } = await supabase
     .from('orders')
-    .select('subtotal, total_discount, insurance_fee, shipping_fee, total_amount, amount_paid')
+    .select('subtotal, total_discount, insurance_fee, shipping_fee, total_amount, amount_paid, status')
     .eq('id', orderId)
     .single();
   if (error) throw error;
   const shippingFee = Number(data.shipping_fee) || 0;
+  const oldTotal = Number(data.total_amount) || 0;
   const itemsTotal =
     (Number(data.subtotal) || 0) - (Number(data.total_discount) || 0) + (Number(data.insurance_fee) || 0);
-  const gap = Math.round((itemsTotal + shippingFee - (Number(data.total_amount) || 0)) * 100) / 100;
-  return { creditApplied: gap > 0.01 ? gap : 0, shippingFee, amountPaid: Number(data.amount_paid) || 0 };
+  const gap = Math.round((itemsTotal + shippingFee - oldTotal) * 100) / 100;
+  return { creditApplied: gap > 0.01 ? gap : 0, shippingFee, amountPaid: Number(data.amount_paid) || 0, oldTotal, oldStatus: data.status ?? null };
 }
 
 /**

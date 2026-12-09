@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { uploadProof, type GcashTransferState } from '@/hooks/useGcashTransfer';
 import { paymentEffect } from '@/lib/services/payments/order-payment-rules';
+import { adjustCustomerStoreCredit } from '@/lib/services/payments/store-credit-service';
 import type { Order } from '@/app/dashboard/orders/page';
 
 export interface PaymentFormValues {
@@ -152,17 +153,13 @@ export async function submitStandardPayment(
   if (updateError) throw updateError;
   
   if (overpaymentAmount > 0 && currentOrderData.customer_id) {
-    const { data: customerData } = await supabase
-      .from('customers')
-      .select('store_credit')
-      .eq('id', currentOrderData.customer_id)
-      .single();
-          
-    const currentCredit = customerData?.store_credit || 0;
-    await supabase
-      .from('customers')
-      .update({ store_credit: currentCredit + overpaymentAmount })
-      .eq('id', currentOrderData.customer_id);
+    await adjustCustomerStoreCredit(supabase, {
+      customerId: currentOrderData.customer_id,
+      delta: overpaymentAmount,
+      reason: 'overpayment',
+      orderId: order.id,
+      paymentId: paymentData?.id ?? null,
+    });
   }
   
   if (newBalanceDue <= 0) {

@@ -54,7 +54,7 @@ export function useOrderDialog(props: UseOrderDialogProps) {
     // "Urgent" on a new order: null = not ticked, otherwise the note.
     const [urgentNote, setUrgentNote] = useState<string | null>(null);
     // Edit: store credit used at creation and bus shipping fee, kept on the total.
-    const [carried, setCarried] = useState<OrderCarriedAmounts>({ creditApplied: 0, shippingFee: 0, amountPaid: 0 });
+    const [carried, setCarried] = useState<OrderCarriedAmounts>({ creditApplied: 0, shippingFee: 0, amountPaid: 0, oldTotal: 0 });
 
     const [customerSearch, setCustomerSearch] = useState('');
     const [productSearch, setProductSearch] = useState('');
@@ -164,7 +164,7 @@ export function useOrderDialog(props: UseOrderDialogProps) {
 
             readOrderCarriedAmounts(supabase, order.id)
                 .then(setCarried)
-                .catch(() => setCarried({ creditApplied: 0, shippingFee: 0, amountPaid: 0 }));
+                .catch(() => setCarried({ creditApplied: 0, shippingFee: 0, amountPaid: 0, oldTotal: 0 }));
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [isEditing && props.open, props.order, props.orderItems, form, supabase]);

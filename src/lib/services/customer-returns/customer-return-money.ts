@@ -9,6 +9,7 @@ import {
   REFUND_VOIDED_SALE_EXPENSE_CATEGORY,
 } from '@/types/customer-returns.types';
 import { CustomerReturnError, logEvent, notifyNames, outcomeCanRunNow, setOrderStatus, shortOrder } from './customer-return-service';
+import { adjustCustomerStoreCredit } from '@/lib/services/payments/store-credit-service';
 
 /*
  * Customer Returns phase 2: the steps that touch orders and money.
@@ -297,12 +298,18 @@ async function addReturnCredit(
     outcome_done_at: null, outcome_done_by_name: null, credit_given: 0, refund_method: null, updated_at: new Date().toISOString(),
   }).eq('id', r.id);
 
-  const { data: cust } = await supabase.from('customers').select('store_credit').eq('id', order.customer_id).single();
-  const before = Number(cust?.store_credit) || 0;
-  const { error } = await supabase.from('customers')
-    .update({ store_credit: Math.round((before + amount) * 100) / 100 })
-    .eq('id', order.customer_id);
-  if (error) { await undo(); throw error; }
+  try {
+    await adjustCustomerStoreCredit(supabase, {
+      customerId: order.customer_id,
+      delta: amount,
+      reason: 'return_refund',
+      orderId: r.order_id,
+      createdByName: actorName,
+    });
+  } catch (error) {
+    await undo();
+    throw error;
+  }
 
   const customer = r.orders?.customers?.full_name || 'Customer';
   const { data: expense, error: exErr } = await supabase.from('expenses').insert({
@@ -312,7 +319,13 @@ async function addReturnCredit(
     description: `Return #${r.case_no} · order #${shortOrder(r.order_id)} · ${customer} · store credit (no cash out)`,
   }).select('id').single();
   if (exErr) {
-    await supabase.from('customers').update({ store_credit: before }).eq('id', order.customer_id);
+    await adjustCustomerStoreCredit(supabase, {
+      customerId: order.customer_id,
+      delta: -amount,
+      reason: 'return_refund_rollback',
+      orderId: r.order_id,
+      createdByName: actorName,
+    }).catch(() => {});
     await undo();
     throw exErr;
   }

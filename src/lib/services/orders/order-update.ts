@@ -9,8 +9,10 @@ import {
   flagItemsAddedAfterPicking
 } from '../order-issues-service';
 import { computeOrderTotals, readOrderCarriedAmounts, saveOrderItemPriceTypes } from './order-utils';
+import { computeEditOrderMoney } from './order-edit-money';
 import { diffOrderItems } from './order-change-rules';
 import { findDuplicateTrackingConflicts, formatTrackingConflictMessage } from '@/lib/services/shipping/tracking-validation';
+import { adjustCustomerStoreCredit } from '@/lib/services/payments/store-credit-service';
 
 // ---------------------------------------------------------------------------
 // Cancellation stock effects
@@ -160,18 +162,18 @@ export async function editOrder(
   // Payments must always be recorded through Log Payment / Store Credit (which insert rows in `payments`),
   // never by raising amount_paid inside Edit Order. Use what is paid now, not when the form opened:
   // a payment logged meanwhile (Log Payment, Copilot) would otherwise be wiped.
-  const actualAmountPaid = carried.amountPaid;
-  const beforeCredit = subtotal - totalDiscount + insuranceFee + carried.shippingFee;
-  const creditUsed = Math.min(carried.creditApplied, Math.max(0, beforeCredit));
-  const creditReturned = Math.round((carried.creditApplied - creditUsed) * 100) / 100;
-  const totalAmount = Math.round((beforeCredit - creditUsed) * 100) / 100;
-  let balanceDue = totalAmount - actualAmountPaid;
-  let overpayment = 0;
-
-  if (balanceDue < 0) {
-    overpayment = Math.abs(balanceDue);
-    balanceDue = 0;
-  }
+  // Cap effectivePaid at min(oldPaid, oldTotal) so prior overpayments are never re-credited.
+  const money = computeEditOrderMoney({
+    subtotal,
+    totalDiscount,
+    insuranceFee,
+    shippingFee: carried.shippingFee,
+    creditApplied: carried.creditApplied,
+    oldTotal: carried.oldTotal,
+    oldPaid: carried.amountPaid,
+    oldStatus: carried.oldStatus,
+  });
+  const { totalAmount, balanceDue, overpayment, creditReturned, newAmountPaid } = money;
 
   let finalOrderStatus = values.orderStatus;
   // Auto-correct status if they previously logged a COD payment but then edited the order to Full Payment
@@ -210,10 +212,11 @@ export async function editOrder(
     salesPersonName: null, // Doesn't need to be updated on edit
     platformFees: values.platformFees,
     trackingNumber: values.trackingNumber,
-    amountPaid: actualAmountPaid,
+    amountPaid: newAmountPaid,
     proofUrl: null, // Not updating proof on edit
     orderItems: values.orderItems,
-    overpayment: overpayment
+    overpayment,
+    actorName: context.userProfileName,
   };
 
   const { error } = await supabase.rpc('process_order_transaction', { payload });
@@ -225,16 +228,13 @@ export async function editOrder(
   // unused credit back to the customer.
   if (creditReturned > 0 && values.customerId) {
     try {
-      const { data: cust } = await supabase
-        .from('customers')
-        .select('store_credit')
-        .eq('id', values.customerId)
-        .single();
-      const current = Number(cust?.store_credit) || 0;
-      await supabase
-        .from('customers')
-        .update({ store_credit: Math.round((current + creditReturned) * 100) / 100 })
-        .eq('id', values.customerId);
+      await adjustCustomerStoreCredit(supabase, {
+        customerId: values.customerId,
+        delta: creditReturned,
+        reason: 'edit_refund',
+        orderId: context.orderId,
+        createdByName: context.userProfileName,
+      });
       await supabase.from('order_logs').insert({
         order_id: context.orderId,
         status: 'Store credit returned',

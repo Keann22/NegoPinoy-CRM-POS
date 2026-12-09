@@ -208,8 +208,8 @@ export async function applySpxShippingFeeFromStoreCredit(
     order_id: order.id,
     status: 'SPX Shipping Fee paid via Store Credit',
     user_name: actorName,
-    notes: `Added SPX shipping fee ₱${shippingFee.toFixed(2)} (₱${creditToUse.toFixed(2)} from store credit). Marked shipping as Free Shipping.`,
     snapshot_data: {
+      note: `Added SPX shipping fee ₱${shippingFee.toFixed(2)} (₱${creditToUse.toFixed(2)} from store credit). Marked shipping as Free Shipping.`,
       shippingFee,
       creditUsed: creditToUse,
       creditBefore: currentCredit,

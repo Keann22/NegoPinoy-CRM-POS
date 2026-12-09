@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { round2 } from './order-payment-rules';
-import { recordStoreCreditEntry } from './store-credit-service';
+import { adjustCustomerStoreCredit } from './store-credit-service';
 import { notifyOwners } from '@/lib/services/customer-returns/customer-return-service';
 
 /**
@@ -24,6 +24,7 @@ export interface PaymentBefore {
   amount: number | string;
   status: string | null;
   notes: string | null;
+  payment_method?: string | null;
 }
 
 interface OrderRow {
@@ -58,6 +59,13 @@ export function paidChange(
   return { newPaid, newBalance, creditChange };
 }
 
+/** Store credit delta for a rejected/restored payment based on its payment method. */
+export function storeCreditMethodDelta(paymentMethod: string | null | undefined, delta: number): number {
+  if (paymentMethod !== 'Store Credit' || !delta) return 0;
+  // Rejecting (delta < 0) restores +|delta| credit; restoring (delta > 0) takes back -delta credit.
+  return round2(-delta);
+}
+
 const shortId = (id: string) => id.slice(0, 7).toUpperCase();
 const peso = (n: number) =>
   `₱${n.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -73,8 +81,12 @@ export async function applyPaymentRejectionMoney(
   newStatus: string,
   actorName: string,
 ): Promise<RejectMoneySummary> {
-  // Per order: pesos to move (− rejected, + restored) and whether any of it made credit.
-  const perOrder = new Map<string, { delta: number; madeCredit: boolean; paymentIds: string[] }>();
+  // Per order: pesos to move (− rejected, + restored), whether non-credit payments made overpayment credit,
+  // and direct store credit restored/re-taken when rejecting/restoring a 'Store Credit' payment.
+  const perOrder = new Map<
+    string,
+    { delta: number; madeCredit: boolean; directCreditDelta: number; paymentIds: string[] }
+  >();
   for (const p of before) {
     if (!p.order_id) continue;
     const wasRejected = p.status === 'Rejected';
@@ -82,9 +94,15 @@ export async function applyPaymentRejectionMoney(
     if (wasRejected === nowRejected) continue;
     const amount = Number(p.amount) || 0;
     if (amount <= 0) continue;
-    const entry = perOrder.get(p.order_id) || { delta: 0, madeCredit: true, paymentIds: [] };
-    entry.delta = round2(entry.delta + (nowRejected ? -amount : amount));
-    if ((p.notes || '').includes('[Tip / Keep the change')) entry.madeCredit = false;
+    const delta = nowRejected ? -amount : amount;
+    const entry = perOrder.get(p.order_id) || { delta: 0, madeCredit: true, directCreditDelta: 0, paymentIds: [] };
+    entry.delta = round2(entry.delta + delta);
+    if (p.payment_method === 'Store Credit') {
+      entry.madeCredit = false;
+      entry.directCreditDelta = round2(entry.directCreditDelta + storeCreditMethodDelta(p.payment_method, delta));
+    } else if ((p.notes || '').includes('[Tip / Keep the change')) {
+      entry.madeCredit = false;
+    }
     entry.paymentIds.push(p.id);
     perOrder.set(p.order_id, entry);
   }
@@ -111,7 +129,21 @@ export async function applyPaymentRejectionMoney(
     if (updErr) throw updErr;
     summary.ordersAdjusted += 1;
 
-    const creditNote = await moveStoreCredit(supabase, order, change.creditChange, move.paymentIds[0], actorName);
+    const totalCreditChange = round2(change.creditChange + move.directCreditDelta);
+    const reasonOverride =
+      move.directCreditDelta !== 0
+        ? totalCreditChange > 0
+          ? 'store_credit_payment_rejected'
+          : 'store_credit_payment_restored'
+        : undefined;
+    const creditNote = await moveStoreCredit(
+      supabase,
+      order,
+      totalCreditChange,
+      move.paymentIds[0],
+      actorName,
+      reasonOverride,
+    );
     const rejected = move.delta < 0;
     await supabase.from('order_logs').insert({
       order_id: order.id,
@@ -122,7 +154,7 @@ export async function applyPaymentRejectionMoney(
         amount: Math.abs(move.delta),
         amountPaid: change.newPaid,
         balanceDue: change.newBalance,
-        storeCredit: change.creditChange || null,
+        storeCredit: totalCreditChange || null,
       },
     });
 
@@ -148,6 +180,7 @@ async function moveStoreCredit(
   creditChange: number,
   paymentId: string,
   actorName: string,
+  reasonOverride?: string,
 ): Promise<string> {
   if (!creditChange || !order.customer_id) return '';
   const { data: cust } = await supabase
@@ -155,17 +188,15 @@ async function moveStoreCredit(
     .select('store_credit')
     .eq('id', order.customer_id)
     .maybeSingle();
-  const current = Number((cust as { store_credit?: number | string } | null)?.store_credit || 0);
-  const applied = creditChange > 0 ? creditChange : -Math.min(current, -creditChange);
+  const current = round2(Number((cust as { store_credit?: number | string } | null)?.store_credit || 0));
+  const applied = creditChange > 0 ? round2(creditChange) : round2(-Math.min(current, -creditChange));
   const shortfall = round2(-creditChange - Math.min(current, -creditChange));
-  if (applied !== 0) {
-    const balanceAfter = round2(current + applied);
-    await supabase.from('customers').update({ store_credit: balanceAfter }).eq('id', order.customer_id);
-    await recordStoreCreditEntry(supabase, {
+  const reason = reasonOverride || (creditChange > 0 ? 'payment_restored' : 'payment_rejected');
+  if (Math.abs(applied) >= 0.005) {
+    await adjustCustomerStoreCredit(supabase, {
       customerId: order.customer_id,
-      amount: round2(applied),
-      balanceAfter,
-      reason: creditChange > 0 ? 'payment_restored' : 'payment_rejected',
+      delta: applied,
+      reason,
       orderId: order.id,
       paymentId,
       createdByName: actorName,

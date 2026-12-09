@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { resolveOpenOrderIssues } from '@/lib/services/order-issues-service';
 import { notifyOwners } from '@/lib/services/customer-returns/customer-return-service';
+import { adjustCustomerStoreCredit, recordStoreCreditEntry } from '@/lib/services/payments/store-credit-service';
 import { BUS_SHIPPABLE_STATUSES, type SaveBusShipmentInput, type SaveBusShipmentResult } from '@/types/bus-shipping.types';
 import { busSfResult, busTrackingText, round2 } from './bus-fee-rules';
 import { BUS_ORDER_COLUMNS, shortOrder, toCandidate, type BusOrderRow } from './bus-order-search';
@@ -104,8 +105,11 @@ export async function saveBusShipment(
   const rollback = async () => {
     for (const u of undo) await supabase.from('orders').update(u.before).eq('id', u.id);
     if (creditTaken > 0 && customerId) {
-      const { data: c } = await supabase.from('customers').select('store_credit').eq('id', customerId).single();
-      await supabase.from('customers').update({ store_credit: num(c?.store_credit) + creditTaken }).eq('id', customerId);
+      // Atomic give-back with its own ledger row, matching the 'bus_sf' row written at the take.
+      await adjustCustomerStoreCredit(supabase, {
+        customerId, delta: creditTaken, reason: 'bus_sf_undo',
+        orderId: shares[0]?.orderId ?? null, createdByName: actorName,
+      });
     }
     if (expenseId) await supabase.from('expenses').delete().eq('id', expenseId);
     await supabase.from('bus_shipments').delete().eq('id', shipmentId);
@@ -155,6 +159,15 @@ export async function saveBusShipment(
         throw new BusShipmentError("The customer's store credit changed just now. Try again.", 409);
       }
       creditTaken = result.creditUsed;
+      // Ledger right away, so the balance and the ledger agree even if a later step rolls back.
+      await recordStoreCreditEntry(supabase, {
+        customerId,
+        amount: -creditTaken,
+        balanceAfter: round2(storeCredit - creditTaken),
+        reason: 'bus_sf',
+        orderId: shares[0]?.orderId ?? null,
+        createdByName: actorName,
+      });
     }
 
     const { data: expense, error: expenseError } = await supabase.from('expenses').insert({
