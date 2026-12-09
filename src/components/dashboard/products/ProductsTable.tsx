@@ -14,7 +14,6 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ChevronDown, ChevronRight, MoreHorizontal } from 'lucide-react';
-import { getStockStatus } from '@/types';
 import type { FormattedProduct } from '@/types';
 import { createClient } from '@/lib/supabase/client';
 import { useToast } from '@/hooks/use-toast';
@@ -71,83 +70,166 @@ interface ProductsTableProps {
   onViewAllocated: (product: { id: string; name: string }) => void;
 }
 
-function StockCell({ product, onViewReserved, onViewPacked, onViewAllocated }: {
+type StockTarget = { id: string; name: string };
+
+function unallocatedClass(n: number) {
+  return n > 0
+    ? 'font-semibold text-emerald-600 dark:text-emerald-400'
+    : 'font-medium text-muted-foreground';
+}
+
+/**
+ * Unallocated = what is physically on the shelf, ready to pick (stored
+ * shelf_stock, see shelf-stock-service). Free to sell = unallocated minus
+ * orders not picked yet (stock_level). Bundles hold no stock, so they show
+ * Free to sell only.
+ */
+function StockCell({ product, canAdjustStock, onAdjustStock, onViewReserved, onViewPacked, onViewAllocated }: {
   product: FormattedProduct;
-  onViewReserved: (p: { id: string; name: string }) => void;
-  onViewPacked: (p: { id: string; name: string }) => void;
-  onViewAllocated: (p: { id: string; name: string }) => void;
+  canAdjustStock?: boolean;
+  onAdjustStock?: (p: FormattedProduct) => void;
+  onViewReserved: (p: StockTarget) => void;
+  onViewPacked: (p: StockTarget) => void;
+  onViewAllocated: (p: StockTarget) => void;
 }) {
-  const allocatedTarget = { id: product.id, name: product.variantName || product.name };
+  const target = { id: product.id, name: product.variantName || product.name };
+  const canAdjust = !!(canAdjustStock && onAdjustStock);
   return (
     <div className="space-y-1 text-sm">
-      <p
-        className="font-medium text-foreground cursor-pointer hover:underline"
-        onClick={() => onViewAllocated(allocatedTarget)}
+      {product.unallocatedStock != null && (
+        <button
+          type="button"
+          className={`block text-left hover:underline ${unallocatedClass(product.unallocatedStock)}`}
+          onClick={() => (canAdjust ? onAdjustStock!(product) : onViewAllocated(target))}
+          title={canAdjust ? 'On the shelf, ready to pick. Click to count / adjust.' : 'On the shelf, ready to pick'}
+        >
+          Unallocated: {product.unallocatedStock}
+        </button>
+      )}
+      <button
+        type="button"
+        className="block text-left text-muted-foreground hover:underline"
+        onClick={() => onViewAllocated(target)}
+        title="Unallocated minus orders not picked yet"
       >
-        Physical: {(product.quantityOnHand ?? 0) + (product.reservedStock || 0)}
-      </p>
-      <p
-        className="text-muted-foreground cursor-pointer hover:underline"
-        onClick={() => onViewAllocated(allocatedTarget)}
-      >
-        Available: {product.quantityOnHand ?? 0}
-      </p>
+        Free to sell: {product.quantityOnHand ?? 0}
+      </button>
       {(product.reservedStock || 0) > 0 && (
-        <p
-          className="text-amber-600 dark:text-amber-400 cursor-pointer hover:underline"
-          onClick={() => onViewReserved({ id: product.id, name: product.variantName || product.name })}
+        <button
+          type="button"
+          className="block text-left text-amber-600 dark:text-amber-400 hover:underline"
+          onClick={() => onViewReserved(target)}
         >
           Reserved: {product.reservedStock}
-        </p>
+        </button>
       )}
       {(product.packedStock || 0) > 0 && (
-        <p
-          className="text-blue-600 dark:text-blue-400 cursor-pointer hover:underline"
-          onClick={() => onViewPacked({ id: product.id, name: product.variantName || product.name })}
+        <button
+          type="button"
+          className="block text-left text-blue-600 dark:text-blue-400 hover:underline"
+          onClick={() => onViewPacked(target)}
         >
           Packed: {product.packedStock}
-        </p>
+        </button>
       )}
     </div>
   );
 }
 
+/** Warning for pieces still recorded on a main product that has variants. */
+function MainProductStockWarning({ product }: { product: FormattedProduct }) {
+  const n = product.mainProductShelfStock || 0;
+  if (n <= 0) return null;
+  return (
+    <p
+      className="text-xs text-amber-700 dark:text-amber-400"
+      title="These pieces are recorded on the main product, not on a variant, so they are not in the Unallocated total. Count the variants on the shelf to move them to the right one."
+    >
+      +{n} on main product (not on a variant)
+    </p>
+  );
+}
+
 function GroupStockCell({ product, onViewReserved, onViewPacked, onViewAllocated }: {
   product: FormattedProduct;
-  onViewReserved: (p: { id: string; name: string }) => void;
-  onViewPacked: (p: { id: string; name: string }) => void;
-  onViewAllocated: (p: { id: string; name: string }) => void;
+  onViewReserved: (p: StockTarget) => void;
+  onViewPacked: (p: StockTarget) => void;
+  onViewAllocated: (p: StockTarget) => void;
 }) {
   const totalAvailable = product.children!.reduce((acc, c) => acc + (c.quantityOnHand || 0), 0);
   const totalReserved = product.children!.reduce((acc, c) => acc + (c.reservedStock || 0), 0);
   const totalPacked = product.children!.reduce((acc, c) => acc + (c.packedStock || 0), 0);
-  const allocatedTarget = { id: product.id, name: product.name };
+  const target = { id: product.id, name: product.name };
   return (
     <div className="space-y-1 text-sm">
-      <p
-        className="font-medium text-foreground cursor-pointer hover:underline"
-        onClick={() => onViewAllocated(allocatedTarget)}
+      {product.unallocatedStock != null && (
+        <button
+          type="button"
+          className={`block text-left hover:underline ${unallocatedClass(product.unallocatedStock)}`}
+          onClick={() => onViewAllocated(target)}
+          title="All variations on the shelf, ready to pick"
+        >
+          Unallocated: {product.unallocatedStock}
+        </button>
+      )}
+      <MainProductStockWarning product={product} />
+      <button
+        type="button"
+        className="block text-left text-muted-foreground hover:underline"
+        onClick={() => onViewAllocated(target)}
+        title="Unallocated minus orders not picked yet"
       >
-        Physical: {totalAvailable + totalReserved}
-      </p>
-      <p
-        className="text-muted-foreground cursor-pointer hover:underline"
-        onClick={() => onViewAllocated(allocatedTarget)}
-      >
-        Available: {totalAvailable}
-      </p>
+        Free to sell: {totalAvailable}
+      </button>
       {totalReserved > 0 && (
-        <p className="text-amber-600 dark:text-amber-400 cursor-pointer hover:underline"
-          onClick={() => onViewReserved({ id: product.id, name: product.name })}>
+        <button
+          type="button"
+          className="block text-left text-amber-600 dark:text-amber-400 hover:underline"
+          onClick={() => onViewReserved(target)}
+        >
           Reserved: {totalReserved}
-        </p>
+        </button>
       )}
       {totalPacked > 0 && (
-        <p className="text-blue-600 dark:text-blue-400 cursor-pointer hover:underline"
-          onClick={() => onViewPacked({ id: product.id, name: product.name })}>
+        <button
+          type="button"
+          className="block text-left text-blue-600 dark:text-blue-400 hover:underline"
+          onClick={() => onViewPacked(target)}
+        >
           Packed: {totalPacked}
-        </p>
+        </button>
       )}
+    </div>
+  );
+}
+
+/** Phones hide the Inventory column; this short line goes under the name instead. */
+function MobileStockLine({ product, canAdjustStock, onAdjustStock }: {
+  product: FormattedProduct;
+  canAdjustStock?: boolean;
+  onAdjustStock?: (p: FormattedProduct) => void;
+}) {
+  const isGroup = !!(product.children && product.children.length > 0);
+  const freeToSell = isGroup
+    ? product.children!.reduce((acc, c) => acc + (c.quantityOnHand || 0), 0)
+    : product.quantityOnHand ?? 0;
+  const canAdjust = !isGroup && !!(canAdjustStock && onAdjustStock);
+  return (
+    <div className="md:hidden mt-1 text-xs font-normal">
+      {product.unallocatedStock != null && (
+        <button
+          type="button"
+          className={`hover:underline ${unallocatedClass(product.unallocatedStock)}`}
+          onClick={canAdjust ? () => onAdjustStock!(product) : undefined}
+          disabled={!canAdjust}
+        >
+          Unallocated: {product.unallocatedStock}
+        </button>
+      )}
+      <span className="text-muted-foreground">
+        {product.unallocatedStock != null ? ' · ' : ''}Free to sell: {freeToSell}
+      </span>
+      {isGroup && <MainProductStockWarning product={product} />}
     </div>
   );
 }
@@ -273,15 +355,10 @@ export function ProductsTable({
                     <Badge variant="secondary" className="ml-2">{product.children.length} variations</Badge>
                   )}
                 </div>
+                <MobileStockLine product={product} canAdjustStock={allowProductManage} onAdjustStock={onAdjustStock} />
               </TableCell>
               <TableCell>
-                {product.children && product.children.length > 0 ? (() => {
-                  const total = product.children.reduce((acc, c) => acc + (c.quantityOnHand || 0), 0);
-                  const s = getStockStatus(total);
-                  return <Badge variant={s.variant}>{s.text}</Badge>;
-                })() : (
-                  <Badge variant={product.status.variant}>{product.status.text}</Badge>
-                )}
+                <Badge variant={product.status.variant}>{product.status.text}</Badge>
               </TableCell>
               <TableCell>
                 {product.children && product.children.length > 0
@@ -292,7 +369,7 @@ export function ProductsTable({
               <TableCell className="hidden md:table-cell">
                 {product.children && product.children.length > 0
                   ? <GroupStockCell product={product} onViewReserved={onViewReserved} onViewPacked={onViewPacked} onViewAllocated={onViewAllocated} />
-                  : <StockCell product={product} onViewReserved={onViewReserved} onViewPacked={onViewPacked} onViewAllocated={onViewAllocated} />
+                  : <StockCell product={product} canAdjustStock={allowProductManage} onAdjustStock={onAdjustStock} onViewReserved={onViewReserved} onViewPacked={onViewPacked} onViewAllocated={onViewAllocated} />
                 }
               </TableCell>
               <TableCell>
@@ -322,12 +399,13 @@ export function ProductsTable({
                       </Badge>
                     )}
                   </div>
+                  <MobileStockLine product={{ ...child, parentName: product.name }} canAdjustStock={allowProductManage} onAdjustStock={onAdjustStock} />
                 </TableCell>
                 <TableCell><Badge variant={child.status.variant}>{child.status.text}</Badge></TableCell>
                 <TableCell><PriceLabel product={child} /></TableCell>
                 <TableCell className="hidden md:table-cell">{child.shelfLocation || '-'}</TableCell>
                 <TableCell className="hidden md:table-cell">
-                  <StockCell product={child} onViewReserved={onViewReserved} onViewPacked={onViewPacked} onViewAllocated={onViewAllocated} />
+                  <StockCell product={{ ...child, parentName: product.name }} canAdjustStock={allowProductManage} onAdjustStock={onAdjustStock} onViewReserved={onViewReserved} onViewPacked={onViewPacked} onViewAllocated={onViewAllocated} />
                 </TableCell>
                 <TableCell>
                   <ProductActionsMenu product={{ ...child, parentName: product.name }} isManagement={isManagement} canManageProducts={allowProductManage} onViewDetails={onViewDetails} onEdit={onEdit} onAdjustStock={onAdjustStock} onViewHistory={onViewHistory} onDelete={onDelete} />

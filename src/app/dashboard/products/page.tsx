@@ -122,9 +122,9 @@ export default function ProductsPage() {
                     </SelectTrigger>
                     <SelectContent>
                         <SelectItem value="all">All Products</SelectItem>
-                        <SelectItem value="in-stock">In Stock</SelectItem>
-                        <SelectItem value="no-stock">No Stock</SelectItem>
-                        <SelectItem value="negative-stock">Negative Stock</SelectItem>
+                        <SelectItem value="in-stock">On the shelf</SelectItem>
+                        <SelectItem value="no-stock">Shelf empty</SelectItem>
+                        <SelectItem value="negative-stock">Free to sell below 0</SelectItem>
                     </SelectContent>
                 </Select>
                 <Select value={categoryFilter} onValueChange={(value) => {

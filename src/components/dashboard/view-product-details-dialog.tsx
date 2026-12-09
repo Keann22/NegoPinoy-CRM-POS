@@ -118,7 +118,7 @@ export function ViewProductDetailsDialog({ product, open, onOpenChange }: ViewPr
               </div>
               <div>
                   <h4 className="text-sm font-medium text-muted-foreground">Total on hand</h4>
-                  <p className="text-sm font-semibold mt-1">{shelfTotal ?? Math.max(0, product.quantityOnHand)} pcs</p>
+                  <p className="text-sm font-semibold mt-1">{shelfTotal ?? product.unallocatedStock ?? Math.max(0, product.quantityOnHand)} pcs</p>
                   <p className="text-[11px] text-muted-foreground">Free to sell: {product.quantityOnHand}</p>
               </div>
           </div>

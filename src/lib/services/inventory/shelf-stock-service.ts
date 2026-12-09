@@ -154,6 +154,63 @@ export async function bundleQtyPerUnit(supabase: SupabaseClient, productId: stri
   return qtyPerUnit;
 }
 
+/**
+ * Unpicked qty for a set of products in three queries (bundles, order lines,
+ * open shortages) instead of three or more per product. Same counting as
+ * getUnpickedQtyForProduct: a bundle line counts toward each listed component.
+ */
+export async function getUnpickedQtyForProducts(
+  supabase: SupabaseClient,
+  productIds: string[]
+): Promise<Map<string, number>> {
+  const wanted = new Set(productIds);
+  const unpicked = new Map<string, number>();
+  if (wanted.size === 0) return unpicked;
+
+  const bundles = await fetchAllPages<any>((from, to) =>
+    supabase.from('products').select('id, assembly_recipe').neq('assembly_recipe', '[]').order('id').range(from, to)
+  );
+  // bundle id -> the wanted components it holds
+  const recipes = new Map<string, RecipeComponent[]>();
+  for (const b of bundles) {
+    const comps = parseRecipe(b.assembly_recipe).filter((c) => wanted.has(c.componentId));
+    if (comps.length > 0) recipes.set(b.id, comps);
+  }
+
+  const lineProductIds = [...wanted, ...recipes.keys()];
+  const [lines, issues] = await Promise.all([
+    fetchAllPages<any>((from, to) =>
+      supabase
+        .from('order_items')
+        .select('id, product_id, quantity, is_packed, orders!inner(status)')
+        .in('product_id', lineProductIds)
+        .in('orders.status', UNPICKED_STATUSES)
+        .order('id')
+        .range(from, to)
+    ),
+    fetchAllPages<any>((from, to) =>
+      supabase
+        .from('order_issues')
+        .select('id, order_id, product_id, out_of_stock_qty, orders!inner(status)')
+        .in('product_id', [...wanted])
+        .eq('status', 'open')
+        .eq('orders.status', PICKED_WITH_ISSUE)
+        .order('id')
+        .range(from, to)
+    ),
+  ]);
+
+  const add = (productId: string, qty: number) => unpicked.set(productId, (unpicked.get(productId) || 0) + qty);
+  for (const row of lines) {
+    if (row.is_packed) continue;
+    const qty = Number(row.quantity) || 1;
+    if (wanted.has(row.product_id)) add(row.product_id, qty);
+    recipes.get(row.product_id)?.forEach((c) => add(c.componentId, qty * c.qtyPerBundle));
+  }
+  addOpenShortages(issues, add);
+  return unpicked;
+}
+
 /** Unpicked qty for one product, plus how many orders it comes from. */
 export async function getUnpickedQtyForProduct(
   supabase: SupabaseClient,

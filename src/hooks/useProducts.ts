@@ -5,6 +5,9 @@ import { useSupabase, useUser } from '@/lib/supabase/hooks';
 import type { FormattedProduct } from '@/types';
 import { getStockStatus } from '@/types';
 import { isOnSale, hasSaleDiscount, getEffectivePrice } from '@/lib/pricing';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { getUnpickedQtyForProducts, shelfNumberOf } from '@/lib/services/inventory/shelf-stock-service';
+import { fetchAllPages } from '@/lib/services/procurement-demand-service';
 
 interface UseProductsParams {
   searchTerm: string;
@@ -17,11 +20,40 @@ interface UseProductsParams {
   imageMatchScores?: Record<string, number>;
 }
 
+/** PostgREST filter: the product has pieces on the shelf (stored number, else stock_level). */
+const ON_SHELF_FILTER = 'shelf_stock.gt.0,and(shelf_stock.is.null,stock_level.gt.0)';
+
+/** Top-level product ids that have at least one variant (or sub-variant) on the shelf. */
+async function rootIdsWithStockedVariants(supabase: SupabaseClient): Promise<string[]> {
+  const stocked = await fetchAllPages<{ parent_id: string }>((from, to) =>
+    supabase
+      .from('products')
+      .select('parent_id')
+      .not('parent_id', 'is', null)
+      .not('name', 'ilike', '[DELETED]%')
+      .or(ON_SHELF_FILTER)
+      .order('id')
+      .range(from, to)
+  );
+  const parentIds = Array.from(new Set(stocked.map((r) => r.parent_id)));
+  if (parentIds.length === 0) return [];
+  // A sub-variant's parent is itself a variant: count its top-level product.
+  const { data: midLevel, error } = await supabase
+    .from('products')
+    .select('id, parent_id')
+    .in('id', parentIds)
+    .not('parent_id', 'is', null);
+  if (error) throw error;
+  const toRoot = new Map((midLevel || []).map((r: any) => [r.id as string, r.parent_id as string]));
+  return Array.from(new Set(parentIds.map((id) => toRoot.get(id) || id)));
+}
+
 function formatProduct(
   p: any,
   reservedStockMap: Record<string, number>,
   packedStockMap: Record<string, number>,
-  imageMatchScores?: Record<string, number>
+  imageMatchScores?: Record<string, number>,
+  unpickedFallbackMap: Record<string, number> = {}
 ): FormattedProduct {
   let sp = p.supplier_pricing || [];
   if (sp.length === 0 && p.initial_unit_cost) {
@@ -31,11 +63,16 @@ function formatProduct(
   const onSale = isOnSale(p.is_on_sale);
   const discounted = onSale && hasSaleDiscount(regularPrice, p.sale_price);
   const effectivePrice = getEffectivePrice(regularPrice, p.sale_price, p.is_on_sale);
+  const isBundle = Array.isArray(p.assembly_recipe) && p.assembly_recipe.length > 0;
+  const unallocatedStock = isBundle
+    ? null
+    : shelfNumberOf(p, unpickedFallbackMap[p.id] || 0);
   return {
     ...p,
     variantName: p.variant_name,
     quantityOnHand: p.quantityOnHand ?? p.stock_level ?? 0,
-    status: getStockStatus(p.stock_level ?? p.quantityOnHand),
+    // Status follows what is on the shelf (bundles: free to sell, they hold no stock).
+    status: getStockStatus(unallocatedStock ?? p.stock_level ?? p.quantityOnHand),
     price: `₱${effectivePrice.toFixed(2)}`,
     onSale,
     regularPriceLabel: discounted ? `₱${regularPrice.toFixed(2)}` : undefined,
@@ -45,6 +82,7 @@ function formatProduct(
     supplierPricing: sp,
     reservedStock: reservedStockMap[p.id] || 0,
     packedStock: packedStockMap[p.id] || 0,
+    unallocatedStock,
     imageSimilarity: imageMatchScores?.[p.id],
   };
 }
@@ -102,11 +140,22 @@ export function useProducts({
         if (searchTerm) {
           query = query.ilike('name', `%${searchTerm}%`);
         }
-        if (stockFilter === 'in-stock') {
-          query = query.gt('stock_level', 0);
-        } else if (stockFilter === 'no-stock') {
-          query = query.eq('stock_level', 0);
+        if (stockFilter === 'in-stock' || stockFilter === 'no-stock') {
+          // "In stock" = on the shelf (stored shelf_stock; stock_level only for
+          // products with no stored number), matching the Unallocated number.
+          // A main product counts as in stock when any of its variants is.
+          const groupIdsInStock = await rootIdsWithStockedVariants(supabase);
+          const ids = groupIdsInStock.join(',');
+          if (stockFilter === 'in-stock') {
+            query = query.or(`${ON_SHELF_FILTER}${ids ? `,id.in.(${ids})` : ''}`);
+          } else {
+            query = query.or(
+              'shelf_stock.lte.0,and(shelf_stock.is.null,stock_level.lte.0),and(shelf_stock.is.null,stock_level.is.null)'
+            );
+            if (ids) query = query.not('id', 'in', `(${ids})`);
+          }
         } else if (stockFilter === 'negative-stock') {
+          // Free to sell below 0: more ordered than on the shelf.
           query = query.lt('stock_level', 0);
         }
 
@@ -233,7 +282,30 @@ export function useProducts({
           }
         });
 
-        const formattedChildren = children.map(c => formatProduct(c, reserved, packed, imageMatchScores));
+        const parentIdsWithChildren = new Set<string>(
+          children.map((c: any) => c.parent_id).filter(Boolean)
+        );
+        const missingShelfIds = [...(parents || []), ...children]
+          .filter((r: any) => {
+            const isBundle = Array.isArray(r.assembly_recipe) && r.assembly_recipe.length > 0;
+            return r.shelf_stock == null && !isBundle && !parentIdsWithChildren.has(r.id);
+          })
+          .map((r: any) => r.id as string);
+
+        // Products with no stored shelf number fall back to the formula, which
+        // needs their unpicked qty. One batched lookup for the page; if it fails
+        // the list still loads (the fallback then uses stock_level alone).
+        const unpickedFallbackMap: Record<string, number> = {};
+        if (missingShelfIds.length > 0) {
+          try {
+            const qtyMap = await getUnpickedQtyForProducts(supabase, missingShelfIds);
+            qtyMap.forEach((qty, id) => { unpickedFallbackMap[id] = qty; });
+          } catch (fallbackError) {
+            console.warn('Unpicked qty fallback failed; showing stock_level-based shelf numbers', fallbackError);
+          }
+        }
+
+        const formattedChildren = children.map(c => formatProduct(c, reserved, packed, imageMatchScores, unpickedFallbackMap));
         const formatted = (parents || []).map((p: any) => {
           const productChildren = formattedChildren
             .filter(c => (rootParentMap.get(c.id) === p.id || c.parent_id === p.id) && !children.some(other => other.parent_id === c.id))
@@ -243,10 +315,26 @@ export function useProducts({
           }
           const childMaxSim = productChildren.reduce((max, c) => Math.max(max, c.imageSimilarity ?? 0), 0);
           const bestSim = Math.max(imageMatchScores?.[p.id] ?? 0, childMaxSim);
+          const base = formatProduct(p, reserved, packed, imageMatchScores, unpickedFallbackMap);
+          if (productChildren.length === 0) {
+            return { ...base, ...(bestSim > 0 ? { imageSimilarity: bestSim } : {}) };
+          }
+          // A main product with variants holds no stock of its own: its
+          // unallocated number is the sum of its variants (bundles excluded).
+          // Pieces still recorded on the main product are shown apart so they
+          // can be moved to the right variant, not silently added or dropped.
+          const stockedChildren = productChildren.filter(c => c.unallocatedStock != null);
+          const groupUnallocated = stockedChildren.length > 0
+            ? stockedChildren.reduce((acc, c) => acc + (c.unallocatedStock || 0), 0)
+            : null;
+          const groupFreeToSell = productChildren.reduce((acc, c) => acc + (c.quantityOnHand || 0), 0);
           return {
-            ...formatProduct(p, reserved, packed, imageMatchScores),
+            ...base,
             ...(bestSim > 0 ? { imageSimilarity: bestSim } : {}),
-            children: productChildren.length > 0 ? productChildren : undefined,
+            unallocatedStock: groupUnallocated,
+            status: getStockStatus(groupUnallocated ?? groupFreeToSell),
+            mainProductShelfStock: Math.max(0, Number(p.shelf_stock) || 0),
+            children: productChildren,
           };
         });
 

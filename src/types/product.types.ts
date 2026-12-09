@@ -195,6 +195,10 @@ export type FormattedProduct = Product & {
   parentName?: string;
   reservedStock?: number;
   packedStock?: number;
+  /** Stored on-shelf unallocated stock via shelfNumberOf(); null for bundles (bundles hold no stock). */
+  unallocatedStock?: number | null;
+  /** Main products with variants only: pieces still recorded on the main product itself (should be 0). */
+  mainProductShelfStock?: number;
   installment_price?: number;
   assembly_recipe?: any[] | null;
   /** True when the product is flagged on sale (shows the SALE badge). */
