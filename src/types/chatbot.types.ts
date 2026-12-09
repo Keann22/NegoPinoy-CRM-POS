@@ -1,3 +1,5 @@
+import type { CustomerLifeClue } from './customer-profile.types';
+
 export type ChatbotTopic =
   | 'buying_consultation'
   | 'product_inquiry'
@@ -112,6 +114,7 @@ export interface BuyerNeedsMemory {
   paymentPreference?: string | null;
   recipientType?: string | null;
   notes?: string | null;
+  lifeNotes?: CustomerLifeClue[];
 }
 
 export interface OrderIntakeItem {
@@ -288,4 +291,5 @@ export interface ChatbotSimulationResult {
   matchedFaqs: MatchedFaqItem[];
   customerSummary: string | null;
   hasOverdueLayaway: boolean;
+  detectedLifeNotes?: CustomerLifeClue[];
 }

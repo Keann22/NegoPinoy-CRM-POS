@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { ShoppingBag } from 'lucide-react';
+import { ShoppingBag, HeartHandshake } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import type { BuyerNeedsMemory, ChatbotSimulationResult, OrderIntakeDraft } from '@/types';
@@ -25,7 +25,7 @@ export function ChatbotBrainInspector({ latestResult, sessionNeeds, sessionOrder
           <div className="font-semibold text-blue-700 dark:text-blue-300">Customer Memory Loaded</div>
           <div>{latestResult.customerSummary}</div>
           {latestResult.hasOverdueLayaway && (
-            <div className="text-rose-600 font-semibold">Overdue Lay-away active — pitching blocked</div>
+            <div className="text-rose-600 font-semibold">Overdue Installment active — pitching blocked</div>
           )}
         </div>
       )}
@@ -35,17 +35,44 @@ export function ChatbotBrainInspector({ latestResult, sessionNeeds, sessionOrder
         <div className="text-[11px] font-semibold">Probed Buyer Needs (Session Memory)</div>
         <div className="flex flex-wrap gap-1.5">
           {Object.entries(sessionNeeds)
-            .filter(([, v]) => Boolean(v))
+            .filter(([k, v]) => k !== 'lifeNotes' && Boolean(v))
             .map(([k, v]) => (
               <Badge key={k} variant="secondary" className="text-[10px]">
                 {k}: {String(v)}
               </Badge>
             ))}
-          {Object.values(sessionNeeds).every((v) => !v) && (
+          {Object.entries(sessionNeeds).every(([k, v]) => k === 'lifeNotes' || !v) && (
             <span className="text-xs text-muted-foreground">No buyer needs captured yet.</span>
           )}
         </div>
       </div>
+
+      {/* Life & Suki Notes */}
+      {((sessionNeeds.lifeNotes && sessionNeeds.lifeNotes.length > 0) ||
+        (latestResult?.detectedLifeNotes && latestResult.detectedLifeNotes.length > 0)) && (
+        <div className="p-2.5 rounded-xl border border-amber-500/25 bg-amber-500/5 space-y-1.5 text-xs">
+          <div className="text-[11px] font-semibold flex items-center gap-1.5 text-amber-700 dark:text-amber-300">
+            <HeartHandshake className="w-3.5 h-3.5" /> Life &amp; Suki Notes (Privacy-Safe)
+          </div>
+          <div className="space-y-1">
+            {(sessionNeeds.lifeNotes?.length ? sessionNeeds.lifeNotes : latestResult?.detectedLifeNotes || []).map(
+              (n, idx) => (
+                <div key={idx} className="text-[11px] leading-snug flex flex-wrap items-center gap-1.5">
+                  {n.kind && (
+                    <Badge variant="outline" className="text-[9px] px-1.5 py-0">
+                      {n.kind}
+                    </Badge>
+                  )}
+                  <span className="font-medium text-foreground">{n.clue}</span>
+                  {n.relevantUntil && (
+                    <span className="text-[10px] text-muted-foreground">(until {n.relevantUntil})</span>
+                  )}
+                </div>
+              )
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Recommended Picks */}
       {latestResult && latestResult.recommendedPicks.length > 0 && (

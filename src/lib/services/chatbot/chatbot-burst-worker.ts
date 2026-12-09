@@ -7,6 +7,7 @@ import type {
 import { startOfTodayPhtIso } from './chatbot-dashboard-service';
 import { ChatbotError } from './chatbot-knowledge-service';
 import { generateChatbotReply } from './chatbot-reply-engine';
+import { persistChatbotLifeNotes } from './chatbot-life-notes';
 import { retrieveChatbotContext } from './chatbot-retrieval-service';
 import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
 import { handleChatbotCopilotHandoff } from '@/lib/services/messenger-ai/messenger-chatbot-bridge';
@@ -331,6 +332,9 @@ export async function scanTransferredInquiries(
       });
 
       await enrichEmptyCustomerFields(supabase, ctx.customer?.id ?? null, generated.buyerNeeds);
+      await persistChatbotLifeNotes(supabase, ctx.customer?.id ?? null, generated.detectedLifeNotes).catch(
+        (lifeErr) => console.warn('[ChatbotLifeNotes] skipped:', lifeErr)
+      );
 
       const custName =
         ctx.customer?.fullName ||

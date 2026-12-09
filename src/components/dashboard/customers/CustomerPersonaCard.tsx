@@ -3,9 +3,10 @@
 import React, { useState } from 'react';
 import {
   Sparkles, RefreshCw, Copy, Check, Send, AlertTriangle, Lightbulb,
-  ShoppingBag, MessageCircleQuestion, ShieldAlert, Clock, Wallet,
+  ShoppingBag, MessageCircleQuestion, ShieldAlert, Clock, Wallet, X,
 } from 'lucide-react';
 import { useCustomerPersona } from '@/hooks/useCustomerPersona';
+import { filterActiveLifeClues } from '@/lib/services/chatbot/chatbot-life-notes';
 import { NEXT_ACTION_META, PERSONA_META } from '@/types';
 import { CustomerPersonaFeedbackBar } from './CustomerPersonaFeedbackBar';
 
@@ -23,7 +24,7 @@ export function CustomerPersonaCard({
   onUseDraft,
 }: CustomerPersonaCardProps) {
   const {
-    profile, meta, loading, generating, savingFeedback, error, generate, submitFeedback,
+    profile, meta, loading, generating, savingFeedback, error, generate, submitFeedback, removeLifeClue,
   } = useCustomerPersona({ customerId, psid });
   const [copied, setCopied] = useState(false);
 
@@ -250,21 +251,44 @@ export function CustomerPersonaCard({
       )}
 
       {/* Life & Business Clues */}
-      {profile.lifeClues.length > 0 && (
-        <div className="space-y-1">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
-            <Lightbulb className="w-3 h-3 text-amber-500" /> Life &amp; Business Clues
+      {(() => {
+        const activeClues = filterActiveLifeClues(profile.lifeClues);
+        if (activeClues.length === 0) return null;
+        return (
+          <div className="space-y-1">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
+              <Lightbulb className="w-3 h-3 text-amber-500" /> Life &amp; Business Clues
+            </div>
+            <ul className="space-y-1">
+              {activeClues.slice(0, isCompact ? 3 : 6).map((c, i) => (
+                <li key={`${c.clue}-${i}`} className="text-[11px] leading-snug flex items-start justify-between gap-2">
+                  <div>
+                    {c.kind && (
+                      <span className="inline-block text-[9px] font-semibold px-1.5 py-0 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20 mr-1.5">
+                        {c.kind}
+                      </span>
+                    )}
+                    <span className="font-semibold text-foreground">{c.clue}</span>
+                    {c.evidence && <span className="text-muted-foreground"> — {c.evidence}</span>}
+                    {c.relevantUntil && (
+                      <span className="text-[10px] text-muted-foreground ml-1">(until {c.relevantUntil})</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingFeedback}
+                    onClick={() => void removeLifeClue(c.clue)}
+                    title="Remove this note"
+                    className="text-muted-foreground hover:text-destructive shrink-0 p-0.5 rounded"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </li>
+              ))}
+            </ul>
           </div>
-          <ul className="space-y-1">
-            {profile.lifeClues.slice(0, isCompact ? 3 : 6).map((c, i) => (
-              <li key={i} className="text-[11px] leading-snug">
-                <span className="font-semibold text-foreground">{c.clue}</span>
-                <span className="text-muted-foreground"> — {c.evidence}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Buying DNA & Sales Tips */}
       <div className={`grid gap-2 ${isCompact ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2'}`}>

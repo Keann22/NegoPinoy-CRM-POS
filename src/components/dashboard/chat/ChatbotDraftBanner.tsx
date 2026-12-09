@@ -61,8 +61,9 @@ export function ChatbotDraftBanner({
   );
 
   const buyerChips = Object.entries(sessionInfo?.buyerNeeds || {})
-    .filter(([k, v]) => k !== 'notes' && Boolean(v))
+    .filter(([k, v]) => k !== 'notes' && k !== 'lifeNotes' && Boolean(v))
     .map(([k, v]) => `${k}: ${String(v)}`);
+  const lifeNoteChips = (sessionInfo?.buyerNeeds?.lifeNotes || []).slice(0, 2);
 
   const handleCopy = async () => {
     if (!draft) return;
@@ -124,6 +125,16 @@ export function ChatbotDraftBanner({
           {buyerChips.slice(0, 4).map((c) => (
             <Badge key={c} variant="outline" className="text-[10px] bg-background">
               {c}
+            </Badge>
+          ))}
+          {lifeNoteChips.map((n, i) => (
+            <Badge
+              key={`ln-${i}`}
+              variant="outline"
+              className="text-[10px] bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-200 max-w-[220px] truncate"
+              title={n.clue}
+            >
+              {n.kind ? `${n.kind}: ` : ''}{n.clue}
             </Badge>
           ))}
         </div>

@@ -226,6 +226,20 @@ export function ChatbotShadowQueuePanel({
                     </div>
                   )}
 
+                  {/* Life Notes Captured */}
+                  {r.buyerNeedsSnapshot?.lifeNotes && r.buyerNeedsSnapshot.lifeNotes.length > 0 && (
+                    <div className="p-2 rounded-xl bg-amber-500/5 border border-amber-500/20 text-[11px] flex flex-wrap items-center gap-1.5">
+                      <span className="font-bold uppercase text-[10px] text-amber-700 dark:text-amber-300">
+                        Life Notes:
+                      </span>
+                      {r.buyerNeedsSnapshot.lifeNotes.map((n, idx) => (
+                        <Badge key={idx} variant="outline" className="text-[10px] bg-background">
+                          {n.kind ? `${n.kind}: ` : ''}{n.clue}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+
                   {/* Order Intake Draft */}
                   {r.orderDraft && r.orderDraft.items.length > 0 && (
                     <div className="p-2.5 rounded-xl bg-amber-500/5 border border-amber-500/20 text-xs flex items-center justify-between gap-2">

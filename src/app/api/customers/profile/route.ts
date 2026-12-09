@@ -6,6 +6,7 @@ import {
   generateCustomerProfile,
   getCustomerProfile,
   listCustomerProfiles,
+  removeProfileLifeClue,
   saveProfileFeedback,
 } from '@/lib/services/customers/customer-profile-service';
 import { getTaskCaller } from '@/lib/services/staff-tasks/task-caller';
@@ -94,11 +95,24 @@ export async function PATCH(req: Request) {
     if (!caller) return NextResponse.json({ error: 'Not allowed' }, { status: 403 });
 
     const body = (await req.json()) as {
+      action?: string;
       customerId?: string;
+      clue?: string;
       verdict?: StaffProfileVerdict;
       personaType?: PersonaType;
       correctionNote?: string | null;
     };
+
+    if (body.action === 'remove_life_clue') {
+      if (!body.customerId || !body.clue) {
+        return NextResponse.json(
+          { error: 'customerId and clue are required' },
+          { status: 400 }
+        );
+      }
+      const profile = await removeProfileLifeClue(supabase, body.customerId, body.clue);
+      return NextResponse.json({ profile });
+    }
 
     if (!body.customerId || !body.verdict) {
       return NextResponse.json(

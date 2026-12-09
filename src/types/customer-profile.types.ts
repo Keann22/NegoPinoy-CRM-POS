@@ -23,9 +23,21 @@ export type PriceTier = 'budget' | 'mid' | 'premium' | 'mixed';
 
 export type StaffProfileVerdict = 'accurate' | 'needs_fix';
 
+export type LifeClueKind =
+  | 'negosyo'
+  | 'family'
+  | 'occasion'
+  | 'home'
+  | 'budget'
+  | 'gentle_care';
+
 export interface CustomerLifeClue {
   clue: string;
   evidence: string;
+  kind?: LifeClueKind;
+  source?: 'persona' | 'chatbot' | 'staff';
+  notedAt?: string;
+  relevantUntil?: string | null;
 }
 
 export interface UnboughtInquiry {

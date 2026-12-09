@@ -13,6 +13,7 @@ import type {
   UnboughtInquiry,
 } from '@/types';
 import { analyzeCustomerPersona } from './customer-profile-ai';
+import { filterActiveLifeClues, mergeLifeClues } from '@/lib/services/chatbot/chatbot-life-notes';
 import {
   buildCustomerProfileContext,
   CustomerProfileError,
@@ -205,7 +206,7 @@ export async function generateCustomerProfile(
 
   const { data: existingRow } = await supabase
     .from('customer_profiles')
-    .select('persona_type, staff_verdict, staff_correction_note')
+    .select('persona_type, staff_verdict, staff_correction_note, life_clues')
     .eq('customer_id', ctx.customer.id)
     .maybeSingle();
 
@@ -218,6 +219,12 @@ export async function generateCustomerProfile(
       : undefined;
 
   const analyzed = await analyzeCustomerPersona(ctx, existingCorrection);
+  const existingLiveClues = Array.isArray(existingRow?.life_clues)
+    ? filterActiveLifeClues(existingRow.life_clues as CustomerLifeClue[]).filter(
+        (c) => c.source === 'chatbot' || c.source === 'staff'
+      )
+    : [];
+  const mergedLifeClues = mergeLifeClues(existingLiveClues, analyzed.lifeClues, { maxItems: 8 });
   const nowIso = new Date().toISOString();
 
   const upsertData = {
@@ -229,7 +236,7 @@ export async function generateCustomerProfile(
     confidence: analyzed.confidence,
     interests: analyzed.interests,
     unbought_inquiries: analyzed.unboughtInquiries,
-    life_clues: analyzed.lifeClues,
+    life_clues: mergedLifeClues,
     objections_and_pain_points: analyzed.objectionsAndPainPoints,
     buying_style: analyzed.buyingStyle,
     sales_tips: analyzed.salesTips,
@@ -318,4 +325,33 @@ export async function saveProfileFeedback(
     .single();
   if (error) throw error;
   return toCustomerProfile(data as DbProfileRow);
+}
+
+export async function removeProfileLifeClue(
+  supabase: SupabaseClient,
+  customerId: string,
+  clueText: string
+): Promise<CustomerProfile> {
+  if (!customerId) throw new CustomerProfileError('customerId is required');
+  const target = clueText.trim();
+  if (!target) throw new CustomerProfileError('clue is required');
+
+  const { data: row, error: readErr } = await supabase
+    .from('customer_profiles')
+    .select('life_clues')
+    .eq('customer_id', customerId)
+    .single();
+  if (readErr) throw readErr;
+
+  const current = Array.isArray(row?.life_clues) ? (row.life_clues as CustomerLifeClue[]) : [];
+  const next = current.filter((c) => String(c.clue || '').trim() !== target);
+
+  const { data: updated, error: updErr } = await supabase
+    .from('customer_profiles')
+    .update({ life_clues: next, updated_at: new Date().toISOString() })
+    .eq('customer_id', customerId)
+    .select('*')
+    .single();
+  if (updErr) throw updErr;
+  return toCustomerProfile(updated as DbProfileRow);
 }

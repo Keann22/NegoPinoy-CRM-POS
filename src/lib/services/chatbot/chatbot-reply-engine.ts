@@ -4,13 +4,16 @@ import type {
   ChatbotTopic,
   CopilotHandoffInstruction,
   CopilotHandoffIntent,
+  CustomerLifeClue,
   MetaTransferReason,
   OrderIntakeDraft,
   RecommendedPick,
 } from '@/types';
+import { phtToday } from '@/lib/shipping/ship-hold-rules';
 import { stripDataUri } from '@/lib/services/product-image-embedding-service';
 import { callColabChatJson, isColabLlmEnabled } from '@/lib/ai/colab-llm';
 import { ChatbotError } from './chatbot-knowledge-service';
+import { mergeBuyerNeeds, parseDetectedLifeNotes } from './chatbot-life-notes';
 import { mergeOrderIntakeDraft } from './chatbot-order-intake';
 import { buildChatbotPrompt } from './chatbot-persona-prompt';
 import {
@@ -29,6 +32,7 @@ export interface GeneratedChatbotReply {
   aiReasoning: string;
   draftReply: string;
   buyerNeeds: BuyerNeedsMemory;
+  detectedLifeNotes: CustomerLifeClue[];
   recommendedPicks: RecommendedPick[];
   orderDraft: OrderIntakeDraft | null;
   copilotHandoff: CopilotHandoffInstruction;
@@ -115,28 +119,7 @@ async function resolveInlineImage(
   return loadInlineImageFromUrl(attachmentUrl, 8000);
 }
 
-export function mergeBuyerNeeds(
-  prev: BuyerNeedsMemory,
-  rawUpdate: Record<string, unknown> | null | undefined
-): BuyerNeedsMemory {
-  if (!rawUpdate || typeof rawUpdate !== 'object') return prev;
-  const pickStr = (k: keyof BuyerNeedsMemory, max = 80) => {
-    const v = rawUpdate[k];
-    if (typeof v === 'string' && v.trim() && v.trim().toLowerCase() !== 'null') {
-      return v.trim().slice(0, max);
-    }
-    return prev[k] ?? null;
-  };
-  return {
-    useCase: pickStr('useCase'),
-    householdSize: pickStr('householdSize'),
-    stoveType: pickStr('stoveType'),
-    budgetRange: pickStr('budgetRange'),
-    paymentPreference: pickStr('paymentPreference'),
-    recipientType: pickStr('recipientType'),
-    notes: pickStr('notes', 200),
-  };
-}
+export { mergeBuyerNeeds };
 
 export async function generateChatbotReply(input: {
   settings: ChatbotSettings;
@@ -267,6 +250,7 @@ export async function generateChatbotReply(input: {
       aiReasoning: 'Gemini returned an empty response.',
       draftReply: 'Hello po! Sandali lang po, ipapasa ko lang sa aming sales team para ma-assist kayo nang maayos. Salamat po!',
       buyerNeeds: input.prevBuyerNeeds,
+      detectedLifeNotes: [],
       recommendedPicks: [],
       orderDraft: input.prevOrderDraft,
       copilotHandoff: DEFAULT_HANDOFF,
@@ -294,9 +278,14 @@ export async function generateChatbotReply(input: {
     escalationReason = escalationReason || 'Payment completed transfer — route to payment verification / Sales Copilot.';
   }
 
+  const detectedLifeNotes = parseDetectedLifeNotes(parsed.life_notes_detected, {
+    todayPht: phtToday(),
+    source: 'chatbot',
+  });
   const buyerNeeds = mergeBuyerNeeds(
     input.prevBuyerNeeds,
-    parsed.buyer_needs_update as Record<string, unknown> | undefined
+    parsed.buyer_needs_update as Record<string, unknown> | undefined,
+    detectedLifeNotes
   );
 
   const productMap = new Map(input.context.matchedProducts.map((p) => [p.productId, p]));
@@ -387,6 +376,7 @@ export async function generateChatbotReply(input: {
     aiReasoning: String(parsed.ai_reasoning || 'Generated using Wais na Nanay persona.'),
     draftReply: guarded.draftReply,
     buyerNeeds,
+    detectedLifeNotes,
     recommendedPicks,
     orderDraft,
     copilotHandoff,

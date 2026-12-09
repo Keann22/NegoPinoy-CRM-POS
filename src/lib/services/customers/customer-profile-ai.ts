@@ -8,6 +8,7 @@ import type {
   UnboughtInquiry,
 } from '@/types';
 import type { CustomerProfileContext } from './customer-profile-context';
+import { parseDetectedLifeNotes } from '@/lib/services/chatbot/chatbot-life-notes';
 
 export interface AnalyzedPersonaResult {
   personaType: PersonaType;
@@ -97,7 +98,7 @@ Return ONLY valid JSON with keys:
   "confidence": 0.0 to 1.0,
   "interests": ["up to 6 product categories/topics they care about"],
   "unbought_inquiries": [{"item": "name", "context": "what they asked", "wasOutOfStock": false}],
-  "life_clues": [{"clue": "e.g. Has a catering/eatery business", "evidence": "short direct clue from chat or order"}],
+  "life_clues": [{"kind": "negosyo|family|occasion|home|budget|gentle_care", "clue": "Privacy-safe buying-relevant takeaway ONLY (e.g. Has a catering/eatery business, Prefers oil-free cooking). NEVER store raw medical diagnoses, hospital details, marital disputes, or debt gossip.", "evidence": "short safe clue from chat or order", "relevant_until": "YYYY-MM-DD for time-bound occasions/emergencies, or null if ongoing"}],
   "objections_and_pain_points": ["e.g. Sensitive to shipping fee, prefers COD, waits for 15th payday"],
   "buying_style": {
     "payment_preference": "e.g. Lay-away / Hulugan via GCash",
@@ -313,16 +314,7 @@ export async function analyzeCustomerPersona(
       Array.isArray(arr) ? arr.map((x) => String(x || '').trim()).filter(Boolean).slice(0, max) : [];
 
     const lifeClues: CustomerLifeClue[] = Array.isArray(parsed.life_clues)
-      ? parsed.life_clues
-          .map((x) => {
-            if (!x || typeof x !== 'object') return null;
-            const o = x as Record<string, unknown>;
-            const clue = String(o.clue || '').trim();
-            const evidence = String(o.evidence || '').trim();
-            return clue ? { clue, evidence: evidence || 'Observed in orders/chat' } : null;
-          })
-          .filter((x): x is CustomerLifeClue => Boolean(x))
-          .slice(0, 6)
+      ? parseDetectedLifeNotes(parsed.life_clues, { source: 'persona', maxItems: 6 })
       : fallback.lifeClues;
 
     const unboughtInquiries: UnboughtInquiry[] = Array.isArray(parsed.unbought_inquiries)

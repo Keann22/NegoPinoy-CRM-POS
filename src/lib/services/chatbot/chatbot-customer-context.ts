@@ -1,5 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { CustomerLifeClue } from '@/types';
 import { phtToday } from '@/lib/shipping/ship-hold-rules';
+import { filterActiveLifeClues, formatLifeClueForPrompt } from './chatbot-life-notes';
 
 /** The linked customer's profile and open orders for the inquiry chatbot (split from chatbot-retrieval-service.ts). */
 const SPX_DEFAULT_RIDER_RE = /kuya wag nyo po sabihin/i;
@@ -132,10 +134,19 @@ export async function loadCustomerContext(
     ? profileRes.data.buying_style
     : {}) as Record<string, unknown>;
   const rawClues = Array.isArray(profileRes.data?.life_clues) ? profileRes.data.life_clues : [];
-  const lifeClues = rawClues
-    .map((c) => (c && typeof c === 'object' ? String((c as Record<string, unknown>).clue || '').trim() : String(c || '').trim()))
-    .filter(Boolean)
-    .slice(0, 4);
+  const normalizedClues: CustomerLifeClue[] = rawClues
+    .map((c): CustomerLifeClue | null => {
+      if (c && typeof c === 'object') {
+        const obj = c as CustomerLifeClue;
+        return obj.clue && String(obj.clue).trim() ? obj : null;
+      }
+      const text = String(c || '').trim();
+      return text ? { clue: text, evidence: '' } : null;
+    })
+    .filter((c): c is CustomerLifeClue => Boolean(c));
+  const lifeClues = filterActiveLifeClues(normalizedClues, today)
+    .map(formatLifeClueForPrompt)
+    .slice(0, 6);
   const rawUnbought = Array.isArray(profileRes.data?.unbought_inquiries) ? profileRes.data.unbought_inquiries : [];
   const unboughtInquiries = rawUnbought
     .map((u) => (u && typeof u === 'object' ? String((u as Record<string, unknown>).item || '').trim() : String(u || '').trim()))

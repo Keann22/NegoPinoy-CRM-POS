@@ -121,6 +121,7 @@ export async function POST(req: Request) {
       matchedFaqs: context.matchedFaqs,
       customerSummary,
       hasOverdueLayaway: Boolean(context.customer?.hasOverdueLayaway),
+      detectedLifeNotes: generated.detectedLifeNotes,
     };
 
     return NextResponse.json(result);

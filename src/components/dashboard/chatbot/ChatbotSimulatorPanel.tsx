@@ -43,6 +43,8 @@ const PRESET_TESTS = [
   { label: 'Vague Gift Need', text: 'Ano po magandang set ng kaldero pang-regalo sa nanay ko?' },
   { label: 'Rice Barrel Size', text: 'May rice barrel po ba kayo? Maliit lang kusina namin eh.' },
   { label: 'Order Status', text: 'Nasaan na po yung order ko?' },
+  { label: 'Life Moment (Negosyo)', text: 'Kaya ako tumitingin-tingin, magbubukas kasi ako ng maliit na karinderya sa Lunes.' },
+  { label: 'Sensitive / Healthy', text: 'Gusto ko po sana ng steamer o air fryer, bawal na kasi sa mantika dahil may diabetes si tatay.' },
 ];
 
 export function ChatbotSimulatorPanel({ onSaveFaq }: Props) {

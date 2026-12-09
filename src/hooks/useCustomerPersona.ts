@@ -131,6 +131,36 @@ export function useCustomerPersona({ customerId, psid }: UseCustomerPersonaParam
     [profile?.customerId, customerId]
   );
 
+  const removeLifeClue = useCallback(
+    async (clue: string) => {
+      const targetCustomerId = profile?.customerId || customerId;
+      if (!targetCustomerId) return false;
+      setSavingFeedback(true);
+      setError(null);
+      try {
+        const res = await fetch('/api/customers/profile', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'remove_life_clue',
+            customerId: targetCustomerId,
+            clue,
+          }),
+        });
+        const data = (await res.json()) as { profile?: CustomerProfile; error?: string };
+        if (!res.ok) throw new Error(data.error || 'Could not remove life clue');
+        if (data.profile) setProfile(data.profile);
+        return true;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not remove life clue');
+        return false;
+      } finally {
+        setSavingFeedback(false);
+      }
+    },
+    [profile?.customerId, customerId]
+  );
+
   return {
     profile,
     meta,
@@ -140,6 +170,7 @@ export function useCustomerPersona({ customerId, psid }: UseCustomerPersonaParam
     error,
     generate,
     submitFeedback,
+    removeLifeClue,
     reload,
   };
 }
