@@ -19,6 +19,8 @@ import {
     type OrderDialogEditItem,
     type OrderDialogEditOrder,
 } from "./orders/order-dialog-submit";
+import { mergeEditOrderItemsWithPrefill } from "./orders/apply-order-prefill";
+import type { OrderDialogPrefill } from "@/types/order-prefill.types";
 
 type UseOrderDialogProps = {
     mode: 'create' | 'edit';
@@ -27,6 +29,9 @@ type UseOrderDialogProps = {
     open?: boolean;
     onOpenChange?: (open: boolean) => void;
     onOrderAdded?: () => void;
+    onOrderCreated?: (orderId: string, values: OrderFormValues) => void | Promise<void>;
+    onOrderSaved?: (orderId: string, values: OrderFormValues) => void | Promise<void>;
+    prefill?: OrderDialogPrefill | null;
 };
 
 export function useOrderDialog(props: UseOrderDialogProps) {
@@ -45,7 +50,8 @@ export function useOrderDialog(props: UseOrderDialogProps) {
     const [addProductOpen, setAddProductOpen] = useState(false);
 
     const [internalOpen, setInternalOpen] = useState(false);
-    const dialogOpen = isEditing ? (props.open ?? false) : internalOpen;
+    const isControlled = props.open !== undefined;
+    const dialogOpen = isControlled ? Boolean(props.open) : internalOpen;
 
     const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
     // "To follow" items: added from earlier orders (new order) / ticked when removed (edit).
@@ -110,7 +116,7 @@ export function useOrderDialog(props: UseOrderDialogProps) {
             requestedPriceListIds.current.clear();
         }
 
-        if (isEditing && props.onOpenChange) {
+        if (isControlled && props.onOpenChange) {
             props.onOpenChange(isOpen);
         } else {
             setInternalOpen(isOpen);
@@ -118,14 +124,44 @@ export function useOrderDialog(props: UseOrderDialogProps) {
     };
 
     useEffect(() => {
+        if (!isEditing && dialogOpen && props.prefill) {
+            const p = props.prefill;
+            form.reset({
+                customerId: p.customer?.id || '',
+                orderDate: new Date(),
+                orderItems: (p.items || [])
+                    .filter((i) => i.op !== 'remove' && Boolean(i.productId))
+                    .map((i) => ({
+                        productId: i.productId,
+                        productName: i.productName,
+                        quantity: Math.max(1, i.quantity),
+                        costPriceAtSale: i.costPriceAtSale,
+                        sellingPriceAtSale: i.sellingPriceAtSale,
+                        discount: 0,
+                        priceType: i.priceType,
+                    })),
+                paymentType: p.paymentType || 'COD',
+                orderStatus: 'Processing',
+                amountPaid: 0,
+                shippingDetails: p.shippingDetails || '',
+                includeInsurance: true,
+                applyOverpayment: false,
+                platformFees: 0,
+                proofOfPayment: [],
+                isInstallmentFirstTimer: Boolean(p.isInstallmentFirstTimer),
+            });
+            setSelectedCustomer(p.customer ?? null);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isEditing, dialogOpen, props.prefill]);
+
+    useEffect(() => {
         if (isEditing && props.open && props.order && props.orderItems) {
             const order = props.order;
             const initialOrderItems = props.orderItems;
-
-            form.reset({
-                customerId: order.customerId,
-                orderDate: new Date(order.orderDate),
-                orderItems: initialOrderItems.map((item) => ({
+            const mergedItems = props.prefill
+                ? mergeEditOrderItemsWithPrefill(initialOrderItems, props.prefill)
+                : initialOrderItems.map((item) => ({
                     productId: item.productId,
                     productName: item.productName || "Unknown",
                     quantity: item.quantity,
@@ -135,7 +171,12 @@ export function useOrderDialog(props: UseOrderDialogProps) {
                     priceType: (item.priceType ?? null) as OrderFormValues['orderItems'][number]['priceType'],
                     priceOverrideReason: item.priceOverrideReason ?? null,
                     priceOverrideBy: item.priceOverrideBy ?? null,
-                })),
+                }));
+
+            form.reset({
+                customerId: order.customerId,
+                orderDate: new Date(order.orderDate),
+                orderItems: mergedItems,
                 paymentType: order.paymentType as OrderFormValues['paymentType'],
                 installmentMonths: order.installmentMonths || undefined,
                 monthlyPayment: order.monthlyPayment || undefined,
@@ -167,7 +208,7 @@ export function useOrderDialog(props: UseOrderDialogProps) {
                 .catch(() => setCarried({ creditApplied: 0, shippingFee: 0, amountPaid: 0, oldTotal: 0 }));
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [isEditing && props.open, props.order, props.orderItems, form, supabase]);
+    }, [isEditing && props.open, props.order, props.orderItems, props.prefill, form, supabase]);
 
     const [variantSelectionProduct, setVariantSelectionProduct] = useState<Product | null>(null);
     const [variantSelectionOptions, setVariantSelectionOptions] = useState<VariantOption[]>([]);
@@ -278,6 +319,7 @@ export function useOrderDialog(props: UseOrderDialogProps) {
                 toFollow,
                 toast,
                 closeDialog: () => props.onOpenChange?.(false),
+                onOrderSaved: props.onOrderSaved,
             });
         } else {
             await submitCreateOrder({
@@ -293,6 +335,7 @@ export function useOrderDialog(props: UseOrderDialogProps) {
                 toast,
                 closeDialog: () => handleOpenChange(false),
                 onOrderAdded: props.mode === 'create' ? props.onOrderAdded : undefined,
+                onOrderCreated: props.mode === 'create' ? props.onOrderCreated : undefined,
                 pushRoute: (url) => router.push(url),
             });
         }

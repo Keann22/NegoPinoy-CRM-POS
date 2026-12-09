@@ -33,7 +33,7 @@ export function DashboardAiChecksTab({ isManagement }: { isManagement: boolean }
             Messenger AI Checks ({actions.length})
           </h2>
           <p className="text-xs text-muted-foreground">
-            Urgent checks come first. Handle each one in the CRM, then tap Done — AI is right or Done — AI is wrong. Payment proofs can be applied from the card.
+            Urgent checks come first. Handle each one in the CRM, then tap Done — AI is right or Done — AI is wrong. Payment proofs open the order&apos;s Log Payment form pre-filled.
           </p>
         </div>
         <div className="flex items-center gap-2">

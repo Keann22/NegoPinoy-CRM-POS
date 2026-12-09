@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import {
   evaluateCopilotUrgency,
   isActionUrgentEligibleType,
+  queueFilterKeyOf,
+  ruleTypeForAction,
   sortByCopilotUrgency,
 } from '../../src/lib/messenger-ai/urgency';
 import type {
@@ -33,12 +35,12 @@ let seq = 0;
 function card(
   actionType: MessengerAiActionType,
   payload: CopilotActionPayload,
-  opts: { confidence?: number; orders?: CopilotOpenOrderOption[]; createdAt?: string } = {}
+  opts: { confidence?: number; orders?: CopilotOpenOrderOption[]; createdAt?: string; chatExcerpt?: string } = {}
 ): MessengerAiAction {
   seq += 1;
   return {
     id: `a${seq}`, psid: 'psid-test', customerId: null, customerName: 'Juan', orderId: null,
-    sourceLogIds: [], chatExcerpt: 'test', attachmentUrl: null, actionType, executionMode: 'stage_confirm',
+    sourceLogIds: [], chatExcerpt: opts.chatExcerpt ?? 'test', attachmentUrl: null, actionType, executionMode: 'stage_confirm',
     confidence: opts.confidence ?? 0.9, ambiguousOrder: false, aiReasoning: '', summaryTaglish: '',
     draftReply: null, beforeSnapshot: {}, proposedPayload: payload, finalPayload: null,
     openOrdersSnapshot: opts.orders ?? [], status: 'pending_confirm', assigneeIds: [], assigneeName: null,
@@ -111,11 +113,19 @@ check('Cancel: low confidence on Processing is not urgent', () => {
 });
 
 // order_edit_items: new order
-check('New order: 80%+ with items is urgent', () => {
-  assert.equal(reasonOf(card('order_edit_items', edit(null, true), { confidence: 0.8 })), 'Hot new order to encode');
+check('New order: confirmed with name, phone, address and items is urgent', () => {
+  assert.equal(
+    reasonOf(
+      card('order_edit_items', edit(null, true), {
+        confidence: 0.8,
+        chatExcerpt: 'Cge kuha ako\n09171234567\nBrgy San Jose, Quezon City',
+      })
+    ),
+    'Confirmed order with details'
+  );
 });
-check('New order: below 80% is not urgent', () => {
-  assert.equal(isUrgent(card('order_edit_items', edit(null, true), { confidence: 0.79 })), false);
+check('New order: missing details is not urgent even at high confidence', () => {
+  assert.equal(isUrgent(card('order_edit_items', edit(null, true), { confidence: 0.95 })), false);
 });
 check('New order: no items is not urgent', () => {
   assert.equal(isUrgent(card('order_edit_items', edit(null, true, 0), { confidence: 0.95 })), false);
@@ -189,7 +199,9 @@ check('Bus, promise, waiting reply and notes are never urgent', () => {
 check('Sort: receiver warning > payment > new order > hold > damage > non-urgent payment > newest', () => {
   const recv = card('payment_proof', payment(500, false), { confidence: 0.3 });
   const pay = card('payment_proof', payment(500));
-  const newOrder = card('order_edit_items', edit(null, true));
+  const newOrder = card('order_edit_items', edit(null, true), {
+    chatExcerpt: 'Cge kuha ako\n09171234567\nBrgy San Jose, Quezon City',
+  });
   const holdCard = card('order_hold_or_reschedule', hold('o1'), { orders: [order('o1', 'Packed')] });
   const dmg = card('damage_or_complaint', damage);
   const lowPay = card('payment_proof', payment(0));
@@ -197,6 +209,20 @@ check('Sort: receiver warning > payment > new order > hold > damage > non-urgent
   const newerNote = card('delivery_or_order_note', { kind: 'delivery_or_order_note', orderId: 'o1', deliveryNote: 'y' }, { createdAt: '2026-12-03T00:00:00.000Z' });
   const sorted = sortByCopilotUrgency([olderNote, dmg, lowPay, newerNote, holdCard, newOrder, pay, recv]);
   assert.deepEqual(sorted.map((a) => a.id), [recv, pay, newOrder, holdCard, dmg, lowPay, newerNote, olderNote].map((a) => a.id));
+});
+
+check('ruleTypeForAction splits order_create from order_edit_items', () => {
+  assert.equal(ruleTypeForAction(card('order_edit_items', edit(null, true))), 'order_create');
+  assert.equal(ruleTypeForAction(card('order_edit_items', edit(null, false))), 'order_create');
+  assert.equal(ruleTypeForAction(card('order_edit_items', edit('o1', false))), 'order_edit_items');
+  assert.equal(ruleTypeForAction(card('payment_proof', payment(500))), 'payment_proof');
+  assert.equal(isActionUrgentEligibleType('order_create'), true);
+});
+
+check('queueFilterKeyOf separates order_create into new_orders', () => {
+  assert.equal(queueFilterKeyOf('order_create'), 'new_orders');
+  assert.equal(queueFilterKeyOf('order_edit_items'), 'edits');
+  assert.equal(queueFilterKeyOf('payment_proof'), 'payments');
 });
 
 console.log(`\n${passed} urgency checks passed.`);

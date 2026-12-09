@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { useRoleCheck } from '@/hooks/useRoleCheck';
+import { notifyMessengerAiChanged } from '@/hooks/useMessengerAiActions';
 import { useToast } from '@/hooks/use-toast';
 import { useSupabase } from '@/lib/supabase/hooks';
 import { cn } from '@/lib/utils';
@@ -27,6 +28,7 @@ interface CancelOrderDialogProps {
   onOpenChange: (open: boolean) => void;
   source?: string;
   defaultReason?: string;
+  copilotActionId?: string | null;
   onCancelled?: (result: { cancelled: boolean; requiresOwnerApproval?: boolean }) => void;
 }
 
@@ -53,6 +55,7 @@ export function CancelOrderDialog({
   onOpenChange,
   source = 'app',
   defaultReason = '',
+  copilotActionId,
   onCancelled,
 }: CancelOrderDialogProps) {
   const supabase = useSupabase();
@@ -132,6 +135,25 @@ export function CancelOrderDialog({
 
       window.dispatchEvent(new Event('staff-tasks-changed'));
       window.dispatchEvent(new Event('ship-holds-changed'));
+      if (copilotActionId) {
+        await fetch('/api/messenger-ai/review', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            actionId: copilotActionId,
+            verdict: 'correct',
+            appliedVia: 'form',
+            finalPayload: { kind: 'order_cancel', orderId: order.id, reason: reason.trim() },
+            formResult: {
+              orderId: order.id,
+              summary: data.requiresOwnerApproval
+                ? `Cancel request sent to owners for ${shortId} via form`
+                : `Cancelled ${shortId} via form`,
+            },
+          }),
+        }).catch(() => undefined);
+        notifyMessengerAiChanged();
+      }
 
       toast({
         title: data.requiresOwnerApproval ? 'Sent to Owners' : 'Order Cancelled',

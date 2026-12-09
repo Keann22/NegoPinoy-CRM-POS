@@ -389,7 +389,11 @@ export function LogPaymentDialog(props: LogPaymentDialogProps) {
                   selectedMethod={selectedMethod}
                   copilotPhotoUrl={copilot.activeCard?.attachmentUrl ?? null}
                   existingProofUrl={existingProofUrl}
-                  onUseCopilotPhoto={() => form.setValue('existingProofUrl', copilot.activeCard?.attachmentUrl ?? null)}
+                  onUseCopilotPhoto={() => {
+                    form.setValue('existingProofUrl', copilot.activeCard?.attachmentUrl ?? null);
+                    form.setValue('proofOfPayment', []);
+                    form.clearErrors('proofOfPayment');
+                  }}
                   onClearCopilotPhoto={() => form.setValue('existingProofUrl', null)}
                 />
               )}

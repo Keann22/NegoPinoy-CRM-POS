@@ -200,7 +200,7 @@ export function OrderLeftPanel({
           <FormItem className="space-y-3">
             <FormLabel>Payment Type</FormLabel>
             <FormControl>
-              <RadioGroup onValueChange={field.onChange} defaultValue={field.value} className="flex flex-col space-y-1">
+              <RadioGroup onValueChange={field.onChange} value={field.value} className="flex flex-col space-y-1">
                 {['Full Payment', 'Lay-away', 'Installment', 'COD', 'Pending'].map((pt) => (
                   <FormItem key={pt} className="flex items-center space-x-3 space-y-0">
                     <FormControl><RadioGroupItem value={pt} /></FormControl>

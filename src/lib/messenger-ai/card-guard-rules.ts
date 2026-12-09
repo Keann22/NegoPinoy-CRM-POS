@@ -6,7 +6,9 @@
  * wrong variant, missing items, wrong payment type or the wrong order. These helpers decide
  * duplicates, "too late" and the cheap mismatch checks; the DB side is copilot-card-guard.ts.
  */
-import type { CopilotActionPayload, CopilotOpenOrderOption, MessengerAiActionType } from '@/types';
+import type { CopilotActionPayload, CopilotOpenOrderOption, MessengerAiActionType, PaymentProofPayload } from '@/types';
+import { isOwnPhoneNumberRef } from '@/lib/services/payments/payment-ref-utils';
+import { shortOrderId } from '@/lib/shipping/ship-hold-rules';
 
 /** Order already left with the courier: a hold or delivery change can't reach it any more. */
 export const TOO_LATE_STATUSES = ['Shipped', 'Delivered', 'Completed', 'Payment Received (COD)'];
@@ -173,4 +175,81 @@ export function isFuturePaymentPromiseText(text: string): boolean {
   if (!trimmed) return false;
   if (COMPLETED_PAYMENT_RE.test(trimmed)) return false;
   return FUTURE_PAYMENT_INTENT_RE.test(trimmed);
+}
+
+export interface GuardPaymentRow {
+  orderId: string;
+  amount: number;
+  referenceNumber?: string | null;
+  transferId?: string | null;
+  transferAmount?: number | null;
+  createdAt: string;
+  isStaff: boolean;
+}
+
+/**
+ * Pure payment_proof Card Guard matcher:
+ * 1) Matching reference number (>= 8 digits) alone closes the card (even if split across orders).
+ * 2) Payments sharing one transfer_id are summed against the card's totalAmount (±₱1).
+ * 3) Single non-transfer payment of matching amount (±₱1) on customer's order closes the card.
+ */
+export function matchPaymentCardHandled(
+  payload: PaymentProofPayload,
+  sinceMs: number,
+  payments: GuardPaymentRow[],
+  custOrderIds: Set<string>
+): string | null {
+  const ref = digitsOnly(payload.referenceNumber);
+  const validRef = ref.length >= 8 && !isOwnPhoneNumberRef(ref);
+
+  const totalAmt = Number(payload.totalAmount || 0);
+
+  if (validRef) {
+    const refMatches = payments.filter((pay) => {
+      if (!pay.isStaff) return false;
+      const payRef = digitsOnly(pay.referenceNumber);
+      if (payRef.length < 8) return false;
+      if (ref.slice(-9) === payRef.slice(-9)) return true;
+      return ref.length >= 13 && payRef.startsWith(ref.slice(0, 11));
+    });
+    if (refMatches.length > 0) {
+      const refSum = refMatches.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+      if (totalAmt <= 0 || refSum >= totalAmt - 1) {
+        return `ref ${ref.slice(-6)} already logged on ${shortOrderId(refMatches[0].orderId)}`;
+      }
+      // Partial amount logged for this reference: leave open so "Add the rest" can finish it.
+      return null;
+    }
+  }
+
+  const customerStaffRecent = payments.filter((pay) => {
+    if (!pay.isStaff || new Date(pay.createdAt).getTime() < sinceMs) return false;
+    if (!custOrderIds.has(pay.orderId) && pay.orderId !== payload.orderId) return false;
+    if (validRef) {
+      const payRef = digitsOnly(pay.referenceNumber);
+      if (payRef.length >= 8 && ref.slice(-9) !== payRef.slice(-9)) return false;
+    }
+    return true;
+  });
+
+  if (totalAmt > 0) {
+    const byTransfer = new Map<string, { sum: number; count: number; transferAmount: number }>();
+    for (const pay of customerStaffRecent) {
+      if (!pay.transferId) continue;
+      const prev = byTransfer.get(pay.transferId) ?? { sum: 0, count: 0, transferAmount: Number(pay.transferAmount || 0) };
+      prev.sum += Number(pay.amount || 0);
+      prev.count += 1;
+      if (pay.transferAmount) prev.transferAmount = Number(pay.transferAmount);
+      byTransfer.set(pay.transferId, prev);
+    }
+    for (const grp of byTransfer.values()) {
+      if (Math.abs(grp.sum - totalAmt) <= 1 || (grp.transferAmount > 0 && Math.abs(grp.transferAmount - totalAmt) <= 1)) {
+        return `₱${totalAmt.toLocaleString('en-PH')} transfer already logged across ${grp.count} order(s)`;
+      }
+    }
+  }
+
+  const amounts = [totalAmt, ...(payload.shares || []).map((s) => Number(s.amount || 0))].filter((x) => x > 0);
+  const hit = customerStaffRecent.find((pay) => amounts.some((x) => Math.abs(x - Number(pay.amount || 0)) <= 1));
+  return hit ? `₱${Number(hit.amount).toLocaleString('en-PH')} already logged on ${shortOrderId(hit.orderId)}` : null;
 }

@@ -71,7 +71,7 @@ export function MessengerAiCheckPopup() {
             </DialogTitle>
             <DialogDescription className="text-xs sm:text-sm break-words">
               The AI spotted these in Messenger and they need attention now. Handle each one in the CRM, then tap{' '}
-              <b>Done — AI is right</b> or <b>Done — AI is wrong</b>. Payment proofs can be applied from the card.
+              <b>Done — AI is right</b> or <b>Done — AI is wrong</b>. Payment proofs open the order&apos;s Log Payment form pre-filled.
               {remaining > 0 ? ` Showing the top ${visibleActions.length}.` : ''}
             </DialogDescription>
           </DialogHeader>

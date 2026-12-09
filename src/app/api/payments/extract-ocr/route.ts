@@ -113,7 +113,7 @@ export async function POST(request: Request) {
 
       return NextResponse.json({
         success: true,
-        referenceNumber,
+        referenceNumber: effectiveRef,
         ocrAmount: scanned.ocrAmount,
         ocrPaymentDate: scanned.ocrPaymentDate,
         ocrPaymentTime: scanned.ocrPaymentTime,

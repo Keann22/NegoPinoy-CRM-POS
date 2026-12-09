@@ -3,14 +3,30 @@
  * Pure (no DB, no LLM): used by the server queue filter, the pop-up, the badge and the cards.
  * Rules are owner-confirmed (2026-12-04, handover D5/D6); there is no time-based expiry.
  */
-import type { CopilotOpenOrderOption, MessengerAiAction, MessengerAiActionType } from '@/types';
+import { hasConfirmedOrderDetails } from '@/lib/messenger-ai/new-order-rules';
+import type { CopilotActionPayload, CopilotOpenOrderOption, MessengerAiAction, MessengerAiActionType } from '@/types';
 
-export type CopilotQueueFilterKey = 'all' | 'urgent' | 'payments' | 'edits' | 'holds' | 'cancels' | 'promises' | 'other';
+export type CopilotQueueFilterKey = 'all' | 'urgent' | 'payments' | 'new_orders' | 'edits' | 'holds' | 'cancels' | 'promises' | 'other';
+
+/** Maps an action card to its rollout rule row (`order_create` for new orders, else `actionType`). */
+export function ruleTypeForAction(
+  action: Pick<MessengerAiAction, 'actionType' | 'orderId'> & { proposedPayload?: CopilotActionPayload | null }
+): MessengerAiActionType {
+  if (
+    action.actionType === 'order_edit_items' &&
+    action.proposedPayload?.kind === 'order_edit_items' &&
+    (Boolean(action.proposedPayload.createNewOrder) || (!action.proposedPayload.orderId && !action.orderId))
+  ) {
+    return 'order_create';
+  }
+  return action.actionType;
+}
 
 /** Maps an action type to its queue filter chip (keeps future payment promises out of Payments). */
 export function queueFilterKeyOf(actionType: MessengerAiActionType): Exclude<CopilotQueueFilterKey, 'all' | 'urgent'> {
   if (actionType === 'payment_proof') return 'payments';
   if (actionType === 'payment_promise') return 'promises';
+  if (actionType === 'order_create') return 'new_orders';
   if (actionType === 'order_edit_items') return 'edits';
   if (actionType === 'order_hold_or_reschedule' || actionType === 'bus_shipping_request') return 'holds';
   if (actionType === 'order_cancel') return 'cancels';
@@ -33,6 +49,7 @@ export const CANCEL_RISK_STATUSES = ['Picked', 'Photo', 'Packed', 'For Shipping'
 export const URGENT_ELIGIBLE_TYPES: ReadonlySet<MessengerAiActionType> = new Set<MessengerAiActionType>([
   'payment_proof',
   'order_cancel',
+  'order_create',
   'order_edit_items',
   'order_hold_or_reschedule',
   'damage_or_complaint',
@@ -46,7 +63,8 @@ export function isActionUrgentEligibleType(actionType: MessengerAiActionType): b
 export const URGENCY_RULE_HINTS: Record<MessengerAiActionType, string> = {
   payment_proof: 'Urgent when the receiver check fails, or an amount was read at 75%+ confidence.',
   order_cancel: 'Urgent when the order is picked/packed/printed, or the AI is 85%+ sure.',
-  order_edit_items: 'New order: urgent at 80%+ with items. Edit: urgent on Photo/Packed/For Shipping or printed orders.',
+  order_create: 'Urgent when the chat has name, phone, address and customer confirmation.',
+  order_edit_items: 'Urgent on Photo/Packed/For Shipping or printed orders.',
   order_hold_or_reschedule: 'Urgent on Photo/Packed/For Shipping or printed orders (stop it before booking).',
   damage_or_complaint: 'Urgent when the AI is 80%+ sure the customer reported damage or an issue.',
   bus_shipping_request: 'Checklist only (never a pop-up).',
@@ -101,14 +119,19 @@ export function evaluateCopilotUrgency(action: MessengerAiAction): CopilotUrgenc
       if (payload.receiverVerified === false) return urgent(P_TOP, 'Receiver check warning');
       if (payload.totalAmount > 0 && conf >= 0.75) return urgent(P_PAYMENT, 'Payment proof waiting');
       return notUrgent(P_PAYMENT_NOT_URGENT);
-    case 'order_cancel':
+    case 'order_cancel': {
+      const waitMatch = String(action.staffNote || '').match(/Waiting for customer reply until\s+(\S+)/i);
+      if (waitMatch?.[1] && new Date(waitMatch[1]).getTime() > Date.now()) {
+        return notUrgent(P_CANCEL_NOT_URGENT);
+      }
       if (anyOrderIn(targetOrdersOf(action), CANCEL_RISK_STATUSES)) return urgent(P_TOP, 'Cancel on picked/packed order');
       if (conf >= 0.85) return urgent(P_CANCEL, 'Customer asked to cancel');
       return notUrgent(P_CANCEL_NOT_URGENT);
+    }
     case 'order_edit_items':
-      if (payload.createNewOrder) {
-        return conf >= 0.8 && (payload.items || []).length > 0
-          ? urgent(P_NEW_ORDER, 'Hot new order to encode')
+      if (payload.createNewOrder || !payload.orderId) {
+        return (payload.items || []).length > 0 && hasConfirmedOrderDetails(action)
+          ? urgent(P_NEW_ORDER, 'Confirmed order with details')
           : notUrgent(P_NONE);
       }
       return anyOrderIn(targetOrdersOf(action), PHOTO_PACKED_STATUSES)
@@ -132,4 +155,23 @@ export function sortByCopilotUrgency(list: MessengerAiAction[]): MessengerAiActi
     const diff = (pri.get(b.id) ?? 0) - (pri.get(a.id) ?? 0);
     return diff !== 0 ? diff : b.createdAt.localeCompare(a.createdAt);
   });
+}
+
+/** True when the card directly targets `orderId` or lists it as a split/hold/bus share. */
+export function isPrimaryForOrder(a: MessengerAiAction, orderId: string): boolean {
+  if (a.orderId === orderId) return true;
+  const p = a.proposedPayload;
+  if (!p) return false;
+  if ('orderId' in p && p.orderId === orderId) return true;
+  if (p.kind === 'payment_proof' && p.shares.some((s) => s.orderId === orderId)) return true;
+  if (p.kind === 'order_hold_or_reschedule' && (p.withOrderIds || []).includes(orderId)) return true;
+  if (p.kind === 'bus_shipping_request' && (p.orderIds || []).includes(orderId)) return true;
+  return false;
+}
+
+/** True when a payment card for the same customer points at a different order (or none). */
+export function isHintForOrder(a: MessengerAiAction, orderId: string, customerId: string | null): boolean {
+  if (isPrimaryForOrder(a, orderId) || a.actionType !== 'payment_proof') return false;
+  if (customerId && a.customerId === customerId) return true;
+  return (a.openOrdersSnapshot || []).some((o) => o.id === orderId);
 }

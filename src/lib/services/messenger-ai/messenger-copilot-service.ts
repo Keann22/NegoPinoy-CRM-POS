@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { ruleTypeForAction } from '@/lib/messenger-ai/urgency';
 import { loadSharedCatalogSnapshot } from '@/lib/services/customers/customer-profile-context';
 import type {
   CopilotActionPayload,
@@ -12,6 +13,8 @@ import { executeCopilotAction, type ExecutorCaller } from './messenger-action-ex
 import { gradePendingChecksFromSales } from './messenger-sales-grader';
 import { analyzeMessengerBurst } from './messenger-ai-analyzer';
 import { formatThreadForChecker, guardColumnsForNewCard } from './copilot-card-checker';
+import { tryMergePendingNewOrderCard } from './copilot-new-order-merge';
+import { linkChatToCustomer } from '@/lib/services/chat-link-service';
 import {
   buildBurstContext,
   CopilotError,
@@ -21,6 +24,7 @@ import {
 import {
   dismissStalePendingActions,
   getCopilotDashboardData,
+  listOrderActions,
   listPopupActions,
   listQueueActions,
   searchCatalogVariants,
@@ -44,6 +48,7 @@ export {
   CopilotError,
   dismissStalePendingActions,
   getCopilotDashboardData,
+  listOrderActions,
   listPopupActions,
   listQueueActions,
   searchCatalogVariants,
@@ -67,7 +72,9 @@ export async function scanAndAnalyzeBursts(
   if (ruleErr) throw ruleErr;
   const rules = (ruleRows ?? []).map((r) => toRule(r as Record<string, unknown>));
   const enabledRules = rules.filter((r) => r.enabled);
-  const enabledTypes = enabledRules.map((r) => r.actionType);
+  const enabledTypes = Array.from(
+    new Set(enabledRules.map((r) => (r.actionType === 'order_create' ? 'order_edit_items' : r.actionType)))
+  );
   const ruleMap = new Map(enabledRules.map((r) => [r.actionType, r]));
 
   const { readyBursts, trivialLogIds } = await findReadyMessageBursts(supabase, opts);
@@ -99,7 +106,17 @@ export async function scanAndAnalyzeBursts(
         continue;
       }
 
-      const rule = ruleMap.get(result.actionType);
+      const effectiveRuleType = ruleTypeForAction({
+        actionType: result.actionType,
+        proposedPayload: result.proposedPayload,
+        orderId: result.orderId,
+      });
+      if (!ruleMap.has(effectiveRuleType)) {
+        noActionCount++;
+        continue;
+      }
+
+      const rule = ruleMap.get(effectiveRuleType);
       // Day-1 & safety fallback: ambiguous or low-confidence always stays stage_confirm.
       const mode: MessengerAiExecutionMode =
         rule?.mode === 'auto_apply' && !result.ambiguousOrder && result.confidence >= (rule?.minConfidence ?? 0.75)
@@ -169,6 +186,24 @@ export async function scanAndAnalyzeBursts(
           beforeSnapshot = {};
           appliedSummary = null;
         }
+      }
+
+      if (
+        status === 'pending_confirm' &&
+        effectiveRuleType === 'order_create' &&
+        result.proposedPayload.kind === 'order_edit_items' &&
+        (await tryMergePendingNewOrderCard(supabase, {
+          psid: burst.psid,
+          logIds: burst.logIds,
+          chatExcerpt: burst.chatExcerpt,
+          confidence: result.confidence,
+          proposedPayload: result.proposedPayload,
+          summaryTaglish: result.summaryTaglish,
+          aiReasoning: result.aiReasoning,
+        }))
+      ) {
+        actionsCreated++;
+        continue;
       }
 
       const guard =
@@ -245,6 +280,9 @@ export async function reviewCopilotAction(
     staffNote?: string | null;
     /** "Done — AI is right": grade the card correct and close it without touching the CRM. */
     checkOnly?: boolean;
+    /** Saved through the real CRM form (Log Payment / New Order / etc.): never calls executeCopilotAction. */
+    appliedVia?: 'form';
+    formResult?: { paymentIds?: string[]; transferId?: string | null; orderId?: string | null; linkCustomerId?: string | null; summary?: string | null };
     caller: ExecutorCaller;
   }
 ): Promise<{ action: MessengerAiAction; appliedSummary: string | null; draftReply: string | null }> {
@@ -260,10 +298,16 @@ export async function reviewCopilotAction(
   if (!['pending_confirm', 'auto_applied_pending_check'].includes(action.status)) {
     throw new CopilotError('This check was already handled.');
   }
-  // Sales check-first mode (owner, 2026-12-04): only payment proofs can change the CRM from a card.
+  // Form-only rule (owner, 2026-12-09): payment, new-order, hold, cancel, and edit cards never mutate the CRM directly.
   const checkOnly = input.verdict === 'correct' && Boolean(input.checkOnly);
+  const appliedViaForm = input.appliedVia === 'form';
+  const FORM_ONLY_TYPES = new Set(['payment_proof', 'order_edit_items', 'order_hold_or_reschedule', 'order_cancel']);
+  if (FORM_ONLY_TYPES.has(action.actionType) && !checkOnly && !appliedViaForm && input.verdict !== 'rejected') {
+    throw new CopilotError('This card must be saved through its CRM form.', 400);
+  }
   if (
     !input.caller.isManagement &&
+    !appliedViaForm &&
     action.actionType !== 'payment_proof' &&
     (input.verdict === 'correct' || input.verdict === 'edited') &&
     !checkOnly
@@ -307,6 +351,17 @@ export async function reviewCopilotAction(
         ? action.appliedSummary || 'Confirmed auto-applied action'
         : 'Checked & done by staff (AI correct)';
       nextStatus = 'confirmed';
+    } else if (appliedViaForm) {
+      finalPayload = input.finalPayload || action.proposedPayload;
+      diffFields = computePayloadDiff(action.proposedPayload, finalPayload);
+      const effectiveVerdict: MessengerAiVerdict = diffFields.length > 0 ? 'edited' : 'correct';
+      const ids = input.formResult?.paymentIds?.length
+        ? `payment ${input.formResult.paymentIds.map((id) => id.slice(0, 7)).join(', ')}`
+        : input.formResult?.orderId
+          ? `order #${input.formResult.orderId.slice(0, 7).toUpperCase()}`
+          : 'form';
+      appliedSummary = input.formResult?.summary || `Saved via form (${ids})`;
+      nextStatus = effectiveVerdict === 'edited' ? 'edited_and_applied' : 'confirmed';
     } else if (input.verdict === 'correct' || input.verdict === 'edited') {
       finalPayload = input.finalPayload || action.proposedPayload;
       diffFields = computePayloadDiff(action.proposedPayload, finalPayload);
@@ -353,8 +408,8 @@ export async function reviewCopilotAction(
     .update({
       status: nextStatus,
       final_payload: finalPayload,
-      verdict: nextStatus === 'edited_and_applied' ? 'edited' : input.verdict,
-      error_category: input.verdict === 'rejected' ? input.errorCategory ?? 'other' : diffFields[0] ?? null,
+      verdict: nextStatus === 'edited_and_applied' ? 'edited' : appliedViaForm ? 'correct' : input.verdict,
+      error_category: !appliedViaForm && input.verdict === 'rejected' ? input.errorCategory ?? 'other' : diffFields[0] ?? null,
       diff_fields: diffFields.length > 0 ? diffFields : null,
       staff_note: input.staffNote ? input.staffNote.trim().slice(0, 500) : null,
       applied_summary: appliedSummary,
@@ -366,6 +421,12 @@ export async function reviewCopilotAction(
     .select('*')
     .single();
   if (updErr) throw updErr;
+
+  // Safe post-save chat linking (only after order is saved, and only if target customer has no PSID yet).
+  if (appliedViaForm && input.formResult?.linkCustomerId && action.psid) {
+    const { data: cust } = await supabase.from('customers').select('id, psid').eq('id', input.formResult.linkCustomerId).maybeSingle();
+    if (cust && !cust.psid) await linkChatToCustomer(supabase, action.psid, String(cust.id), { method: 'auto_phone_name' }).catch(() => undefined);
+  }
 
   const saved = toAction(updated as Record<string, unknown>);
   return { action: saved, appliedSummary, draftReply: saved.draftReply };

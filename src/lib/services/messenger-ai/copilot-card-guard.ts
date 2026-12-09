@@ -18,8 +18,10 @@ import {
   extractOrderNumbers,
   extractPhones,
   isDuplicateCard,
+  matchPaymentCardHandled,
   tooLateStatus,
 } from '@/lib/messenger-ai/card-guard-rules';
+import { findMatchingOrderForChat } from './order-match-helper';
 import type { CopilotActionPayload, MessengerAiAction, MessengerAiActionType } from '@/types';
 
 const GUARD_NAME = 'Card Guard';
@@ -72,12 +74,6 @@ function orderIdsOf(payload: CopilotActionPayload | null): string[] {
 function isNewOrderCard(a: MessengerAiAction): boolean {
   const p = a.proposedPayload;
   return p?.kind === 'order_edit_items' && (Boolean(p.createNewOrder) || !p.orderId);
-}
-
-function nameTokens(name: string | null): { first: string; last: string } | null {
-  const words = str(name).split('/')[0].toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter((w) => w.length > 2);
-  if (words.length < 2) return null;
-  return { first: words[0], last: words[words.length - 1] };
 }
 
 // ---------------------------------------------------------------- creation ----------
@@ -204,15 +200,34 @@ async function loadGuardData(supabase: SupabaseClient, cards: MessengerAiAction[
   const damageOrderIds = cards.filter((a) => a.actionType === 'damage_or_complaint').flatMap((a) => orderIdsOf(a.proposedPayload));
 
   const newCustOrderIds = customerOrders.filter((o) => str(o.created_at) >= minIso).map((o) => str(o.id));
-  const [editLogs, payments, holds, returns, itemRows] = await Promise.all([
+  const refTails = [
+    ...new Set(
+      cards
+        .map((a) => (a.proposedPayload?.kind === 'payment_proof' ? digitsOnly(a.proposedPayload.referenceNumber) : ''))
+        .filter((d) => d.length >= 8)
+        .map((d) => d.slice(-9))
+    ),
+  ].slice(0, 30);
+  const [editLogs, payments, refPayments, holds, returns, itemRows] = await Promise.all([
     selectIn(supabase, 'order_logs', 'order_id, created_at, snapshot_data', 'order_id', allOrderIds, (q) => q.eq('status', 'Order Edited').gte('created_at', minIso)),
-    selectIn(supabase, 'payments', 'order_id, amount, payment_method, notes, reference_number, created_at', 'order_id', allOrderIds, (q) =>
+    selectIn(supabase, 'payments', 'id, order_id, amount, payment_method, notes, reference_number, transfer_id, transfer_amount, created_at', 'order_id', allOrderIds, (q) =>
       q.gte('created_at', minIso).neq('status', 'Rejected')
     ),
+    refTails.length === 0
+      ? Promise.resolve([] as Row[])
+      : supabase
+          .from('payments')
+          .select('id, order_id, amount, payment_method, notes, reference_number, transfer_id, transfer_amount, created_at')
+          .or(refTails.map((t) => `reference_number.ilike.%${t}%`).join(','))
+          .neq('status', 'Rejected')
+          .limit(200)
+          .then(({ data }) => (data ?? []) as unknown as Row[]),
     selectIn(supabase, 'order_ship_holds', 'order_id, created_at, updated_at', 'order_id', holdOrderIds),
     selectIn(supabase, 'customer_returns', 'order_id, case_no, created_at', 'order_id', damageOrderIds),
     selectIn(supabase, 'order_items', 'order_id, product_id', 'order_id', newCustOrderIds),
   ]);
+  const seenPayIds = new Set(payments.map((p) => str(p.id)));
+  const mergedPayments = [...payments, ...refPayments.filter((p) => !seenPayIds.has(str(p.id)))];
   const phonesByPsid = new Map<string, Set<string>>();
   for (const a of cards) {
     const set = phonesByPsid.get(a.psid) ?? new Set<string>();
@@ -232,7 +247,7 @@ async function loadGuardData(supabase: SupabaseClient, cards: MessengerAiAction[
     staffOrderNos,
     customerOrders,
     editLogs,
-    payments,
+    payments: mergedPayments,
     holds,
     returns,
     phonesByPsid,
@@ -241,23 +256,15 @@ async function loadGuardData(supabase: SupabaseClient, cards: MessengerAiAction[
 }
 
 function findNewOrder(a: MessengerAiAction, since: number, d: GuardData): Row | null {
-  const phones = d.phonesByPsid.get(a.psid) ?? new Set<string>();
-  const nos = d.staffOrderNos.get(a.psid) ?? new Set<string>();
-  const tokens = nameTokens(a.customerName);
-  for (const o of d.recentOrders) {
-    const created = ms(str(o.created_at));
-    if (created < since - 30 * 60_000 || created > since + NEW_ORDER_WINDOW_MS) continue;
-    const cust = (Array.isArray(o.customers) ? o.customers[0] : o.customers) as Row | null;
-    if (a.customerId && str(o.customer_id) === a.customerId) return o;
-    if (nos.has(str(o.id).slice(0, 7))) return o;
-    const orderPhones = [digitsOnly(o.shipping_phone), digitsOnly(cust?.mobile_number)].map((p) => p.slice(-10)).filter((p) => p.length === 10);
-    if (orderPhones.some((p) => phones.has(p))) return o;
-    if (tokens) {
-      const hay = `${str(o.shipping_name)} ${str(cust?.full_name)}`.toLowerCase();
-      if (hay.includes(tokens.first) && hay.includes(tokens.last)) return o;
-    }
-  }
-  return null;
+  return findMatchingOrderForChat({
+    customerId: a.customerId,
+    customerName: a.customerName,
+    phones: d.phonesByPsid.get(a.psid) ?? new Set<string>(),
+    staffOrderNos: d.staffOrderNos.get(a.psid) ?? new Set<string>(),
+    sinceMs: since,
+    windowMs: NEW_ORDER_WINDOW_MS,
+    recentOrders: d.recentOrders,
+  });
 }
 
 /** Does an "Order Edited" log (snapshot_data.changes, saved since 2026-11-23) touch a product on the card? */
@@ -313,16 +320,20 @@ function handledReason(a: MessengerAiAction, since: number, d: GuardData): strin
       return null;
     }
     case 'payment_proof': {
-      const ref = digitsOnly(p.referenceNumber);
-      const amounts = [Number(p.totalAmount || 0), ...(p.shares || []).map((s) => Number(s.amount || 0))].filter((x) => x > 0);
-      const hit = d.payments.find((pay) => {
-        if (!after(pay.created_at) || !isStaffPayment(pay)) return false;
-        if (!custOrderIds.has(str(pay.order_id)) && str(pay.order_id) !== p.orderId) return false;
-        const payRef = digitsOnly(pay.reference_number);
-        if (ref.length >= 8 && payRef.length >= 8 && ref.slice(-9) !== payRef.slice(-9)) return false;
-        return amounts.some((x) => Math.abs(x - Number(pay.amount || 0)) <= 1);
-      });
-      return hit ? `₱${Number(hit.amount).toLocaleString('en-PH')} already logged on ${shortOrderId(str(hit.order_id))}` : null;
+      return matchPaymentCardHandled(
+        p,
+        since,
+        d.payments.map((pay) => ({
+          orderId: str(pay.order_id),
+          amount: Number(pay.amount || 0),
+          referenceNumber: pay.reference_number ? str(pay.reference_number) : null,
+          transferId: pay.transfer_id ? str(pay.transfer_id) : null,
+          transferAmount: pay.transfer_amount != null ? Number(pay.transfer_amount) : null,
+          createdAt: str(pay.created_at),
+          isStaff: isStaffPayment(pay),
+        })),
+        custOrderIds
+      );
     }
     case 'payment_promise': {
       const targets = p.orderId ? new Set([p.orderId]) : custOrderIds;

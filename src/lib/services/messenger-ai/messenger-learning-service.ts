@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { ruleTypeForAction } from '@/lib/messenger-ai/urgency';
 import type {
   CopilotActionPayload,
   MessengerAiAccuracyRow,
@@ -21,7 +22,11 @@ export function computePayloadDiff(
     diffs.add('wrong_action_type');
     return Array.from(diffs);
   }
-  if ((proposed.orderId || null) !== (final.orderId || null)) diffs.add('wrong_order');
+  const skipTopOrderId =
+    proposed.kind === 'payment_proof' &&
+    final.kind === 'payment_proof' &&
+    (proposed.shares.length > 0 || final.shares.length > 0);
+  if (!skipTopOrderId && (proposed.orderId || null) !== (final.orderId || null)) diffs.add('wrong_order');
 
   if (proposed.kind === 'order_edit_items' && final.kind === 'order_edit_items') {
     if (proposed.createNewOrder !== final.createNewOrder) diffs.add('wrong_action_type');
@@ -37,9 +42,11 @@ export function computePayloadDiff(
     if ((proposed.withOrderIds || []).join(',') !== (final.withOrderIds || []).join(',')) diffs.add('wrong_order');
   } else if (proposed.kind === 'payment_proof' && final.kind === 'payment_proof') {
     if (Math.abs(proposed.totalAmount - final.totalAmount) > 0.5) diffs.add('wrong_amount');
-    const pShares = proposed.shares.map((s) => `${s.orderId}:${s.amount}`).sort().join('|');
-    const fShares = final.shares.map((s) => `${s.orderId}:${s.amount}`).sort().join('|');
-    if (pShares !== fShares) diffs.add('wrong_order');
+    const normShares = (p: Extract<CopilotActionPayload, { kind: 'payment_proof' }>) => {
+      if (p.shares.length > 0) return p.shares.map((s) => `${s.orderId}:${Math.round(s.amount * 100) / 100}`).sort().join('|');
+      return p.orderId ? `${p.orderId}:${Math.round(p.totalAmount * 100) / 100}` : '';
+    };
+    if (normShares(proposed) !== normShares(final)) diffs.add('wrong_order');
   } else if (proposed.kind === 'payment_promise' && final.kind === 'payment_promise') {
     if (proposed.promisedDate !== final.promisedDate) diffs.add('wrong_date');
     if ((proposed.promisedAmount || 0) !== (final.promisedAmount || 0)) diffs.add('wrong_amount');
@@ -183,20 +190,38 @@ export async function recordReviewLearning(
   }
 }
 
+const NEVER_AUTO_APPLY_TYPES = new Set<MessengerAiActionType>([
+  'payment_proof',
+  'order_cancel',
+  'order_edit_items',
+  'order_create',
+]);
+
 export function buildAccuracySummary(
   rules: MessengerAiRule[],
-  reviewedRows: Array<{ action_type: string; verdict: string | null; error_category: string | null }>
+  reviewedRows: Array<{
+    action_type: string;
+    order_id?: string | null;
+    proposed_payload?: CopilotActionPayload | null;
+    verdict: string | null;
+    error_category: string | null;
+  }>
 ): { accuracyByAction: MessengerAiAccuracyRow[]; topErrorCategories: Array<{ category: string; count: number }> } {
   const errCounts = new Map<string, number>();
   const byType = new Map<string, { correct: number; edited: number; rejected: number }>();
 
   for (const r of reviewedRows) {
     if (!r.verdict) continue;
-    const entry = byType.get(r.action_type) || { correct: 0, edited: 0, rejected: 0 };
+    const bucketType = ruleTypeForAction({
+      actionType: r.action_type as MessengerAiActionType,
+      orderId: r.order_id ?? null,
+      proposedPayload: r.proposed_payload ?? null,
+    });
+    const entry = byType.get(bucketType) || { correct: 0, edited: 0, rejected: 0 };
     if (r.verdict === 'correct') entry.correct++;
     else if (r.verdict === 'edited') entry.edited++;
     else if (r.verdict === 'rejected') entry.rejected++;
-    byType.set(r.action_type, entry);
+    byType.set(bucketType, entry);
 
     if (r.verdict !== 'correct' && r.error_category) {
       errCounts.set(r.error_category, (errCounts.get(r.error_category) || 0) + 1);
@@ -217,7 +242,8 @@ export function buildAccuracySummary(
         editedCount: c.edited,
         rejectedCount: c.rejected,
         accuracyRate,
-        graduationReady: totalReviewed >= 30 && accuracyRate >= 0.95,
+        graduationReady:
+          totalReviewed >= 100 && accuracyRate >= 0.95 && !NEVER_AUTO_APPLY_TYPES.has(rule.actionType),
       };
     });
 
@@ -277,6 +303,9 @@ export async function updateCopilotRule(
     updated_by_name: input.actorName,
   };
   if (typeof input.enabled === 'boolean') patch.enabled = input.enabled;
+  if (input.mode === 'auto_apply' && NEVER_AUTO_APPLY_TYPES.has(input.actionType)) {
+    throw new Error(`${input.actionType} is form-only and cannot be set to auto_apply.`);
+  }
   if (input.mode === 'stage_confirm' || input.mode === 'auto_apply') patch.mode = input.mode;
   if (typeof input.showSalesPopup === 'boolean') patch.show_sales_popup = input.showSalesPopup;
   if (typeof input.guardAutoClose === 'boolean') patch.guard_auto_close = input.guardAutoClose;

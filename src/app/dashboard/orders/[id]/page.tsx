@@ -12,6 +12,10 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ArrowLeft, CheckCircle, Edit, FileText, Share2, Truck, Activity, CreditCard } from 'lucide-react';
 import { LogPaymentDialog } from '@/components/dashboard/log-payment-dialog';
+import { CopilotOrderBanner } from '@/components/dashboard/orders/copilot-order-banner';
+import { CancelOrderDialog } from '@/components/dashboard/orders/cancel-order-dialog';
+import { ShipHoldDialog } from '@/components/dashboard/ship-holds/ship-hold-dialog';
+import { useOrderCopilotActions } from '@/hooks/orders/useOrderCopilotActions';
 import { AddSpxSfDialog } from '@/components/dashboard/orders/AddSpxSfDialog';
 import { canAddSpxSf } from '@/lib/services/shipping/courier-cod';
 import { ShareReceiptDialog } from '@/components/dashboard/share-receipt-dialog';
@@ -20,6 +24,7 @@ import { MarkShippedDialog } from '@/components/dashboard/mark-shipped-dialog';
 import { WaybillSummaryDialog } from '@/components/dashboard/waybill-summary-dialog';
 import { OrderTrailDialog } from '@/components/dashboard/order-trail-dialog';
 import { ReprintOrderButton } from '@/components/dashboard/orders/reprint-order-button';
+import { MergeOrderDetailButton } from '@/components/dashboard/orders/merge-order-detail-button';
 import { OrderShipActionButtons } from '@/components/dashboard/orders/order-ship-action-buttons';
 import { AssignTaskButton } from '@/components/dashboard/tasks/assign-task-button';
 import { OrderTasksList } from '@/components/dashboard/tasks/order-tasks-list';
@@ -31,6 +36,7 @@ import { DispatchPaymentGateDialog } from '@/components/dashboard/orders/dispatc
 import { OrderActivityCard } from '@/components/dashboard/orders/order-activity-card';
 import { resolveOpenOrderIssues } from '@/lib/services/order-issues-service';
 import { UrgentOrderButton } from '@/components/dashboard/orders/urgent-order-button';
+import { extractBoxTrackingNumber } from '@/lib/services/orders/order-merge-rules';
 import { evaluateDispatchPaymentGate, type DispatchGateResult } from '@/lib/services/shipping/dispatch-payment-guard';
 import type { OrderStatus } from '@/types';
 
@@ -69,17 +75,29 @@ export default function OrderDetailPage() {
   const [isWaybillOpen, setIsWaybillOpen] = useState(false);
   const [isTrailOpen, setIsTrailOpen] = useState(false);
   const [isLogPaymentOpen, setIsLogPaymentOpen] = useState(false);
+  const [activeCopilotActionId, setActiveCopilotActionId] = useState<string | null>(null);
   const [isAddSpxSfOpen, setIsAddSpxSfOpen] = useState(false);
   const [dispatchGate, setDispatchGate] = useState<DispatchGateResult | null>(null);
   const isManagement = Boolean(userProfile?.roles?.some(r => r === 'Admin' || r === 'Owner'));
 
-  // Auto-open share receipt if URL has ?share=true
+  const copilot = useOrderCopilotActions({
+    orderId,
+    originalItems: rawItems,
+    searchParams,
+    hasOrder: Boolean(order),
+    onOpenPayment: (id) => {
+      setActiveCopilotActionId(id);
+      setIsLogPaymentOpen(true);
+    },
+    onOpenEditDialog: () => setIsEditOpen(true),
+  });
+
+  // Auto-open share receipt or ?edit=1 if present
   useEffect(() => {
     if (searchParams.get('share') === 'true' && order) {
       setIsShareReceiptOpen(true);
       window.history.replaceState(null, '', `/dashboard/orders/${order.id}`);
     }
-    // ?edit=1: from the "out at the supplier" pop-up (change or remove the item).
     if (searchParams.get('edit') === '1' && order) {
       setIsEditOpen(true);
       window.history.replaceState(null, '', `/dashboard/orders/${order.id}`);
@@ -95,7 +113,9 @@ export default function OrderDetailPage() {
   const canEdit = userProfile?.roles?.some(r => ['Admin', 'Owner', 'Sales'].includes(r)) ||
     (order?.orderStatus !== 'Completed' && order?.orderStatus !== 'Shipped');
 
-  if (isLoading) return null;
+  const isLockedOtherOwner = Boolean(!isManagement && customer?.assignedAgentId && userProfile?.id && customer.assignedAgentId !== userProfile.id);
+
+  if (isLoading && !order) return null;
 
   if (!order) {
     return (
@@ -197,6 +217,15 @@ export default function OrderDetailPage() {
                 <Activity className="mr-2 h-4 w-4" /> Activity & Notes
               </Button>
               <ReprintOrderButton orderId={order.id} />
+              <MergeOrderDetailButton
+                orderId={order.id}
+                customerId={order.customerId}
+                customerName={customer?.fullName}
+                orderStatus={order.orderStatus}
+                trackingNumber={order.tracking_number || extractBoxTrackingNumber(order.boxes_config)}
+                canMerge={!isLockedOtherOwner && Boolean(userProfile?.roles?.some((r) => ['Admin', 'Owner', 'Sales'].includes(r)))}
+                onMerged={refetch}
+              />
               <OrderShipActionButtons orderId={order.id} orderStatus={order.orderStatus} onChanged={refetch} />
               <AssignTaskButton order={{ id: order.id, label: `#${order.id.substring(0, 7).toUpperCase()}${customer?.fullName ? ` · ${customer.fullName}` : ''}` }} onCreated={() => window.dispatchEvent(new Event('staff-tasks-changed'))} />
               <Button variant="outline" size="sm" onClick={() => setIsShareReceiptOpen(true)}>
@@ -206,6 +235,16 @@ export default function OrderDetailPage() {
             </div>
           </div>
         </CardHeader>
+        <CopilotOrderBanner
+          orderId={order.id}
+          onOpenLogPayment={(actionId) => {
+            setActiveCopilotActionId(actionId);
+            setIsLogPaymentOpen(true);
+          }}
+          onOpenHold={copilot.openHoldFromCard}
+          onOpenCancel={copilot.openCancelFromCard}
+          onOpenEdit={(c) => void copilot.openEditFromCard(c)}
+        />
         <OrderTasksList orderId={order.id} />
         <CardContent className="grid gap-4 md:grid-cols-3">
           <div>
@@ -306,7 +345,28 @@ export default function OrderDetailPage() {
 
       {order && <ShareReceiptDialog open={isShareReceiptOpen} onOpenChange={setIsShareReceiptOpen} order={order} customer={customer ? { fullName: customer.fullName, address: customer.address } : null} orderItems={rawItems} payments={payments} />}
       {order && <MarkShippedDialog open={isMarkShippedOpen} onOpenChange={setIsMarkShippedOpen} orderId={order.id} currentTrackingNumber={order.tracking_number || ''} onSuccess={() => setIsMarkShippedOpen(false)} />}
-      {order && <EditOrderDialog open={isEditOpen} onOpenChange={setIsEditOpen} order={order} orderItems={rawItems} />}
+      {order && (
+        <EditOrderDialog
+          open={isEditOpen}
+          onOpenChange={(o) => { setIsEditOpen(o); if (!o) copilot.setEditPrefill(null); }}
+          order={order}
+          orderItems={rawItems}
+          prefill={copilot.editPrefill}
+          onOrderSaved={copilot.handleEditOrderSaved}
+        />
+      )}
+      {order && <ShipHoldDialog orderId={order.id} open={copilot.isHoldOpen} onOpenChange={copilot.setIsHoldOpen} prefill={copilot.holdPrefill} onSaved={refetch} />}
+      {order && (
+        <CancelOrderDialog
+          order={{ id: order.id, customerName: customer?.fullName ?? null, status: order.orderStatus, amountPaid: order.amountPaid, totalAmount: order.totalAmount }}
+          open={copilot.isCancelOpen}
+          onOpenChange={copilot.setIsCancelOpen}
+          defaultReason={copilot.cancelTarget?.reason || ''}
+          copilotActionId={copilot.cancelTarget?.actionId ?? null}
+          source="copilot"
+          onCancelled={() => refetch()}
+        />
+      )}
       {order && <WaybillSummaryDialog open={isWaybillOpen} onOpenChange={setIsWaybillOpen} order={order} />}
       {order && <OrderTrailDialog open={isTrailOpen} onOpenChange={setIsTrailOpen} orderId={order.id} />}
       {order && (
@@ -322,7 +382,11 @@ export default function OrderDetailPage() {
         <LogPaymentDialog
           order={order}
           open={isLogPaymentOpen}
-          onOpenChange={setIsLogPaymentOpen}
+          onOpenChange={(o) => {
+            setIsLogPaymentOpen(o);
+            if (!o) setActiveCopilotActionId(null);
+          }}
+          copilotActionId={activeCopilotActionId}
           onSuccess={refetch}
         />
       )}

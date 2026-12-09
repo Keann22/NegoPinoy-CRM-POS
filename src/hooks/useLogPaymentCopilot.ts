@@ -45,8 +45,17 @@ export function useLogPaymentCopilot({
   const [activeCard, setActiveCard] = useState<MessengerAiAction | null>(null);
   const [suggestedCard, setSuggestedCard] = useState<MessengerAiAction | null>(null);
   const [precheck, setPrecheck] = useState<PaymentPrecheckOutcome | null>(null);
+  const [precheckedRef, setPrecheckedRef] = useState<string | null>(null);
   const [overrideChecked, setOverrideChecked] = useState(false);
   const [overrideReason, setOverrideReason] = useState('');
+  const watchRef = form.watch('referenceNumber') || '';
+
+  useEffect(() => {
+    setPrecheck(null);
+    setPrecheckedRef(null);
+    setOverrideChecked(false);
+    setOverrideReason('');
+  }, [watchRef]);
 
   const applyCardToForm = useCallback(
     (card: MessengerAiAction) => {
@@ -55,6 +64,9 @@ export function useLogPaymentCopilot({
       setActiveCard(card);
       setSuggestedCard(null);
       setPrecheck(null);
+      setPrecheckedRef(null);
+      setOverrideChecked(false);
+      setOverrideReason('');
       const cardDate = card.createdAt ? new Date(card.createdAt) : new Date();
       form.setValue('paymentDate', Number.isNaN(cardDate.getTime()) ? new Date() : cardDate);
       form.setValue('paymentMethod', p.paymentMethod);
@@ -81,6 +93,7 @@ export function useLogPaymentCopilot({
     setActiveCard(null);
     setSuggestedCard(null);
     setPrecheck(null);
+    setPrecheckedRef(null);
     setOverrideChecked(false);
     setOverrideReason('');
 
@@ -136,6 +149,7 @@ export function useLogPaymentCopilot({
     if (!ref) return { ok: true };
     const overrideAllowed =
       precheck?.status === 'other_customer' &&
+      precheckedRef === ref &&
       isManagement &&
       overrideChecked &&
       overrideReason.trim().length > 0;
@@ -160,6 +174,7 @@ export function useLogPaymentCopilot({
       }
       const outcome = (await checkRes.json()) as PaymentPrecheckOutcome;
       if (outcome.status !== 'ok') {
+        setPrecheckedRef(ref);
         setPrecheck(outcome);
         return { ok: false };
       }
@@ -230,15 +245,23 @@ export function useLogPaymentCopilot({
     if (!activeCard) return;
     setIsSubmitting(true);
     try {
-      await fetch('/api/messenger-ai/review', {
+      const res = await fetch('/api/messenger-ai/review', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ actionId: activeCard.id, handledReason: 'already_logged' }),
       });
+      const json = (await res.json().catch(() => null)) as { error?: string } | null;
+      if (!res.ok) throw new Error(json?.error || 'Could not close card');
       notifyMessengerAiChanged();
       toast({ title: 'Card closed as already logged' });
       onSuccess?.();
       onOpenChange(false);
+    } catch (err: unknown) {
+      toast({
+        variant: 'destructive',
+        title: 'Could not close card',
+        description: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       setIsSubmitting(false);
     }
@@ -246,13 +269,13 @@ export function useLogPaymentCopilot({
 
   const handleSplitExisting = async () => {
     if (precheck?.status !== 'whole_amount_on_one_order') return;
-    if (!isSplit || transfer.shares.length < 2) {
+    if (!isSplit || transfer.shares.length < 2 || !transfer.shares.some((s) => s.orderId === precheck.existingOrderId)) {
       if (precheck.existingOrderId === order.id) {
         setPresetShares([{ orderId: precheck.existingOrderId, amount: precheck.existingAmount }]);
       } else {
         const thisOrderAmt = round2(
           Math.min(
-            order.balanceDue > 0 ? order.balanceDue : Math.floor(precheck.existingAmount / 2),
+            order.balanceDue > 0 ? order.balanceDue : round2(precheck.existingAmount / 2),
             Math.max(0.01, precheck.existingAmount - 0.01)
           )
         );
@@ -270,6 +293,10 @@ export function useLogPaymentCopilot({
     setIsSubmitting(true);
     try {
       const vals = form.getValues();
+      const hasNewFile = Array.isArray(vals.proofOfPayment) && vals.proofOfPayment.length > 0;
+      const proofUrl = hasNewFile && supabase
+        ? await uploadProof(supabase, vals.proofOfPayment[0])
+        : (vals.existingProofUrl || null);
       const res = await fetch('/api/payments/transfer', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -279,7 +306,7 @@ export function useLogPaymentCopilot({
           transferAmount: vals.amount,
           shares: transfer.shares,
           referenceNumber: vals.referenceNumber?.trim() || null,
-          proofUrl: vals.existingProofUrl || null,
+          proofUrl,
           notes: vals.notes,
         }),
       });

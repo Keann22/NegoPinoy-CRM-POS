@@ -48,6 +48,9 @@ export interface ReviewActionInput {
   handledReason?: HandledReason;
   /** "Done — AI is right": graded correct, nothing applied in the CRM. */
   checkOnly?: boolean;
+  /** Saved through the real CRM form. */
+  appliedVia?: 'form';
+  formResult?: { paymentIds?: string[]; transferId?: string | null; orderId?: string | null; summary?: string | null };
 }
 
 async function postReview(input: ReviewActionInput) {
@@ -89,9 +92,14 @@ export function useMessengerAiPopup(enabled = true) {
     void reload();
     const timer = setInterval(() => void reload(), POPUP_REFRESH_MS);
     const stop = onUpdateFromOthers('popup', () => void reload());
+    const onVis = () => {
+      if (document.visibilityState === 'visible') void reload();
+    };
+    document.addEventListener('visibilitychange', onVis);
     return () => {
       clearInterval(timer);
       stop();
+      document.removeEventListener('visibilitychange', onVis);
     };
   }, [reload, enabled]);
 
@@ -167,9 +175,14 @@ function subscribeQueue(listener: () => void) {
     void fetchQueue();
     const timer = setInterval(() => void fetchQueue(), QUEUE_REFRESH_MS);
     const stop = onUpdateFromOthers('queue', () => void fetchQueue());
+    const onVis = () => {
+      if (document.visibilityState === 'visible') void fetchQueue();
+    };
+    document.addEventListener('visibilitychange', onVis);
     queueStopPolling = () => {
       clearInterval(timer);
       stop();
+      document.removeEventListener('visibilitychange', onVis);
     };
   }
   return () => {
@@ -244,7 +257,15 @@ export function useMessengerAiDashboard() {
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- loads the dashboard from the API on mount
     void reload();
-    return onUpdateFromOthers('dashboard', () => void reload());
+    const stop = onUpdateFromOthers('dashboard', () => void reload());
+    const onVis = () => {
+      if (document.visibilityState === 'visible') void reload();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, [reload]);
 
   const scanNow = useCallback(

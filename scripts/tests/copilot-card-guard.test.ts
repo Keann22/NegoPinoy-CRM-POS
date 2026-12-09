@@ -9,6 +9,7 @@ import {
   extractPhones,
   isDuplicateCard,
   isFuturePaymentPromiseText,
+  matchPaymentCardHandled,
   quickMismatchProblems,
   sizeTokens,
   tooLateStatus,
@@ -106,7 +107,8 @@ check('checker JSON parsing', () => {
 
 check('not_an_action cards are never urgent and sort last', () => {
   const a = {
-    id: '1', psid: 'p', confidence: 0.95, createdAt: '2026-12-05T00:00:00Z', openOrdersSnapshot: [],
+    id: '1', psid: 'p', customerName: 'Maria', chatExcerpt: 'Cge kuha ako\n09171234567\nBrgy San Jose, Quezon City',
+    confidence: 0.95, createdAt: '2026-12-05T00:00:00Z', openOrdersSnapshot: [],
     actionType: 'order_edit_items', proposedPayload: edit(null, ['x']), guardVerdict: 'not_an_action',
   } as unknown as MessengerAiAction;
   const u = evaluateCopilotUrgency(a);
@@ -148,6 +150,68 @@ check('future payment promise detector flags future intent and allows completed 
   assert.equal(isFuturePaymentPromiseText('Nagtransfer na po ako ng 500, will send the rest tomorrow'), false);
   assert.equal(isFuturePaymentPromiseText('Nag gcash na po ako 1,000, sa sahod yung balance bayad'), false);
   assert.equal(isFuturePaymentPromiseText('Bukas na send ko po'), true);
+});
+
+check('matchPaymentCardHandled: matching ref alone closes, summed transfer_id shares close, mismatched ref stays open', () => {
+  const sinceMs = new Date('2026-12-01T00:00:00Z').getTime();
+  const basePayload = {
+    kind: 'payment_proof' as const,
+    orderId: 'o1',
+    totalAmount: 2000,
+    paymentMethod: 'GCash' as const,
+    referenceNumber: '7047441297305',
+    shares: [],
+  };
+  const custOrders = new Set(['o1', 'o2']);
+
+  // Partial amount logged for this reference (₱1,200 of ₱2,000): leaves card open so "Add the rest" works
+  assert.equal(
+    matchPaymentCardHandled(
+      basePayload,
+      sinceMs,
+      [{ orderId: 'o1', amount: 1200, referenceNumber: '7047441297305', createdAt: '2026-12-02T00:00:00Z', isStaff: true }],
+      custOrders
+    ),
+    null
+  );
+
+  // Full amount logged across two orders with the same reference: closes the card
+  assert.ok(
+    matchPaymentCardHandled(
+      basePayload,
+      sinceMs,
+      [
+        { orderId: 'o1', amount: 1200, referenceNumber: '7047441297305', createdAt: '2026-12-02T00:00:00Z', isStaff: true },
+        { orderId: 'o2', amount: 800, referenceNumber: '7047441297305', createdAt: '2026-12-02T00:00:00Z', isStaff: true },
+      ],
+      custOrders
+    )
+  );
+
+  // Summed transfer_id shares against card total closes when reference is missing
+  const noRefPayload = { ...basePayload, referenceNumber: null };
+  assert.ok(
+    matchPaymentCardHandled(
+      noRefPayload,
+      sinceMs,
+      [
+        { orderId: 'o1', amount: 1200, transferId: 't1', createdAt: '2026-12-02T00:00:00Z', isStaff: true },
+        { orderId: 'o2', amount: 800, transferId: 't1', createdAt: '2026-12-02T00:00:00Z', isStaff: true },
+      ],
+      custOrders
+    )
+  );
+
+  // Different reference does NOT close
+  assert.equal(
+    matchPaymentCardHandled(
+      basePayload,
+      sinceMs,
+      [{ orderId: 'o1', amount: 2000, referenceNumber: '9999888877776', createdAt: '2026-12-02T00:00:00Z', isStaff: true }],
+      custOrders
+    ),
+    null
+  );
 });
 
 console.log(`\n${passed} checks passed.`);

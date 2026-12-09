@@ -7,6 +7,7 @@ import type { ReviewActionInput } from '@/hooks/useMessengerAiActions';
 import {
   evaluateCopilotUrgency,
   queueFilterKeyOf,
+  ruleTypeForAction,
   sortByCopilotUrgency,
   type CopilotQueueFilterKey,
 } from '@/lib/messenger-ai/urgency';
@@ -60,8 +61,8 @@ export function MessengerAiQueuePanel({
     [actions]
   );
   const counts = useMemo(() => {
-    const c = { all: actions.length, urgent: urgentIds.size, payments: 0, edits: 0, holds: 0, cancels: 0, promises: 0, other: 0 };
-    for (const a of actions) c[queueFilterKeyOf(a.actionType)]++;
+    const c = { all: actions.length, urgent: urgentIds.size, payments: 0, new_orders: 0, edits: 0, holds: 0, cancels: 0, promises: 0, other: 0 };
+    for (const a of actions) c[queueFilterKeyOf(ruleTypeForAction(a))]++;
     return c;
   }, [actions, urgentIds]);
 
@@ -81,7 +82,7 @@ export function MessengerAiQueuePanel({
         ? sorted
         : filter === 'urgent'
           ? sorted.filter((a) => urgentIds.has(a.id))
-          : sorted.filter((a) => queueFilterKeyOf(a.actionType) === filter),
+          : sorted.filter((a) => queueFilterKeyOf(ruleTypeForAction(a)) === filter),
     [sorted, filter, urgentIds]
   );
 
@@ -89,6 +90,7 @@ export function MessengerAiQueuePanel({
     { key: 'all', label: 'All', count: counts.all },
     { key: 'urgent', label: 'Urgent', count: counts.urgent, highlight: counts.urgent > 0 },
     { key: 'payments', label: 'Payments', count: counts.payments, highlight: counts.payments > 0 },
+    { key: 'new_orders', label: 'New Orders', count: counts.new_orders, highlight: counts.new_orders > 0 },
     { key: 'edits', label: 'Edits', count: counts.edits },
     { key: 'holds', label: 'Holds', count: counts.holds },
     { key: 'cancels', label: 'Cancels', count: counts.cancels },
@@ -163,7 +165,10 @@ export function MessengerAiQueuePanel({
                 action={a}
                 {...cardProps(a)}
                 pendingEditCard={a.actionType === 'payment_proof' ? pendingEditByPsid.get(a.psid) : undefined}
-                onJumpToEdits={() => setFilter('edits')}
+                onJumpToEdits={() => {
+                  const target = pendingEditByPsid.get(a.psid);
+                  setFilter(target && ruleTypeForAction(target) === 'order_create' ? 'new_orders' : 'edits');
+                }}
               />
             ))}
           </div>

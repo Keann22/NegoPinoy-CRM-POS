@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { scanTransferredInquiries } from '@/lib/services/chatbot/chatbot-burst-worker';
 import { loadChatbotSettingsAndRules } from '@/lib/services/chatbot/chatbot-settings-service';
+import { runThrottledHandoverWatchScan } from '@/lib/services/chatbot/handover-watch-service';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -42,6 +43,7 @@ export async function GET(req: Request) {
       maxThreads: Math.min(15, Math.max(1, Number(params.get('max')) || 8)),
       lookbackHours: Math.min(168, Math.max(1, Number(params.get('hours')) || 48)),
     });
+    await runThrottledHandoverWatchScan(supabase).catch(() => undefined);
 
     await supabase
       .from('chatbot_settings')

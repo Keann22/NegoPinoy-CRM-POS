@@ -7,6 +7,7 @@ import { AddCustomerDialog } from "./add-customer-dialog";
 import { AddProductDialog } from "./product-dialog";
 import { OrderLeftPanel } from "./orders/OrderLeftPanel";
 import { OrderItemsPanel } from "./orders/OrderItemsPanel";
+import { OrderPrefillBanners } from "./orders/OrderPrefillBanners";
 import { VariantSelectionDialog } from "./orders/VariantSelectionDialog";
 import { CarryOverPanel } from "./orders/CarryOverPanel";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -15,15 +16,20 @@ import { useOrderDialog } from "@/hooks/useOrderDialog";
 import { useSupabase } from "@/lib/supabase/hooks";
 import { useToast } from "@/hooks/use-toast";
 import { defaultPriceType, resolvePrice, selectWithPriceColumns, type PriceList } from "@/lib/pricing";
+import type { OrderFormValues } from "@/lib/schemas/order";
+import type { OrderDialogPrefill } from "@/types/order-prefill.types";
 
 type OrderDialogProps =
   | {
       mode: 'create';
       onOrderAdded?: () => void;
-      open?: never;
-      onOpenChange?: never;
+      onOrderCreated?: (orderId: string, values: OrderFormValues) => void | Promise<void>;
+      prefill?: OrderDialogPrefill | null;
+      open?: boolean;
+      onOpenChange?: (open: boolean) => void;
       order?: never;
       orderItems?: never;
+      onOrderSaved?: never;
     }
   | {
       mode: 'edit';
@@ -31,7 +37,10 @@ type OrderDialogProps =
       orderItems: any[];
       open: boolean;
       onOpenChange: (open: boolean) => void;
+      prefill?: OrderDialogPrefill | null;
+      onOrderSaved?: (orderId: string, values: OrderFormValues) => void | Promise<void>;
       onOrderAdded?: never;
+      onOrderCreated?: never;
     };
 
 export function OrderDialog(props: OrderDialogProps) {
@@ -86,7 +95,7 @@ export function OrderDialog(props: OrderDialogProps) {
   return (
     <>
       <Dialog open={dialogOpen} onOpenChange={handleOpenChange}>
-      {!isEditing && (
+      {!isEditing && props.open === undefined && (
         <DialogTrigger asChild>
           <Button>New Order</Button>
         </DialogTrigger>
@@ -102,6 +111,11 @@ export function OrderDialog(props: OrderDialogProps) {
         </DialogHeader>
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)}>
+            <OrderPrefillBanners
+              isEditing={isEditing}
+              prefill={props.prefill}
+              onSearchProduct={setProductSearch}
+            />
             <div className="grid gap-4 py-4 px-1 md:grid-cols-3 md:gap-8">
               <OrderLeftPanel
                 control={form.control}
@@ -219,6 +233,8 @@ export function OrderDialog(props: OrderDialogProps) {
                 }}
                 onAddProductClick={() => setAddProductOpen(true)}
                 canAddProduct={canAddProduct}
+                chatPrices={props.prefill?.chatPrices}
+                aiLineHighlights={props.prefill?.aiLineHighlights}
               />
             </div>
             {isEditing ? (
@@ -278,7 +294,9 @@ export function OrderDialog(props: OrderDialogProps) {
       <AddCustomerDialog
         open={addCustomerOpen}
         onOpenChange={setAddCustomerOpen}
-        initialName={customerSearch}
+        initialName={customerSearch || props.prefill?.extractedCustomer?.name || ''}
+        initialPhone={props.prefill?.extractedCustomer?.phone || ''}
+        initialAddress={props.prefill?.extractedCustomer?.address || ''}
         onSuccess={(customer) => {
           form.setValue("customerId", customer.id);
           setSelectedCustomer({ id: customer.id, firstName: customer.firstName, lastName: customer.lastName } as any);
@@ -313,6 +331,30 @@ export function AddOrderDialog({ onOrderAdded }: { onOrderAdded?: () => void }) 
   return <OrderDialog mode="create" onOrderAdded={onOrderAdded} />;
 }
 
-export function EditOrderDialog({ order, orderItems, open, onOpenChange }: { order: any; orderItems: any[]; open: boolean; onOpenChange: (open: boolean) => void }) {
-  return <OrderDialog mode="edit" order={order} orderItems={orderItems} open={open} onOpenChange={onOpenChange} />;
+export function EditOrderDialog({
+  order,
+  orderItems,
+  open,
+  onOpenChange,
+  prefill,
+  onOrderSaved,
+}: {
+  order: any;
+  orderItems: any[];
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  prefill?: OrderDialogPrefill | null;
+  onOrderSaved?: (orderId: string, values: OrderFormValues) => void | Promise<void>;
+}) {
+  return (
+    <OrderDialog
+      mode="edit"
+      order={order}
+      orderItems={orderItems}
+      open={open}
+      onOpenChange={onOpenChange}
+      prefill={prefill}
+      onOrderSaved={onOrderSaved}
+    />
+  );
 }

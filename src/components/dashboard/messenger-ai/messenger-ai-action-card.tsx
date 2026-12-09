@@ -9,7 +9,7 @@ import {
   type CopilotCardAudience,
   type MessengerAiAction,
 } from '@/types';
-import { evaluateCopilotUrgency } from '@/lib/messenger-ai/urgency';
+import { evaluateCopilotUrgency, ruleTypeForAction } from '@/lib/messenger-ai/urgency';
 import { formatCardAge, formatManilaDateTime } from '@/lib/messenger-ai/card-age';
 import {
   CancelSalvageReplyBox,
@@ -34,6 +34,7 @@ interface MessengerAiActionCardProps {
   onEdit: (currentPayload: CopilotActionPayload) => void;
   onReject: () => void;
   onMarkDoneRight: () => void;
+  onCreateNewOrder?: () => void;
 }
 
 export function MessengerAiActionCard({
@@ -46,6 +47,7 @@ export function MessengerAiActionCard({
   onEdit,
   onReject,
   onMarkDoneRight,
+  onCreateNewOrder,
 }: MessengerAiActionCardProps) {
   const [payload, setPayload] = useState<CopilotActionPayload>(action.proposedPayload);
   const checkOnly = isCheckOnlyCard(action, audience);
@@ -56,7 +58,13 @@ export function MessengerAiActionCard({
     setPayload(action.proposedPayload);
   }, [action.id, action.proposedPayload]);
 
-  const meta = ACTION_TYPE_META[action.actionType] || ACTION_TYPE_META.order_edit_items;
+  const effectiveType = ruleTypeForAction({
+    actionType: action.actionType,
+    orderId: 'orderId' in payload ? payload.orderId : action.orderId,
+    proposedPayload: payload,
+  });
+  const formBacked = ['payment_proof', 'order_create', 'order_edit_items', 'order_hold_or_reschedule', 'order_cancel'].includes(effectiveType);
+  const meta = ACTION_TYPE_META[effectiveType] || ACTION_TYPE_META.order_edit_items;
   const confPct = Math.round(action.confidence * 100);
   const createdLabel = formatManilaDateTime(action.createdAt);
   const age = formatCardAge(action.createdAt);
@@ -67,6 +75,14 @@ export function MessengerAiActionCard({
         ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25 font-semibold'
         : 'bg-muted/60 text-muted-foreground border-border/70 font-medium';
   const openOrders = action.openOrdersSnapshot || [];
+  const paymentTargetOrderId =
+    payload.kind === 'payment_proof'
+      ? payload.orderId || payload.shares[0]?.orderId || (openOrders.length === 1 ? openOrders[0].id : null)
+      : payload.kind === 'order_edit_items' && payload.createNewOrder
+        ? null
+        : 'orderId' in payload
+          ? payload.orderId || (openOrders.length === 1 ? openOrders[0].id : null)
+          : null;
   const showOrderSwitcher =
     openOrders.length >= 2 ||
     payload.kind === 'order_edit_items' ||
@@ -108,11 +124,21 @@ export function MessengerAiActionCard({
               </span>
             )}
             <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
-              {checkOnly
-                ? 'Check Only'
-                : action.status === 'auto_applied_pending_check'
-                  ? 'Auto-Applied (Check / Undo)'
-                  : 'Approval First'}
+              {effectiveType === 'payment_proof'
+                ? 'Opens Log Payment'
+                : effectiveType === 'order_create'
+                  ? 'Opens New Order'
+                  : effectiveType === 'order_hold_or_reschedule'
+                    ? 'Opens Ship Hold'
+                    : effectiveType === 'order_cancel'
+                      ? 'Opens Cancel Form'
+                      : effectiveType === 'order_edit_items'
+                        ? 'Opens Edit Order'
+                        : checkOnly
+                          ? 'Check Only'
+                          : action.status === 'auto_applied_pending_check'
+                            ? 'Auto-Applied (Check / Undo)'
+                            : 'Approval First'}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
@@ -154,10 +180,10 @@ export function MessengerAiActionCard({
         {action.attachmentUrl && <MessengerAiPhotoPreview url={action.attachmentUrl} />}
       </div>
 
-      {checkOnly && <CheckOnlyOrderLinks orders={openOrders} />}
+      {checkOnly && !formBacked && <CheckOnlyOrderLinks orders={openOrders} />}
 
-      {/* Multi-Order 1-Tap Switcher (payment proofs and owners only) */}
-      {!checkOnly && showOrderSwitcher && openOrders.length > 0 && (
+      {/* Multi-Order 1-Tap Switcher (form-backed cards and owners) */}
+      {(!checkOnly || formBacked) && showOrderSwitcher && openOrders.length > 0 && (
         <div className="min-w-0 border border-border/70 rounded-xl p-2.5 space-y-1.5 bg-background">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
@@ -167,9 +193,15 @@ export function MessengerAiActionCard({
           </div>
           <div className="space-y-1">
             {openOrders.map((o) => {
+              const selectedOrderId =
+                payload.kind === 'payment_proof'
+                  ? payload.orderId || (payload.shares.length === 1 ? payload.shares[0]?.orderId ?? null : null)
+                  : 'orderId' in payload
+                    ? payload.orderId
+                    : null;
               const selected =
                 (payload.kind !== 'order_edit_items' || !payload.createNewOrder) &&
-                payload.orderId === o.id;
+                selectedOrderId === o.id;
               return (
                 <label
                   key={o.id}
@@ -228,7 +260,7 @@ export function MessengerAiActionCard({
                   <strong className="uppercase text-[10px]">{it.op}:</strong> {it.quantity}× {it.productName}
                   {it.replaceProductName ? ` (replaces ${it.replaceProductName})` : ''}
                   {!it.productId && it.op !== 'remove' && (
-                    <span className="text-amber-600 font-semibold"> [Pick variant in Edit]</span>
+                    <span className="text-amber-600 font-semibold"> [Pick variant in form]</span>
                   )}
                 </span>
                 {it.unitPrice ? <span>₱{(it.unitPrice * it.quantity).toLocaleString()}</span> : null}
@@ -273,7 +305,9 @@ export function MessengerAiActionCard({
               pendingEditCard ? (
                 <div className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1.5 text-indigo-800 dark:text-indigo-200 font-medium">
                   <span className="flex-1 min-w-0">
-                    New order card pending in Edits tab ({pendingEditCard.summaryTaglish}) — apply that order first, then attach this payment.
+                    {ruleTypeForAction(pendingEditCard) === 'order_create'
+                      ? `New order card pending in New Orders (${pendingEditCard.summaryTaglish}) — create that order first, then attach this payment.`
+                      : `Order edit card pending in Edits (${pendingEditCard.summaryTaglish}) — review that edit first, then attach this payment.`}
                   </span>
                   {onJumpToEdits && (
                     <button
@@ -281,17 +315,17 @@ export function MessengerAiActionCard({
                       onClick={onJumpToEdits}
                       className="shrink-0 rounded-md border border-indigo-500/40 bg-background px-2 py-0.5 text-[10px] font-semibold hover:bg-indigo-500/10"
                     >
-                      View Edits
+                      {ruleTypeForAction(pendingEditCard) === 'order_create' ? 'View New Orders' : 'View Edits'}
                     </button>
                   )}
                 </div>
               ) : openOrders.length > 0 ? (
                 <div className="text-amber-700 dark:text-amber-300 font-semibold flex items-center gap-1">
-                  <AlertTriangle className="w-3 h-3 shrink-0" /> Pick which order this payment belongs to above, or tap Edit to split across orders.
+                  <AlertTriangle className="w-3 h-3 shrink-0" /> Pick which order this payment belongs to above (or split across orders inside Log Payment).
                 </div>
               ) : (
                 <div className="text-amber-700 dark:text-amber-300 font-semibold flex items-center gap-1">
-                  <AlertTriangle className="w-3 h-3 shrink-0" /> 0 open orders on this Messenger profile — customer may be under a different real name in CRM (tap Edit to search by real name or order #), or Sales hasn&apos;t encoded the order yet.
+                  <AlertTriangle className="w-3 h-3 shrink-0" /> 0 open orders on this Messenger profile — customer may be under a different real name in CRM (tap Find order ↗ to search by real name or order #), or Sales hasn&apos;t encoded the order yet.
                 </div>
               )
             )}
@@ -323,6 +357,9 @@ export function MessengerAiActionCard({
         action={action}
         audience={audience}
         busy={busy}
+        effectiveType={effectiveType}
+        targetOrderId={paymentTargetOrderId}
+        onCreateNewOrder={onCreateNewOrder}
         onApply={() => onConfirm(payload)}
         onEdit={() => onEdit(payload)}
         onMarkDoneRight={onMarkDoneRight}

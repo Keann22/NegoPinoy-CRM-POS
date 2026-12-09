@@ -89,11 +89,12 @@ export async function submitCreateOrder(params: {
   toast: ToastFn;
   closeDialog: () => void;
   onOrderAdded?: () => void;
+  onOrderCreated?: (orderId: string, values: OrderFormValues) => void | Promise<void>;
   pushRoute: (url: string) => void;
 }) {
   const {
     values, supabase, userUid, userProfile, isManagement, selectedCustomer,
-    carryOverAdds, urgentNote, form, toast, closeDialog, onOrderAdded, pushRoute,
+    carryOverAdds, urgentNote, form, toast, closeDialog, onOrderAdded, onOrderCreated, pushRoute,
   } = params;
 
   if (!userProfile || !supabase) {
@@ -158,6 +159,7 @@ export async function submitCreateOrder(params: {
       }
     }
 
+    await onOrderCreated?.(newOrderId, values);
     onOrderAdded?.();
     pushRoute(`/dashboard/orders/${newOrderId}?share=true`);
   } catch (e: unknown) {
@@ -181,10 +183,11 @@ export async function submitEditOrder(params: {
   toFollow: Record<string, boolean>;
   toast: ToastFn;
   closeDialog: () => void;
+  onOrderSaved?: (orderId: string, values: OrderFormValues) => void | Promise<void>;
 }) {
   const {
     values, supabase, userProfile, isManagement, selectedCustomer,
-    order, originalOrderItems, toFollow, toast, closeDialog,
+    order, originalOrderItems, toFollow, toast, closeDialog, onOrderSaved,
   } = params;
 
   if (!userProfile || !supabase) {
@@ -243,6 +246,7 @@ export async function submitEditOrder(params: {
       body: JSON.stringify({ orderId: order.id }),
     }).catch(() => {});
 
+    await onOrderSaved?.(order.id, values);
     window.location.reload();
   } catch (e: unknown) {
     console.error('Order edit failed:', e);

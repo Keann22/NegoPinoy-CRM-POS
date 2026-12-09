@@ -2,8 +2,9 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { Check, CheckCheck, Copy, ExternalLink, Pencil, X } from 'lucide-react';
-import type { CopilotCardAudience, CopilotOpenOrderOption, MessengerAiAction } from '@/types';
+import { Check, CheckCheck, Copy, ExternalLink, Pencil, PlusCircle, X } from 'lucide-react';
+import { ruleTypeForAction } from '@/lib/messenger-ai/urgency';
+import type { CopilotCardAudience, CopilotOpenOrderOption, MessengerAiAction, MessengerAiActionType } from '@/types';
 
 /** Sales check-only mode (owner, 2026-12-04): every card except payment proofs, for Sales. */
 export function isCheckOnlyCard(action: MessengerAiAction, audience: CopilotCardAudience): boolean {
@@ -82,6 +83,9 @@ interface CardButtonsProps {
   action: MessengerAiAction;
   audience: CopilotCardAudience;
   busy: boolean;
+  effectiveType?: MessengerAiActionType;
+  targetOrderId?: string | null;
+  onCreateNewOrder?: () => void;
   onApply: () => void;
   onEdit: () => void;
   onMarkDoneRight: () => void;
@@ -96,7 +100,7 @@ const WRONG = `${BTN} bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500
  * Check-only (Sales, non-payment): Done — AI is right / Done — AI is wrong.
  * Payment proofs and owners: Apply (Payment) / Edit / Done — AI is right / Done — AI is wrong.
  */
-export function MessengerAiCardButtons({ action, audience, busy, onApply, onEdit, onMarkDoneRight, onMarkWrong }: CardButtonsProps) {
+export function MessengerAiCardButtons({ action, audience, busy, effectiveType, targetOrderId, onCreateNewOrder, onApply, onEdit, onMarkDoneRight, onMarkWrong }: CardButtonsProps) {
   const autoApplied = action.status === 'auto_applied_pending_check';
   const doneRight = (
     <button type="button" disabled={busy} onClick={onMarkDoneRight} className={`${DONE_RIGHT} flex-1 min-w-[140px]`}>
@@ -110,6 +114,119 @@ export function MessengerAiCardButtons({ action, audience, busy, onApply, onEdit
       <span>{autoApplied ? 'Undo / Wrong' : 'Done — AI is wrong'}</span>
     </button>
   );
+
+  // Payment cards never apply from the card (owner, 2026-12-09): always open the real Log Payment form.
+  if (action.actionType === 'payment_proof') {
+    return (
+      <div className="space-y-2 pt-1">
+        <div className="flex flex-wrap items-center gap-2">
+          {targetOrderId ? (
+            <a
+              href={`/dashboard/orders/${targetOrderId}?copilotAction=${encodeURIComponent(action.id)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={`${BTN} flex-1 min-w-[140px] bg-emerald-600 hover:bg-emerald-700 text-white`}
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Open order ↗</span>
+            </a>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onEdit}
+              className={`${BTN} flex-1 min-w-[140px] bg-emerald-600 hover:bg-emerald-700 text-white`}
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Find order ↗</span>
+            </button>
+          )}
+          {targetOrderId && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onEdit}
+              className={`${BTN} bg-background hover:bg-muted border border-border text-foreground`}
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              <span>Other order</span>
+            </button>
+          )}
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">{doneRight}{wrong}</div>
+      </div>
+    );
+  }
+
+  const ruleType = effectiveType ?? ruleTypeForAction(action);
+  if (ruleType === 'order_create') {
+    return (
+      <div className="space-y-2 pt-1">
+        {onCreateNewOrder && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onCreateNewOrder}
+            className={`${BTN} w-full bg-indigo-600 hover:bg-indigo-700 text-white`}
+          >
+            <PlusCircle className="w-3.5 h-3.5" />
+            <span>Create order</span>
+          </button>
+        )}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">{doneRight}{wrong}</div>
+      </div>
+    );
+  }
+
+  const formQueryParam =
+    action.actionType === 'order_hold_or_reschedule'
+      ? 'copilotHold'
+      : action.actionType === 'order_cancel'
+        ? 'copilotCancel'
+        : action.actionType === 'order_edit_items'
+          ? 'copilotEdit'
+          : null;
+  if (formQueryParam) {
+    return (
+      <div className="space-y-2 pt-1">
+        <div className="flex flex-wrap items-center gap-2">
+          {targetOrderId ? (
+            <a
+              href={`/dashboard/orders/${targetOrderId}?${formQueryParam}=${encodeURIComponent(action.id)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={`${BTN} flex-1 min-w-[140px] bg-blue-600 hover:bg-blue-700 text-white`}
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Open order ↗</span>
+            </a>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onEdit}
+              className={`${BTN} flex-1 min-w-[140px] bg-blue-600 hover:bg-blue-700 text-white`}
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Find order ↗</span>
+            </button>
+          )}
+          {targetOrderId && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onEdit}
+              className={`${BTN} bg-background hover:bg-muted border border-border text-foreground`}
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              <span>Other order</span>
+            </button>
+          )}
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">{doneRight}{wrong}</div>
+      </div>
+    );
+  }
 
   if (isCheckOnlyCard(action, audience)) {
     return <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">{doneRight}{wrong}</div>;
@@ -125,7 +242,7 @@ export function MessengerAiCardButtons({ action, audience, busy, onApply, onEdit
           className={`${BTN} flex-1 min-w-[120px] bg-emerald-600 hover:bg-emerald-700 text-white`}
         >
           <Check className="w-3.5 h-3.5" />
-          <span>{busy ? 'Applying...' : action.actionType === 'payment_proof' ? 'Apply Payment' : 'Apply'}</span>
+          <span>{busy ? 'Applying...' : 'Apply'}</span>
         </button>
         <button
           type="button"

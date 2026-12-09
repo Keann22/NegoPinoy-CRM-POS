@@ -83,7 +83,7 @@ export async function handleChatbotCopilotHandoff(
     const canStageDirect =
       handoff.needed &&
       handoff.intent === 'new_order' &&
-      enabledTypes.includes('order_edit_items') &&
+      (enabledTypes.includes('order_edit_items') || enabledTypes.includes('order_create')) &&
       Boolean(draft && draft.items.length > 0 && draft.items.every((i) => Boolean(i.productId) && !parentIds.has(i.productId!)));
 
     const burst: ReadyMessageBurst = {

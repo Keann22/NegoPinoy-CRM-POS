@@ -53,7 +53,7 @@ export function TasksAiChecksSection() {
         {!collapsed && (
           <CardDescription className="break-words">
             The AI spotted these in Messenger. Handle each one in the CRM, then tap <b>Done — AI is right</b> or{' '}
-            <b>Done — AI is wrong</b>. Payment proofs can also be applied from the card.
+            <b>Done — AI is wrong</b>. Payment proofs open the order&apos;s Log Payment form pre-filled.
           </CardDescription>
         )}
       </CardHeader>

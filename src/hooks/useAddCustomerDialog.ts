@@ -30,6 +30,8 @@ export interface UseAddCustomerDialogProps {
   onOpenChange?: (open: boolean) => void;
   onSuccess?: (customer: {id: string, firstName: string, lastName: string}) => void;
   initialName?: string;
+  initialPhone?: string;
+  initialAddress?: string;
   customerToEdit?: any;
 }
 
@@ -141,18 +143,18 @@ export function useAddCustomerDialog(props: UseAddCustomerDialogProps) {
                   firstName: firstName,
                   lastName: lastName,
                   email: "",
-                  phoneNumber: "",
+                  phoneNumber: props.initialPhone || "",
                   facebookProfileLink: "",
                   region: "",
                   province: "",
                   city: "",
                   barangay: "",
                   postalCode: "",
-                  streetAddress: "",
+                  streetAddress: props.initialAddress || "",
               });
           }
       }
-  }, [open, isAddressLoaded, addressData, props.initialName, props.customerToEdit, form]);
+  }, [open, isAddressLoaded, addressData, props.initialName, props.initialPhone, props.initialAddress, props.customerToEdit, form]);
 
   async function onSubmit(values: CustomerFormValues) {
     setOpen?.(false);

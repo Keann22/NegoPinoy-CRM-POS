@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Search } from 'lucide-react';
+import { ExternalLink, Search } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import type { CopilotOpenOrderOption } from '@/types';
 
@@ -11,9 +11,13 @@ import type { CopilotOpenOrderOption } from '@/types';
  */
 export function MessengerAiOrderSearch({
   excludeIds,
+  copilotActionId,
+  actionQueryParam = 'copilotAction',
   onPick,
 }: {
   excludeIds: string[];
+  copilotActionId?: string;
+  actionQueryParam?: 'copilotAction' | 'copilotHold' | 'copilotCancel' | 'copilotEdit';
   onPick: (order: CopilotOpenOrderOption) => void;
 }) {
   const [query, setQuery] = useState('');
@@ -53,23 +57,38 @@ export function MessengerAiOrderSearch({
       </div>
       {searching && <div className="text-[10px] text-muted-foreground">Searching…</div>}
       {shown.map((o) => (
-        <button
+        <div
           key={o.id}
-          type="button"
-          onClick={() => {
-            onPick(o);
-            setQuery('');
-            setResults([]);
-          }}
-          className="w-full min-w-0 overflow-hidden text-left border border-border rounded-lg p-2 hover:bg-muted/60"
+          className="w-full min-w-0 overflow-hidden border border-border rounded-lg p-2 hover:bg-muted/60 flex items-center justify-between gap-2"
         >
-          <div className="font-semibold">
-            {o.shortId} • {o.customerName || 'Customer'} • {o.status} • Bal ₱{o.balanceDue.toLocaleString()}
-          </div>
-          <div className="text-[10px] text-muted-foreground line-clamp-2 break-words">
-            {o.orderDate} • {o.paymentMethod} • {o.itemsSummary}
-          </div>
-        </button>
+          <button
+            type="button"
+            onClick={() => {
+              onPick(o);
+              setQuery('');
+              setResults([]);
+            }}
+            className="min-w-0 flex-1 text-left"
+          >
+            <div className="font-semibold">
+              {o.shortId} • {o.customerName || 'Customer'} • {o.status} • Bal ₱{o.balanceDue.toLocaleString()}
+            </div>
+            <div className="text-[10px] text-muted-foreground line-clamp-2 break-words">
+              {o.orderDate} • {o.paymentMethod} • {o.itemsSummary}
+            </div>
+          </button>
+          {copilotActionId && (
+            <a
+              href={`/dashboard/orders/${o.id}?${actionQueryParam}=${encodeURIComponent(copilotActionId)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="shrink-0 inline-flex items-center gap-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-1 text-[11px] font-semibold"
+            >
+              <span>View order ↗</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          )}
+        </div>
       ))}
       {!searching && query.trim().length >= 2 && shown.length === 0 && (
         <div className="text-[10px] text-muted-foreground">No orders found.</div>

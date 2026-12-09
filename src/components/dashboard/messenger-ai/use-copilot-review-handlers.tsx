@@ -5,6 +5,7 @@ import { useToast } from '@/hooks/use-toast';
 import type { ReviewActionInput } from '@/hooks/useMessengerAiActions';
 import type { CopilotActionPayload, CopilotCardAudience, MessengerAiAction, MessengerAiErrorCategory } from '@/types';
 import { copyReplyToastAction } from './copy-reply-toast-action';
+import { CopilotNewOrderLauncher } from './copilot-new-order-launcher';
 import { MessengerAiEditDialog } from './messenger-ai-edit-dialog';
 import { MessengerAiRejectDialog } from './messenger-ai-reject-dialog';
 
@@ -27,6 +28,7 @@ export function useCopilotReviewHandlers({
   const { toast } = useToast();
   const [editing, setEditing] = useState<{ action: MessengerAiAction; payload: CopilotActionPayload } | null>(null);
   const [rejecting, setRejecting] = useState<MessengerAiAction | null>(null);
+  const [newOrderAction, setNewOrderAction] = useState<MessengerAiAction | null>(null);
 
   const fail = (title: string, err: unknown) =>
     toast({ variant: 'destructive', title, description: err instanceof Error ? err.message : String(err) });
@@ -94,6 +96,7 @@ export function useCopilotReviewHandlers({
           }
         }}
       />
+      <CopilotNewOrderLauncher action={newOrderAction} onClose={() => setNewOrderAction(null)} />
     </>
   );
 
@@ -105,7 +108,8 @@ export function useCopilotReviewHandlers({
     onEdit: (p: CopilotActionPayload) => setEditing({ action: a, payload: p }),
     onReject: () => setRejecting(a),
     onMarkDoneRight: () => void handleMarkDoneRight(a),
+    onCreateNewOrder: () => setNewOrderAction(a),
   });
 
-  return { cardProps, dialogs, dialogOpen: Boolean(editing || rejecting) };
+  return { cardProps, dialogs, dialogOpen: Boolean(editing || rejecting || newOrderAction) };
 }

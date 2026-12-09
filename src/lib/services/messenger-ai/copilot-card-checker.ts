@@ -14,6 +14,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { quickMismatchProblems } from '@/lib/messenger-ai/card-guard-rules';
+import { ruleTypeForAction } from '@/lib/messenger-ai/urgency';
 import type {
   CopilotActionPayload,
   CopilotGuardVerdict,
@@ -193,10 +194,15 @@ export async function guardColumnsForNewCard(
   const checked = await checkNewCard(input);
   if (!checked) return { guard_verdict: null, guard_notes: [] };
   if (checked.verdict === 'not_an_action') {
+    const ruleType = ruleTypeForAction({
+      actionType: input.actionType,
+      proposedPayload: input.proposedPayload,
+      orderId: null,
+    });
     const { data: rule } = await supabase
       .from('messenger_ai_action_rules')
       .select('guard_auto_close')
-      .eq('action_type', input.actionType)
+      .eq('action_type', ruleType)
       .maybeSingle();
     if (rule?.guard_auto_close) {
       return {

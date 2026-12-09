@@ -49,6 +49,11 @@ export function isTransferTriggerMessage(text: string | null | undefined): boole
   return META_TRANSFER_RE.test(text.trim());
 }
 
+export function isHumanTakeoverMessage(text: string | null | undefined): boolean {
+  if (!text) return false;
+  return META_HUMAN_TAKEOVER_RE.test(text.trim());
+}
+
 export function extractTransferReason(text: string): MetaTransferReason {
   const lower = text.toLowerCase();
   if (lower.includes('ready to buy')) return 'ready_to_buy';
@@ -83,6 +88,11 @@ export function isTrivialCustomerMessage(text: string | null | undefined, imageU
 const META_HANDOFF_RE =
   /(connected you with|i'?ve connected|i have connected|na-?connect na (po )?kita|naikonekta|ikinonekta|transferred you|someone from our team|our team will|team will (help|assist|get back|reply)|isang (team member|agent)|sasagutin (po )?kayo ng|ipapasa ko)/i;
 
+export function isMetaHandoffMessage(text: string | null | undefined): boolean {
+  if (!text) return false;
+  return META_HANDOFF_RE.test(text.trim());
+}
+
 /**
  * The customer messages our page hasn't answered yet: everything the customer wrote since
  * sales or Meta's AI last really replied (a Meta hand-off line doesn't count as a reply).
@@ -98,6 +108,7 @@ export function pickUnansweredCustomerLogs<T extends ThreadLogRow>(logs: T[], ma
     const l = logs[i];
     const text = (l.message_text || '').trim();
     if (isMetaSystemOrNoise(text)) continue;
+    if (l.sender_type !== 'customer' && l.metadata?.delivery === 'failed') continue;
     if (l.sender_type === 'customer') {
       const imgUrl = typeof l.metadata?.image_url === 'string' ? l.metadata.image_url : null;
       if (isTrivialCustomerMessage(text, imgUrl)) acks.unshift(l);
@@ -333,6 +344,9 @@ export function classifyMetaThread(logsChronological: ThreadLogRow[]): MetaThrea
     }
 
     const meta = row.metadata || {};
+    if (row.sender_type !== 'customer' && meta.delivery === 'failed') {
+      continue;
+    }
     const rawImg = typeof meta.image_url === 'string' ? meta.image_url : null;
     const isSticker = isStickerImageUrl(rawImg);
     const hasImage = !isSticker && (Boolean(rawImg) || text === '[Sent a photo]');

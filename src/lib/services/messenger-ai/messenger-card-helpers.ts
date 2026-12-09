@@ -264,6 +264,63 @@ export async function fetchAllPendingActionRows(
   return all;
 }
 
+/** Scoped pending query for `/api/messenger-ai/for-order` so order pages don't scan the entire queue. */
+export async function fetchPendingActionsForOrder(
+  supabase: SupabaseClient,
+  orderId: string,
+  customerId: string | null,
+  includeActionId?: string | null
+): Promise<Array<Record<string, unknown>>> {
+  const filters = [`order_id.eq.${orderId}`];
+  if (customerId) filters.push(`customer_id.eq.${customerId}`);
+  if (includeActionId) filters.push(`id.eq.${includeActionId}`);
+
+  const [directRes, indirectRes] = await Promise.all([
+    supabase
+      .from('messenger_ai_actions')
+      .select('*')
+      .in('status', ['pending_confirm', 'auto_applied_pending_check'])
+      .or(filters.join(','))
+      .order('created_at', { ascending: false })
+      .limit(50),
+    // Also catch unlinked chats (customer_id IS NULL) or duplicate-customer cards that reference orderId in shares/withOrderIds/snapshot.
+    supabase
+      .from('messenger_ai_actions')
+      .select('*')
+      .in('status', ['pending_confirm', 'auto_applied_pending_check'])
+      .in('action_type', ['payment_proof', 'order_hold_or_reschedule', 'order_cancel', 'order_edit_items', 'bus_shipping_request'])
+      .order('created_at', { ascending: false })
+      .limit(200),
+  ]);
+  if (directRes.error) throw directRes.error;
+  if (indirectRes.error) throw indirectRes.error;
+
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const r of (directRes.data ?? []) as Array<Record<string, unknown>>) {
+    byId.set(String(r.id), r);
+  }
+  for (const r of (indirectRes.data ?? []) as Array<Record<string, unknown>>) {
+    const id = String(r.id);
+    if (byId.has(id)) continue;
+    const payload = r.proposed_payload as Record<string, unknown> | null;
+    const shares = Array.isArray(payload?.shares) ? (payload.shares as Array<{ orderId?: string }>) : [];
+    const withIds = Array.isArray(payload?.withOrderIds) ? (payload.withOrderIds as string[]) : [];
+    const orderIds = Array.isArray(payload?.orderIds) ? (payload.orderIds as string[]) : [];
+    const snap = Array.isArray(r.open_orders_snapshot) ? (r.open_orders_snapshot as Array<{ id?: string }>) : [];
+    const matchesOrder =
+      payload?.orderId === orderId ||
+      shares.some((s) => s.orderId === orderId) ||
+      withIds.includes(orderId) ||
+      orderIds.includes(orderId) ||
+      snap.some((o) => o.id === orderId);
+    if (matchesOrder) byId.set(id, r);
+  }
+
+  return Array.from(byId.values()).sort((a, b) =>
+    String(b.created_at || '').localeCompare(String(a.created_at || ''))
+  );
+}
+
 const TERMINAL_STATUSES = ['Shipped', 'Delivered', 'Completed', 'Payment Received (COD)', 'Returned', 'Cancelled'];
 
 /**

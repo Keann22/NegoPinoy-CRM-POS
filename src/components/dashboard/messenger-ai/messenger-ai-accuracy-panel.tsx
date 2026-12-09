@@ -103,7 +103,7 @@ export function MessengerAiAccuracyPanel({
             <div>
               <h3 className="font-bold text-sm">Action Rules &amp; Accuracy Scoreboard</h3>
               <p className="text-xs text-muted-foreground">
-                <b>Show to Sales</b> puts a check type on Sales&apos; AI Checks list and Tasks page (check-only, except payments). <b>Urgent Pop-up</b> also interrupts Sales, only for cards that meet the urgency rule below. Graduate to Auto-Apply at 95%+ accuracy (30+ checks).
+                <b>Show to Sales</b> puts a check type on Sales&apos; AI Checks list and Tasks page (check-only, except form-backed cards). <b>Urgent Pop-up</b> also interrupts Sales, only for cards that meet the urgency rule below. Graduate to Auto-Apply at 95%+ accuracy (100+ checks; payments, cancels, edits &amp; new orders always use forms).
               </p>
             </div>
           </div>
@@ -192,18 +192,24 @@ export function MessengerAiAccuracyPanel({
                           : 'Urgent Pop-up: OFF'}
                     </button>
 
-                    <button
-                      type="button"
-                      disabled={rule.phase > 1}
-                      onClick={() =>
-                        void onUpdateRule(rule.actionType, {
-                          mode: rule.mode === 'stage_confirm' ? 'auto_apply' : 'stage_confirm',
-                        })
-                      }
-                      className="px-2.5 py-1 rounded-lg border border-border bg-background hover:bg-muted text-[11px] font-semibold disabled:opacity-40"
-                    >
-                      {rule.mode === 'auto_apply' ? 'Auto-Apply' : 'Approval First'}
-                    </button>
+                    {(() => {
+                      const formOnlyRule = ['payment_proof', 'order_cancel', 'order_edit_items', 'order_create'].includes(rule.actionType);
+                      return (
+                        <button
+                          type="button"
+                          disabled={rule.phase > 1 || formOnlyRule}
+                          title={formOnlyRule ? 'Always opens the real CRM form — never auto-applied.' : undefined}
+                          onClick={() =>
+                            void onUpdateRule(rule.actionType, {
+                              mode: rule.mode === 'stage_confirm' ? 'auto_apply' : 'stage_confirm',
+                            })
+                          }
+                          className="px-2.5 py-1 rounded-lg border border-border bg-background hover:bg-muted text-[11px] font-semibold disabled:opacity-40"
+                        >
+                          {formOnlyRule ? 'Form only' : rule.mode === 'auto_apply' ? 'Auto-Apply' : 'Approval First'}
+                        </button>
+                      );
+                    })()}
 
                     {rule.actionType !== 'payment_proof' && rule.actionType !== 'bus_shipping_request' && (
                       <button

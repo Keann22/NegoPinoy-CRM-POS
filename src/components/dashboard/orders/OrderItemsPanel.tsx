@@ -47,6 +47,8 @@ interface OrderItemsPanelProps {
   canAddProduct?: boolean;
   /** Edit Order: the lines as saved, so only added pieces need the out-at-supplier tick. */
   originalItems?: { productId: string; quantity: number }[];
+  chatPrices?: Record<string, number>;
+  aiLineHighlights?: Record<string, string>;
 }
 
 export function OrderItemsPanel({
@@ -75,6 +77,8 @@ export function OrderItemsPanel({
   onAddProductClick,
   canAddProduct = true,
   originalItems = [],
+  chatPrices,
+  aiLineHighlights,
 }: OrderItemsPanelProps) {
   const includeInsurance = watch('includeInsurance');
   // Items out at the supplier (owner, 2026-11-20): warn and ask for the customer's OK.
@@ -100,11 +104,23 @@ export function OrderItemsPanel({
             const typeOptions: PriceType[] = priceList ? selectablePriceTypes(priceList) : [];
             // Installment and custom are never picked directly, but must be listed while they are the current value.
             if (priceType && !typeOptions.includes(priceType)) typeOptions.push(priceType);
+            const currentSellingPrice = Number(watch(`orderItems.${index}.sellingPriceAtSale`) || 0);
+            const chatQuoted = chatPrices?.[field.productId];
+            const chatQuoteDiffers = chatQuoted != null && Math.abs(chatQuoted - currentSellingPrice) > 1;
+            const chatQuotePhrase = aiLineHighlights?.[field.productId];
             return (
-            <div key={field.id} className="px-2 pb-2">
+            <div key={field.id} className={`px-2 pb-2 ${chatQuotePhrase ? 'bg-blue-500/5 border-l-2 border-l-blue-500 rounded-r' : ''}`}>
             <div className="flex gap-2 items-center">
               <div className="flex-1 min-w-0 pr-2">
                 <p className="text-sm font-medium truncate">{field.productName}</p>
+                {chatQuotePhrase && (
+                  <p className="text-[11px] text-blue-700 dark:text-blue-300 truncate">From chat: &ldquo;{chatQuotePhrase}&rdquo;</p>
+                )}
+                {chatQuoteDiffers && (
+                  <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                    Customer was told ₱{chatQuoted.toLocaleString('en-PH')} in chat
+                  </p>
+                )}
                 <Select
                   value={priceType ?? ''}
                   disabled={!priceList}

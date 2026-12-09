@@ -7,6 +7,7 @@ import { Card } from '@/components/ui/card';
 import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/badge';
 import { useToast } from '@/hooks/use-toast';
+import { HandoverWatchSettingsCard } from './handover-watch-settings-card';
 import type { ChatbotSettings, ChatbotTopic, ChatbotTopicRule } from '@/types';
 
 interface Props {
@@ -249,6 +250,8 @@ export function ChatbotSettingsPanel({
           </Button>
         </div>
       </Card>
+
+      <HandoverWatchSettingsCard />
     </div>
   );
 }

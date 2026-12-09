@@ -1,6 +1,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { shelfNumberOf } from '@/lib/services/inventory/shelf-stock-service';
-import { evaluateCopilotUrgency, sortByCopilotUrgency } from '@/lib/messenger-ai/urgency';
+import {
+  evaluateCopilotUrgency,
+  isHintForOrder,
+  isPrimaryForOrder,
+  ruleTypeForAction,
+  sortByCopilotUrgency,
+} from '@/lib/messenger-ai/urgency';
 import type {
   CopilotActionPayload,
   CopilotOpenOrderOption,
@@ -16,10 +22,11 @@ import type {
 } from '@/types';
 import { isActionSuperseded } from './messenger-action-executor';
 import { closeCards, findHandledCards } from './copilot-card-guard';
-import { fetchAllPendingActionRows } from './messenger-card-helpers';
+import { fetchAllPendingActionRows, fetchPendingActionsForOrder } from './messenger-card-helpers';
 import { syncTeamCardOwners } from './copilot-claim-service';
 import { gradeActionFromSales } from './messenger-sales-grader';
 import { buildAccuracySummary, mapAliasRow, mapLessonRow } from './messenger-learning-service';
+import { persistMessengerProofImage } from './messenger-proof-and-autoscan';
 
 export function toRule(r: Record<string, unknown>): MessengerAiRule {
   return {
@@ -147,7 +154,7 @@ export async function getCopilotDashboardData(supabase: SupabaseClient): Promise
       .limit(50),
     supabase
       .from('messenger_ai_actions')
-      .select('action_type, verdict, error_category')
+      .select('action_type, order_id, proposed_payload, verdict, error_category')
       .not('verdict', 'is', null)
       .limit(2000),
     supabase
@@ -180,7 +187,13 @@ export async function getCopilotDashboardData(supabase: SupabaseClient): Promise
       .pop() ?? null;
   const { accuracyByAction, topErrorCategories } = buildAccuracySummary(
     rules,
-    (statsRes.data ?? []) as Array<{ action_type: string; verdict: string | null; error_category: string | null }>
+    (statsRes.data ?? []) as Array<{
+      action_type: string;
+      order_id?: string | null;
+      proposed_payload?: CopilotActionPayload | null;
+      verdict: string | null;
+      error_category: string | null;
+    }>
   );
 
   const pendingActions = pendingRows.map((r) => toAction(r));
@@ -266,7 +279,8 @@ type CopilotQueueCaller = { id: string; isManagement: boolean; isSales?: boolean
 async function fetchVisibleOpenActions(
   supabase: SupabaseClient,
   caller: CopilotQueueCaller,
-  mode: 'popup' | 'queue'
+  mode: 'popup' | 'queue',
+  orderScope?: { orderId: string; customerId: string | null; includeActionId?: string | null }
 ): Promise<MessengerAiAction[]> {
   // Inventory-only staff and other roles never get Messenger checks (D8).
   if (!caller.isManagement && !caller.isSales) return [];
@@ -275,7 +289,9 @@ async function fetchVisibleOpenActions(
     supabase
       .from('messenger_ai_action_rules')
       .select('action_type, show_in_sales_tasks, show_sales_popup, sales_visible_since'),
-    fetchAllPendingActionRows(supabase),
+    orderScope
+      ? fetchPendingActionsForOrder(supabase, orderScope.orderId, orderScope.customerId, orderScope.includeActionId)
+      : fetchAllPendingActionRows(supabase),
   ]);
 
   const ruleByType = new Map(
@@ -293,10 +309,17 @@ async function fetchVisibleOpenActions(
   await syncTeamCardOwners(supabase, allActions).catch((e) => console.error('syncTeamCardOwners failed:', e));
   const candidates = allActions
     .filter((a) => {
+      if (orderScope) {
+        const matchesOrder =
+          isPrimaryForOrder(a, orderScope.orderId) ||
+          isHintForOrder(a, orderScope.orderId, orderScope.customerId) ||
+          (Boolean(orderScope.includeActionId) && a.id === orderScope.includeActionId);
+        if (!matchesOrder) return false;
+      }
       const isMine = a.assigneeIds.length === 0 || a.assigneeIds.includes(caller.id);
       if (mode === 'queue' && caller.isManagement) return true;
       if (!caller.isManagement && (a.notMineIds ?? []).includes(caller.id)) return false;
-      const rule = ruleByType.get(a.actionType);
+      const rule = ruleByType.get(ruleTypeForAction(a));
       if (!rule) return false;
       const freshEnough = caller.isManagement || rule.since === null || new Date(a.createdAt).getTime() >= rule.since;
       if (!freshEnough || !(caller.isManagement || isMine)) return false;
@@ -354,6 +377,41 @@ export async function listPopupActions(supabase: SupabaseClient, caller: Copilot
 
 export async function listQueueActions(supabase: SupabaseClient, caller: CopilotQueueCaller): Promise<MessengerAiAction[]> {
   return fetchVisibleOpenActions(supabase, caller, 'queue');
+}
+
+export async function listOrderActions(
+  supabase: SupabaseClient,
+  caller: CopilotQueueCaller,
+  orderId: string,
+  opts?: { actionId?: string | null; persistProof?: boolean }
+): Promise<{ primary: MessengerAiAction[]; hints: MessengerAiAction[]; selectedAction: MessengerAiAction | null }> {
+  const { data: ord } = await supabase.from('orders').select('id, customer_id').eq('id', orderId).maybeSingle();
+  const customerId = ord?.customer_id ? String(ord.customer_id) : null;
+  if (!ord && !opts?.actionId) return { primary: [], hints: [], selectedAction: null };
+
+  const visible = await fetchVisibleOpenActions(supabase, caller, 'queue', {
+    orderId,
+    customerId,
+    includeActionId: opts?.actionId ?? null,
+  });
+
+  if (opts?.persistProof || opts?.actionId) {
+    const marker = '/storage/v1/object/public/proof_of_payment/';
+    for (const card of visible) {
+      if (card.actionType !== 'payment_proof' || !card.attachmentUrl) continue;
+      if (!/^https?:\/\//i.test(card.attachmentUrl) || card.attachmentUrl.includes(marker)) continue;
+      const archived = await persistMessengerProofImage(supabase, card.attachmentUrl, card.psid).catch(() => null);
+      if (archived && archived !== card.attachmentUrl) {
+        card.attachmentUrl = archived;
+        await supabase.from('messenger_ai_actions').update({ attachment_url: archived }).eq('id', card.id);
+      }
+    }
+  }
+
+  const primary = visible.filter((a) => isPrimaryForOrder(a, orderId));
+  const hints = visible.filter((a) => isHintForOrder(a, orderId, customerId));
+  const selectedAction = opts?.actionId ? visible.find((a) => a.id === opts.actionId) ?? null : null;
+  return { primary, hints, selectedAction };
 }
 
 /**

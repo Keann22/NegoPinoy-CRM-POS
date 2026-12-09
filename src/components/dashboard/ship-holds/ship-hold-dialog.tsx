@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
+import { notifyMessengerAiChanged } from '@/hooks/useMessengerAiActions';
 import { releaseShipHold, saveShipHold, useShipHoldForm } from '@/hooks/useShipHolds';
 import {
   DEFAULT_CHECK_DAYS, NOT_PICKED_STATUSES, PICK_LEAD_DAYS, addDaysPht, paidEnough, pickStartsOn, shortPhtDate,
@@ -27,6 +28,15 @@ const chip = (active: boolean) => cn(
   active ? 'border-primary bg-primary text-primary-foreground' : 'hover:bg-muted'
 );
 
+export interface ShipHoldPrefill {
+  kind?: ShipHoldKind;
+  shipVia?: ShipVia;
+  checkOn?: string;
+  withOrderIds?: string[];
+  note?: string;
+  copilotActionId?: string;
+}
+
 interface Props {
   orderId: string | null;
   open: boolean;
@@ -34,6 +44,7 @@ interface Props {
   onSaved?: () => void;
   /** Reason picked when the order has no hold yet (the "Don't pick yet" answer opens it on "Ship on a date"). */
   defaultKind?: ShipHoldKind;
+  prefill?: ShipHoldPrefill | null;
   /** Task this dialog was opened from, so it can be marked Done together with saving the hold. */
   task?: { id: string; message: string; assigneeName?: string } | null;
 }
@@ -43,7 +54,7 @@ interface Props {
  * is asked again, and which of the customer's orders ship with it. Replaces the
  * free-text Delay box on Packed Orders.
  */
-export function ShipHoldDialog({ orderId, open, onOpenChange, onSaved, defaultKind, task }: Props) {
+export function ShipHoldDialog({ orderId, open, onOpenChange, onSaved, defaultKind, prefill, task }: Props) {
   const { form, error, loading } = useShipHoldForm(open ? orderId : null);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -56,15 +67,16 @@ export function ShipHoldDialog({ orderId, open, onOpenChange, onSaved, defaultKi
         </DialogHeader>
         {loading && <p className="text-sm text-muted-foreground">Loading the order…</p>}
         {error && <p className="text-sm text-destructive">{error}</p>}
-        {form && <HoldForm key={`${form.orderId}:${task?.id || ''}`} form={form} defaultKind={defaultKind} task={task} onCancel={() => onOpenChange(false)} onSaved={() => { onSaved?.(); onOpenChange(false); }} />}
+        {form && <HoldForm key={`${form.orderId}:${task?.id || ''}:${prefill?.copilotActionId || ''}`} form={form} defaultKind={defaultKind} prefill={prefill} task={task} onCancel={() => onOpenChange(false)} onSaved={() => { onSaved?.(); onOpenChange(false); }} />}
       </DialogContent>
     </Dialog>
   );
 }
 
-function HoldForm({ form, defaultKind, task, onCancel, onSaved }: {
+function HoldForm({ form, defaultKind, prefill, task, onCancel, onSaved }: {
   form: ShipHoldFormData;
   defaultKind?: ShipHoldKind;
+  prefill?: ShipHoldPrefill | null;
   task?: { id: string; message: string; assigneeName?: string } | null;
   onCancel: () => void;
   onSaved: () => void;
@@ -73,14 +85,18 @@ function HoldForm({ form, defaultKind, task, onCancel, onSaved }: {
   const h = form.hold;
   const busHint = /bus/i.test(form.holdText || '');
   const notPicked = NOT_PICKED_STATUSES.includes(form.status);
-  // Not picked yet: the usual reason is "ship on a date" (reserved for later).
-  const firstKind = h?.kind || defaultKind || (notPicked ? 'date' : null);
+  // When prefill is supplied (from a Copilot card), it takes precedence over any existing hold.
+  const firstKind = prefill?.kind || h?.kind || defaultKind || (notPicked ? 'date' : null);
   const [kind, setKind] = useState<ShipHoldKind | null>(firstKind);
-  const [note, setNote] = useState(h?.note || (!h && form.holdText ? form.holdText : ''));
-  const [checkOn, setCheckOn] = useState(h?.checkOn || (firstKind === 'date' ? '' : addDaysPht(DEFAULT_CHECK_DAYS)));
-  const [shipVia, setShipVia] = useState<ShipVia>(h?.shipVia || (busHint ? 'bus' : 'courier'));
+  const [note, setNote] = useState(prefill?.note || h?.note || (!h && form.holdText ? form.holdText : ''));
+  const [checkOn, setCheckOn] = useState(prefill?.checkOn || h?.checkOn || (firstKind === 'date' ? '' : addDaysPht(DEFAULT_CHECK_DAYS)));
+  const [shipVia, setShipVia] = useState<ShipVia>(prefill?.shipVia || h?.shipVia || (busHint ? 'bus' : 'courier'));
   const [withIds, setWithIds] = useState<string[]>(
-    h?.groupId ? h.orders.map((o) => o.id).filter((id) => id !== form.orderId) : form.others.map((o) => o.id),
+    prefill?.withOrderIds?.length
+      ? prefill.withOrderIds
+      : h?.groupId
+        ? h.orders.map((o) => o.id).filter((id) => id !== form.orderId)
+        : form.others.map((o) => o.id),
   );
   const linkableTasks = useMemo(() => {
     const map = new Map<string, { id: string; message: string; assigneeName?: string }>();
@@ -127,6 +143,28 @@ function HoldForm({ form, defaultKind, task, onCancel, onSaved }: {
       });
       const closedCount = res.closedTaskIds?.length || 0;
       const taskNote = closedCount > 0 ? ` ${closedCount === 1 ? 'Task' : `${closedCount} tasks`} marked Done.` : '';
+      if (prefill?.copilotActionId) {
+        await fetch('/api/messenger-ai/review', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            actionId: prefill.copilotActionId,
+            verdict: 'correct',
+            appliedVia: 'form',
+            finalPayload: {
+              kind: 'order_hold_or_reschedule',
+              orderId: form.orderId,
+              holdKind: kind,
+              shipVia,
+              checkOn,
+              withOrderIds: kind === 'with_orders' ? withIds : [],
+              note,
+            },
+            formResult: { orderId: form.orderId, summary: `Hold set (${kind}, ${checkOn}) via form` },
+          }),
+        }).catch(() => undefined);
+        notifyMessengerAiChanged();
+      }
       toast({
         title: 'On hold',
         description: (shipLater
@@ -148,6 +186,17 @@ function HoldForm({ form, defaultKind, task, onCancel, onSaved }: {
       const res = await releaseShipHold(h.id, closeTaskIds);
       const closedCount = res.closedTaskIds?.length || 0;
       const taskNote = closedCount > 0 ? ` ${closedCount === 1 ? 'Task' : `${closedCount} tasks`} marked Done.` : '';
+      if (prefill?.copilotActionId) {
+        await fetch('/api/messenger-ai/review', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            actionId: prefill.copilotActionId,
+            handledReason: 'done_myself',
+          }),
+        }).catch(() => undefined);
+        notifyMessengerAiChanged();
+      }
       toast({ title: 'Hold released', description: `Order is back to Ready to ship.${taskNote}` });
       onSaved();
     } catch (e) {
@@ -160,6 +209,11 @@ function HoldForm({ form, defaultKind, task, onCancel, onSaved }: {
   return (
     <>
       <div className="space-y-4">
+        {h && prefill && (
+          <p className="rounded-md border border-blue-500/30 bg-blue-500/5 px-2.5 py-1.5 text-xs text-blue-900 dark:text-blue-200">
+            Existing hold: <b>{SHIP_HOLD_KINDS[h.kind].label}</b> (check {shortPhtDate(h.checkOn)}). Pre-filled below with the customer&apos;s new request.
+          </p>
+        )}
         {!h && form.holdText && (
           <p className="rounded-md bg-muted px-2 py-1.5 text-xs">Written before: &ldquo;{form.holdText}&rdquo;</p>
         )}

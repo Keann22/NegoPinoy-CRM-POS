@@ -44,6 +44,8 @@ export async function POST(req: Request) {
       staffNote?: string | null;
       handledReason?: HandledReason;
       checkOnly?: boolean;
+      appliedVia?: 'form';
+      formResult?: { paymentIds?: string[]; transferId?: string | null; orderId?: string | null; linkCustomerId?: string | null; summary?: string | null };
     };
 
     // "Already handled": closes the card with no lesson (staff did it outside Copilot).
@@ -52,20 +54,24 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: true });
     }
 
-    if (!body.actionId || !body.verdict) {
+    const effectiveVerdict: MessengerAiVerdict | undefined =
+      body.verdict ?? (body.appliedVia === 'form' ? 'correct' : undefined);
+    if (!body.actionId || !effectiveVerdict) {
       return NextResponse.json({ error: 'actionId and verdict are required.' }, { status: 400 });
     }
-    if (!['correct', 'edited', 'rejected'].includes(body.verdict)) {
+    if (!['correct', 'edited', 'rejected'].includes(effectiveVerdict)) {
       return NextResponse.json({ error: 'Invalid verdict.' }, { status: 400 });
     }
 
     const result = await reviewCopilotAction(supabase, {
       actionId: body.actionId,
-      verdict: body.verdict,
+      verdict: effectiveVerdict,
       finalPayload: body.finalPayload,
       errorCategory: body.errorCategory ?? null,
       staffNote: body.staffNote ?? null,
       checkOnly: Boolean(body.checkOnly),
+      appliedVia: body.appliedVia,
+      formResult: body.formResult,
       caller,
     });
 

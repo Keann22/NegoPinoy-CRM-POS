@@ -83,12 +83,20 @@ export async function appendTransferShare(
     throw new TransferError(`#${shortId(targetOrder.id)} is ${targetOrder.status}.`);
   }
 
+  let linkedSeedTransfer = false;
   if (!seedPay.transfer_id) {
-    await supabase
+    const { error: seedUpdErr } = await supabase
       .from('payments')
       .update({ transfer_id: transferId, transfer_amount: transferAmount })
       .eq('id', seedPay.id);
+    if (seedUpdErr) throw seedUpdErr;
+    linkedSeedTransfer = true;
   }
+
+  const revertSeedTransfer = async () => {
+    if (!linkedSeedTransfer) return;
+    await supabase.from('payments').update({ transfer_id: null, transfer_amount: null }).eq('id', seedPay.id);
+  };
 
   const method = input.paymentMethod || String(seedPay.payment_method || 'GCash');
   const note = `${(input.notes || '').trim()} [Added share of ${peso(transferAmount)} transfer]`.trim();
@@ -109,7 +117,10 @@ export async function appendTransferShare(
     })
     .select('id')
     .single();
-  if (insErr || !inserted) throw insErr || new TransferError('Failed to insert share.');
+  if (insErr || !inserted) {
+    await revertSeedTransfer();
+    throw insErr || new TransferError('Failed to insert share.');
+  }
 
   const effect = paymentEffect(targetOrder, shareAmt, method);
   const { error: updErr } = await supabase
@@ -118,6 +129,7 @@ export async function appendTransferShare(
     .eq('id', targetOrder.id);
   if (updErr) {
     await supabase.from('payments').delete().eq('id', inserted.id);
+    await revertSeedTransfer();
     throw updErr;
   }
 
@@ -172,16 +184,30 @@ export async function convertPaymentToTransfer(
   if (sharesTotal > transferAmount + 0.01) {
     throw new TransferError(`Shares add up to ${peso(sharesTotal)}, more than ${peso(transferAmount)}.`);
   }
+  if (sharesTotal < transferAmount - 0.01) {
+    throw new TransferError(`Shares add up to ${peso(sharesTotal)}, less than ${peso(transferAmount)}. Allocate the full transfer across the orders.`);
+  }
 
   const { data: existingPay, error: payErr } = await supabase
     .from('payments')
-    .select('id, order_id, amount, payment_date, payment_method, notes, proof_url, reference_number, ocr_amount, status, transfer_id')
+    .select('id, order_id, amount, payment_date, payment_method, notes, proof_url, reference_number, ocr_amount, status, transfer_id, transfer_amount')
     .eq('id', input.existingPaymentId)
     .single();
   if (payErr || !existingPay) throw new TransferError('Existing payment not found.', 404);
   if (existingPay.status === 'Rejected') throw new TransferError('Cannot split a rejected payment.', 400);
   if (existingPay.status === 'Verified' && !input.isManagement) {
     throw new TransferError('Only owners can split a Verified payment.', 403);
+  }
+  if (existingPay.transfer_id) {
+    const { data: siblings, error: sibErr } = await supabase
+      .from('payments')
+      .select('id')
+      .eq('transfer_id', existingPay.transfer_id)
+      .neq('status', 'Rejected');
+    if (sibErr) throw sibErr;
+    if ((siblings ?? []).length > 1) {
+      throw new TransferError('This payment is already split across multiple orders.', 400);
+    }
   }
   const existingOrderId = String(existingPay.order_id);
   const existingShare = shares.find((s) => s.orderId === existingOrderId);
@@ -209,101 +235,178 @@ export async function convertPaymentToTransfer(
   const origOrder = orders.get(existingOrderId)!;
   const oldAmount = round2(Number(existingPay.amount || 0));
   const delta = round2(existingShare.amount - oldAmount);
-  const madeCredit = !(String(existingPay.notes || '')).includes('[Tip / Keep the change');
+  const madeCredit = !/\[Tip \/ keep the change/i.test(String(existingPay.notes || ''));
   const change = paidChange(origOrder, delta, madeCredit);
 
-  const { error: origOrdErr } = await supabase
-    .from('orders')
-    .update({ amount_paid: change.newPaid, balance_due: change.newBalance })
-    .eq('id', existingOrderId);
-  if (origOrdErr) throw origOrdErr;
-
-  if (change.creditChange !== 0 && customerId) {
-    // Atomic; a take-back larger than the balance only takes what is there (never below 0).
-    await adjustCustomerStoreCredit(supabase, {
-      customerId,
-      delta: change.creditChange,
-      reason: 'payment_split_adjusted',
-      orderId: existingOrderId,
-      paymentId: String(existingPay.id),
-      createdByName: input.actorName,
-    });
-  }
-
   const transferId = (existingPay.transfer_id || randomUUID()) as string;
-  await supabase.from('order_logs').insert({
-    order_id: existingOrderId,
-    status: 'Payment Split',
-    user_name: input.actorName,
-    snapshot_data: { oldAmount, newAmount: existingShare.amount, transferId, via: 'convert_to_transfer' },
-  });
   const summary = shares.map((s) => `#${shortId(s.orderId)} ${peso(s.amount)}`).join(', ');
   const splitTag = `[Split ${peso(transferAmount)}: ${summary}]`;
-  await supabase
-    .from('payments')
-    .update({
-      amount: existingShare.amount,
-      transfer_id: transferId,
-      transfer_amount: transferAmount,
-      reference_number: input.referenceNumber || existingPay.reference_number || null,
-      notes: `${String(existingPay.notes || '').trim()} ${splitTag}`.trim(),
-    })
-    .eq('id', existingPay.id);
-
   const otherShares = shares.filter((s) => s.orderId !== existingOrderId);
   const method = String(existingPay.payment_method || 'GCash');
-  const newRows = otherShares.map((s) => ({
-    order_id: s.orderId,
-    payment_date: String(existingPay.payment_date || new Date().toISOString()),
-    amount: s.amount,
-    payment_method: method,
-    notes: `${(input.notes || '').trim()} ${splitTag}`.trim(),
-    proof_url: input.proofUrl || existingPay.proof_url || 'messenger-chat-no-photo',
-    reference_number: input.referenceNumber || existingPay.reference_number || null,
-    ocr_amount: existingPay.ocr_amount ?? null,
-    transfer_id: transferId,
-    transfer_amount: transferAmount,
-    status: String(existingPay.status || 'Pending'),
-  }));
 
-  const { data: inserted, error: insErr } = await supabase.from('payments').insert(newRows).select('id, order_id');
-  if (insErr) throw insErr;
+  let origOrderUpdated = false;
+  let origCreditDelta = 0;
+  let existingPayUpdated = false;
+  let insertedRows: Array<{ id: string; order_id: string }> = [];
+  const updatedOtherOrders: OrderRow[] = [];
+  const otherCreditDeltas: Array<{ orderId: string; paymentId: string | null; delta: number }> = [];
 
-  const insertedByOrder = new Map(
-    ((inserted ?? []) as Array<{ id: string; order_id: string }>).map((r) => [String(r.order_id), String(r.id)])
-  );
-  const fullyPaidOrderIds: string[] = [];
-  if (change.newBalance <= 0.009) fullyPaidOrderIds.push(existingOrderId);
-
-  for (const s of otherShares) {
-    const o = orders.get(s.orderId)!;
-    const effect = paymentEffect(o, s.amount, method);
-    await supabase
-      .from('orders')
-      .update({ amount_paid: effect.newAmountPaid, balance_due: effect.newBalanceDue, status: effect.newStatus })
-      .eq('id', o.id);
-    if (effect.overpayment > 0.009 && customerId) {
+  const rollback = async () => {
+    for (const c of otherCreditDeltas.reverse()) {
       await adjustCustomerStoreCredit(supabase, {
         customerId,
-        delta: effect.overpayment,
-        reason: 'overpayment',
-        orderId: o.id,
-        paymentId: insertedByOrder.get(o.id) ?? null,
+        delta: -c.delta,
+        reason: 'payment_split_adjusted',
+        orderId: c.orderId,
+        paymentId: c.paymentId,
+        createdByName: input.actorName,
+      }).catch(() => undefined);
+    }
+    for (const o of updatedOtherOrders.reverse()) {
+      await supabase
+        .from('orders')
+        .update({ amount_paid: o.amount_paid, balance_due: o.balance_due, status: o.status })
+        .eq('id', o.id);
+    }
+    if (insertedRows.length > 0) {
+      await supabase.from('payments').delete().in('id', insertedRows.map((r) => r.id));
+    }
+    if (existingPayUpdated) {
+      await supabase
+        .from('payments')
+        .update({
+          amount: existingPay.amount,
+          transfer_id: existingPay.transfer_id ?? null,
+          transfer_amount: existingPay.transfer_amount ?? null,
+          reference_number: existingPay.reference_number ?? null,
+          notes: existingPay.notes ?? null,
+        })
+        .eq('id', existingPay.id);
+    }
+    if (origCreditDelta !== 0 && customerId) {
+      await adjustCustomerStoreCredit(supabase, {
+        customerId,
+        delta: -origCreditDelta,
+        reason: 'payment_split_adjusted',
+        orderId: existingOrderId,
+        paymentId: String(existingPay.id),
+        createdByName: input.actorName,
+      }).catch(() => undefined);
+    }
+    if (origOrderUpdated) {
+      await supabase
+        .from('orders')
+        .update({ amount_paid: origOrder.amount_paid, balance_due: origOrder.balance_due })
+        .eq('id', existingOrderId);
+    }
+  };
+
+  const fullyPaidOrderIds: string[] = [];
+  const pendingLogs: Array<{ order_id: string; status: string; user_name: string; snapshot_data: Record<string, unknown> }> = [];
+
+  try {
+    const { error: origOrdErr } = await supabase
+      .from('orders')
+      .update({ amount_paid: change.newPaid, balance_due: change.newBalance })
+      .eq('id', existingOrderId);
+    if (origOrdErr) throw origOrdErr;
+    origOrderUpdated = true;
+
+    if (change.creditChange !== 0 && customerId) {
+      // Atomic; a take-back larger than the balance only takes what is there (never below 0).
+      await adjustCustomerStoreCredit(supabase, {
+        customerId,
+        delta: change.creditChange,
+        reason: 'payment_split_adjusted',
+        orderId: existingOrderId,
+        paymentId: String(existingPay.id),
         createdByName: input.actorName,
       });
+      origCreditDelta = change.creditChange;
     }
-    if (effect.newBalanceDue <= 0.009) fullyPaidOrderIds.push(o.id);
-    await supabase.from('order_logs').insert({
-      order_id: o.id,
-      status: 'Payment Logged',
+
+    const { error: payUpdErr } = await supabase
+      .from('payments')
+      .update({
+        amount: existingShare.amount,
+        transfer_id: transferId,
+        transfer_amount: transferAmount,
+        reference_number: input.referenceNumber || existingPay.reference_number || null,
+        notes: `${String(existingPay.notes || '').trim()} ${splitTag}`.trim(),
+      })
+      .eq('id', existingPay.id);
+    if (payUpdErr) throw payUpdErr;
+    existingPayUpdated = true;
+
+    const newRows = otherShares.map((s) => ({
+      order_id: s.orderId,
+      payment_date: String(existingPay.payment_date || new Date().toISOString()),
+      amount: s.amount,
+      payment_method: method,
+      notes: `${(input.notes || '').trim()} ${splitTag}`.trim(),
+      proof_url: input.proofUrl || existingPay.proof_url || 'messenger-chat-no-photo',
+      reference_number: input.referenceNumber || existingPay.reference_number || null,
+      ocr_amount: existingPay.ocr_amount ?? null,
+      transfer_id: transferId,
+      transfer_amount: transferAmount,
+      status: String(existingPay.status || 'Pending'),
+    }));
+
+    const { data: inserted, error: insErr } = await supabase.from('payments').insert(newRows).select('id, order_id');
+    if (insErr) throw insErr;
+    insertedRows = (inserted ?? []) as Array<{ id: string; order_id: string }>;
+
+    const insertedByOrder = new Map(insertedRows.map((r) => [String(r.order_id), String(r.id)]));
+    if (change.newBalance <= 0.009) fullyPaidOrderIds.push(existingOrderId);
+    pendingLogs.push({
+      order_id: existingOrderId,
+      status: 'Payment Split',
       user_name: input.actorName,
-      snapshot_data: { amount: s.amount, method, transferId, via: 'convert_to_transfer' },
+      snapshot_data: { oldAmount, newAmount: existingShare.amount, transferId, via: 'convert_to_transfer' },
     });
+
+    for (const s of otherShares) {
+      const o = orders.get(s.orderId)!;
+      const effect = paymentEffect(o, s.amount, method);
+      const { error: otherOrdErr } = await supabase
+        .from('orders')
+        .update({ amount_paid: effect.newAmountPaid, balance_due: effect.newBalanceDue, status: effect.newStatus })
+        .eq('id', o.id);
+      if (otherOrdErr) throw otherOrdErr;
+      updatedOtherOrders.push(o);
+
+      if (effect.overpayment > 0.009 && customerId) {
+        const payId = insertedByOrder.get(o.id) ?? null;
+        await adjustCustomerStoreCredit(supabase, {
+          customerId,
+          delta: effect.overpayment,
+          reason: 'overpayment',
+          orderId: o.id,
+          paymentId: payId,
+          createdByName: input.actorName,
+        });
+        otherCreditDeltas.push({ orderId: o.id, paymentId: payId, delta: effect.overpayment });
+      }
+      if (effect.newBalanceDue <= 0.009) fullyPaidOrderIds.push(o.id);
+      pendingLogs.push({
+        order_id: o.id,
+        status: 'Payment Logged',
+        user_name: input.actorName,
+        snapshot_data: { amount: s.amount, method, transferId, via: 'convert_to_transfer' },
+      });
+    }
+  } catch (err) {
+    await rollback();
+    throw err;
+  }
+
+  if (pendingLogs.length > 0) {
+    await supabase.from('order_logs').insert(pendingLogs);
   }
 
   return {
     transferId,
-    paymentIds: [String(existingPay.id), ...((inserted ?? []) as Array<{ id: string }>).map((r) => String(r.id))],
+    paymentIds: [String(existingPay.id), ...insertedRows.map((r) => String(r.id))],
     fullyPaidOrderIds,
   };
 }
