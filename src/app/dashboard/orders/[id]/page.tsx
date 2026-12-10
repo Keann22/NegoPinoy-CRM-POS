@@ -24,7 +24,7 @@ import { MarkShippedDialog } from '@/components/dashboard/mark-shipped-dialog';
 import { WaybillSummaryDialog } from '@/components/dashboard/waybill-summary-dialog';
 import { OrderTrailDialog } from '@/components/dashboard/order-trail-dialog';
 import { ReprintOrderButton } from '@/components/dashboard/orders/reprint-order-button';
-import { MergeOrderDetailButton } from '@/components/dashboard/orders/merge-order-detail-button';
+import { OrderMergeSplitButtons } from '@/components/dashboard/orders/order-merge-split-buttons';
 import { OrderShipActionButtons } from '@/components/dashboard/orders/order-ship-action-buttons';
 import { AssignTaskButton } from '@/components/dashboard/tasks/assign-task-button';
 import { OrderTasksList } from '@/components/dashboard/tasks/order-tasks-list';
@@ -36,7 +36,6 @@ import { DispatchPaymentGateDialog } from '@/components/dashboard/orders/dispatc
 import { OrderActivityCard } from '@/components/dashboard/orders/order-activity-card';
 import { resolveOpenOrderIssues } from '@/lib/services/order-issues-service';
 import { UrgentOrderButton } from '@/components/dashboard/orders/urgent-order-button';
-import { extractBoxTrackingNumber } from '@/lib/services/orders/order-merge-rules';
 import { evaluateDispatchPaymentGate, type DispatchGateResult } from '@/lib/services/shipping/dispatch-payment-guard';
 import type { OrderStatus } from '@/types';
 
@@ -217,13 +216,11 @@ export default function OrderDetailPage() {
                 <Activity className="mr-2 h-4 w-4" /> Activity & Notes
               </Button>
               <ReprintOrderButton orderId={order.id} />
-              <MergeOrderDetailButton
-                orderId={order.id}
-                customerId={order.customerId}
+              <OrderMergeSplitButtons
+                order={order}
+                orderItems={rawItems}
                 customerName={customer?.fullName}
-                orderStatus={order.orderStatus}
-                trackingNumber={order.tracking_number || extractBoxTrackingNumber(order.boxes_config)}
-                canMerge={!isLockedOtherOwner && Boolean(userProfile?.roles?.some((r) => ['Admin', 'Owner', 'Sales'].includes(r)))}
+                canEdit={!isLockedOtherOwner && Boolean(userProfile?.roles?.some((r) => ['Admin', 'Owner', 'Sales'].includes(r)))}
                 onMerged={refetch}
               />
               <OrderShipActionButtons orderId={order.id} orderStatus={order.orderStatus} onChanged={refetch} />

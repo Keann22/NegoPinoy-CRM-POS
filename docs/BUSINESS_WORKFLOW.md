@@ -1747,6 +1747,39 @@ How it works (built 2026-12-01):
 - **Payment & Remittance Audit (`/dashboard/accounting/unpaid-shipped`, Owner/Admin only):** 4-tab audit view (`Unremitted Shipped >10d` with batch settle for J&T/Flash/LBC COP, `Unlogged Paid / SF-Only`, `Unapplied Store Credit` with 1-click apply, and `Duplicate Tracking`), surfaced as a `payment_audit` row on **Owner To-Do**.
 - **Non-SPX / Walk-In / Installment DP Dispatch Gates:** `dispatch-payment-guard.ts` + `DispatchPaymentGateDialog` gate `Shipped` / `Completed` transitions when Walk-In orders are unpaid, when non-SPX Installment orders are missing their downpayment, or when Lalamove/Bus orders have unpaid item balances (requiring payment, rider COD/COP confirmation, or Owner/Admin override; Bus SF collected post-shipment is never blocked).
 
+## Merging orders for combined shipping (owner, 2026-12-09)
+
+- **Why:** When a customer has multiple open orders that Edric packs together into shared boxes for SPX (so the warehouse only prints one sheet with one QR code), staff previously copied items into one order by hand and left the others dangling or bounced payments through Store Credit (which caused Elvis A. Boniog's duplicate open orders and phantom store credit).
+- **1-click atomic Merge Orders (`POST /api/orders/merge` → `merge_orders` RPC):** Available on the **Orders** page (tick 2+ orders → `Merge Orders`), on **Customer Detail** (`Merge Orders`), and on **Order Detail** (`Merge Orders`).
+  - **Who can merge (including paid orders):** Sales (for their own assigned or unassigned customers) + Owners/Admins. Inventory-only staff cannot merge.
+  - **Same-stage pre-shipping only:** Unpicked orders (`Pending Payment`, `Processing`, `Waiting for Stock`, `On-Hold`) merge into `Pending Payment` (if all were `Pending Payment`), `Waiting for Stock` (if all were `Waiting for Stock`), or `Processing`. Packed `On-Hold` orders belong to the picked group (partially packed `On-Hold` orders are blocked). Picked-group orders (`Picked`, `Picked (with issue)`, `Photo`, `Packed`, `For Shipping`, or packed `On-Hold`) merge into `Picked (with issue)` (if any open `order_issues` remain), `Picked` (if any was only `Picked`), or `Photo` (`Packed` / `For Shipping` / `boxes_config` orders revert to `Photo` and clear `boxes_config` / `shipping_verified` / `is_packed` so Edric re-boxes everything onto one waybill). Mixing unpicked and picked orders, or merging tracked (including `boxes_config` tracking) / bus-assigned / open-return / shipped orders, is blocked.
+  - **Payments move directly (no Store Credit bounce):** Non-`Rejected` `payments` re-point directly onto the surviving order (preserving GCash reference numbers, receipt photos, `Verified` / `Pending` status, and dates). Totals preserve `creditApplied` gaps, and `amount_paid` is capped per order at `total_amount` before summing. Installment months and `next_due_date` carry over onto the surviving order.
+  - **Zero `shelf_stock` drift & zero fake put-back tasks:** `merge_orders` bypasses `trg_shelf_sync_order` via transaction-local `app.merging_orders = 'true'`, folds `shelf_stock_order_picks` onto the surviving order, consolidates `order_items` (keeping `0`-cost lines separate from priced lines) / `order_issues` / `procurement_request_sources` / open `staff_tasks` / `order_priority_events` / pending Copilot cards / `payment_discrepancies`, transfers or releases `order_ship_holds` cleanly (updating unmerged ship-together siblings), cancels absorbed orders with `Merged into #<TARGET>` (zeroing their financial columns after snapshotting originals to `order_logs`), and runs `sync_order_shelf_picks` on the surviving order.
+  - **One combined sheet:** `OrderFormPrint` prints a `★ Combined order — replaces the earlier sheets` banner and shows `Collection (COD)` based on `balanceDue` (with `Total` / `Paid` when partially paid), and `MergeOrdersDialog` offers a 1-tap **Print Combined Form** button right after merging.
+
+## Splitting an order (2026-12-10)
+
+- **Why:** the reverse of merging: part of an order is ready (or goes to another address /
+  recipient) and the rest waits. Before, staff split by hand and moved payments around
+  (#AD23218 → #94A1CFC).
+- **Split Items** on Order Detail (Sales for their own or unassigned customers, Owners): tick
+  the items and how many pieces move. One database step (`split_order`) does everything or
+  nothing.
+- **Same stages as merging:** only orders not shipped yet, with no tracking #, no bus plan and
+  no open return. At least one piece stays on the original. The new order keeps the original's
+  order date, sales agent (the customer's CRM owner first) and sale type (can be changed:
+  COD / Lay-away / Full Payment / Installment), and can ship to another address.
+- **Money:** each line keeps its per-piece discount. The new order gets 1% insurance only if
+  ticked. The **shipping fee and any store credit used stay on the original**. Part of what was
+  paid can move to the new order: at least what the original no longer needs (a paid order
+  can't stay overpaid), at most what the new order costs. Payments move as linked shares of
+  the same transfer (same GCash reference), never through store credit; anything left over
+  beyond both totals goes to store credit.
+- **Warehouse:** picked pieces and missing (OS) reports move with the items (OS pieces move
+  first), so shelf stock doesn't change and no put-back task is made. A **packed** order goes
+  back to **Photo** (both orders) and must be boxed again. If the original was printed or
+  picked, it shows under "Orders changed after printing" so the form is reprinted.
+
 ## Warm Suki Acknowledgement & Privacy-Safe Life Notes (owner, 2026-12-10)
 
 - **Warm suki storekeeper, not an AI companion (Meta ToS compliant):** The Wais na Nanay chatbot stays strictly scoped as Negosyanteng Pinoy's buying assistant (within the 24-hour window, with human handoff). When a customer shares a personal/life moment without asking a product question (or says `"pass muna"` with a personal reason), it acknowledges warmly in 1–2 natural Taglish lines with **zero forced upsell or lay-away pitch**. When they share a life moment *and* ask a product/buying question, it gives 1 warm line first and then engages the full Buying Assistant (probing + Best Fit / Wais Budget / Upgrade picks). For off-topic/distress messages, it never acts as a therapist or open-ended chat buddy, never asks prying personal questions, and gives 1 brief kind line with zero selling.
