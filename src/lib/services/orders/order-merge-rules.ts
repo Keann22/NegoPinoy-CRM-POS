@@ -81,6 +81,33 @@ export function hasBoxesConfigItems(boxesConfig: unknown): boolean {
   return Array.isArray(boxesConfig) && boxesConfig.length > 0;
 }
 
+export interface ReturnCaseMergeCheck {
+  status?: string | null;
+  source?: string | null;
+  partial?: boolean | null;
+  outcome?: string | null;
+  outcome_done_at?: string | null;
+  replacement_order_id?: string | null;
+}
+
+/**
+ * Returns true if a return case should block merging.
+ * Closed/cancelled cases never block; whole-order RTS resends that already ran
+ * `outcome_done` (back in `For Shipping`) also do not block even if still open
+ * for owner disposal of swapped-out damaged parts.
+ */
+export function isBlockingOpenReturn(r: ReturnCaseMergeCheck): boolean {
+  const status = (r.status || 'open').toLowerCase();
+  if (status === 'closed' || status === 'cancelled') return false;
+  const completedWholeOrderReship =
+    r.source === 'rts' &&
+    !r.partial &&
+    r.outcome === 'reship' &&
+    Boolean(r.outcome_done_at) &&
+    !r.replacement_order_id;
+  return !completedWholeOrderReship;
+}
+
 /**
  * Picks a valid default selection of orders sharing one stage group
  * (`preferredOrderId`'s stage group if provided, otherwise the largest group).

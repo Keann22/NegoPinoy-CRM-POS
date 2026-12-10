@@ -4,6 +4,7 @@ import { recordOrderChange } from './order-change-service';
 import {
   extractBoxTrackingNumber,
   hasBoxesConfigItems,
+  isBlockingOpenReturn,
   MERGE_PAYMENT_METHODS,
   shortCodeOf,
   UNPICKED_MERGE_STATUSES,
@@ -57,8 +58,14 @@ interface OrderQueryRow {
   customers: CustomerRow | CustomerRow[] | null;
 }
 
-interface OrderIdRow {
+interface ReturnCaseRow {
   order_id: string;
+  status: string | null;
+  source: string | null;
+  partial: boolean | null;
+  outcome: string | null;
+  outcome_done_at: string | null;
+  replacement_order_id: string | null;
 }
 
 interface OrderItemQtyRow {
@@ -120,7 +127,7 @@ export async function mergeOrders(
     supabase.from('bus_shipment_orders').select('order_id').in('order_id', allIds),
     supabase
       .from('customer_returns')
-      .select('order_id')
+      .select('order_id, status, source, partial, outcome, outcome_done_at, replacement_order_id')
       .in('order_id', allIds)
       .not('status', 'in', '("closed","cancelled")'),
     supabase
@@ -150,13 +157,13 @@ export async function mergeOrders(
     throw new OrderMergeError('One or more selected orders were not found.', 404);
   }
 
-  const busRows = (busRes.data || []) as OrderIdRow[];
+  const busRows = (busRes.data || []) as { order_id: string }[];
   if (busRows.length > 0) {
     const blocked = busRows.map((r) => `#${shortCodeOf(r.order_id)}`).join(', ');
     throw new OrderMergeError(`Already assigned to a bus shipment: ${blocked}.`);
   }
 
-  const returnRows = (returnsRes.data || []) as OrderIdRow[];
+  const returnRows = ((returnsRes.data || []) as ReturnCaseRow[]).filter(isBlockingOpenReturn);
   if (returnRows.length > 0) {
     const blocked = returnRows.map((r) => `#${shortCodeOf(r.order_id)}`).join(', ');
     throw new OrderMergeError(`Has an open return case: ${blocked}.`);
@@ -170,7 +177,7 @@ export async function mergeOrders(
     );
   }
 
-  const openIssueOrderIds = new Set(((issuesRes.data || []) as OrderIdRow[]).map((r) => r.order_id));
+  const openIssueOrderIds = new Set(((issuesRes.data || []) as { order_id: string }[]).map((r) => r.order_id));
   const items = (allItemsRes.data || []) as OrderItemQtyRow[];
   const shelfPickOrderIds = new Set(
     ((shelfPicksRes.data || []) as ShelfPickRow[])

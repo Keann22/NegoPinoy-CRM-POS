@@ -27,6 +27,8 @@ Both must keep this file current. Dates and times are Philippine time (UTC+8).
 
 Format: `- **Task** (Agent, started YYYY-MM-DD). Files/area. Status.`
 
+- **In-app CRM Help Assistant button** (Antigravity, started 2026-12-10). `src/types/help.types.ts`, `src/lib/help/`, `src/app/api/help/ask/route.ts`, `src/components/dashboard/help/`, `src/app/dashboard/layout.tsx`. Header `? Help` button opening a context- & role-aware Q&A drawer so staff/owners can ask what to do on any page.
+
 - **PDD Sync v2 review fixes** (Claude, started 2026-12-05). `src/lib/pdd-status-mapper.ts`, `src/lib/services/pdd/pdd-*`, `extensions/pdd-sync/`, PDD Prices card. Fixing stage jumps, FX overwrite, reopened reviews.
 
 Other uncommitted files seen 2026-11-25: `.claude/launch.json`,
@@ -99,6 +101,8 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 ## Done recently
 
 Newest first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
+
+- **2026-12-10** Allow RTS-reshipped orders to merge (Antigravity, uncommitted): added `prepareOrderForReship` in `src/lib/services/customer-returns/customer-return-rts.ts` and wired it into `outcome_done` in `src/lib/services/customer-returns/customer-return-actions.ts`. Whole-order RTS resends moving back to `For Shipping` now archive old failed tracking numbers (order + `boxes_config`) into `order_logs` and `customer_return_events` and clear them so `Merge Orders` can combine the RTS order with a new booking. Verified `npm run typecheck` (0 errors) and `npm run check:lines` (0 offenders).
 
 - **2026-12-10** Split Items build audit follow-ups (Antigravity): `computeSplitPreview` (`order-split-rules.ts`) now refuses whole-order discounts upfront in the dialog (matching `split_order`) and prompts for an amount when the payment input is cleared instead of falling back to `suggestedMove`; committed the `split-order-dialog.tsx` `contextError` + Retry guard; added unit tests in `scripts/tests/order-split-rules.test.ts`. Verified `order-split-rules.test.ts`, `npm run typecheck` (0 errors), and `npm run check:lines` (0 offenders).
 - **2026-12-10** Split Items audit fixes, part 2 (Claude): `2026-12-10c_split_order_bus_hold.sql` (applied live; new optional `p_copy_bus` / `p_copy_hold`), `GET /api/orders/split` (`order-split-context.ts`), dialog + `split-order-keep-options.tsx`. Paid share moves by default (+ lay-away under 90% warning), bus mark / hold kept when ticked (group "Ships with" rebuilt), installment monthly shared by total, whole-order discount refused, dialog caps by movable payments, quantity box keeps the line while retyping. Rolled-back DB tests (bus #ECB5662, group hold #A425951, installment #FB8F4A7, old call); dialog checked in the app on #467E0D8 (nothing submitted).

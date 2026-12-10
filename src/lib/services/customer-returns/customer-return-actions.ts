@@ -12,7 +12,7 @@ import {
   shortOrder,
 } from './customer-return-service';
 import { createReplacementOrder, giveStoreCredit, recordRefund } from './customer-return-money';
-import { decideRts, waitForCustomer } from './customer-return-rts';
+import { decideRts, prepareOrderForReship, waitForCustomer } from './customer-return-rts';
 import { removeBoxFromOrder, resendBoxAsNewOrder } from './customer-return-split';
 import { holdReturnCase, resumeHeldReturn } from './customer-return-hold';
 import { loadBundleRecipes, pieceLabel, reshipDamageCleared } from './customer-return-parts';
@@ -273,9 +273,19 @@ export async function applyCustomerReturnAction(
       if (!reshipDamageCleared(r, items)) {
         throw new CustomerReturnError('Some pieces are damaged: swap a fresh part from the shelf into the parcel first, or wait for the owners.');
       }
+      const archivedTrackings = await prepareOrderForReship(supabase, r.order_id, actorName);
       await guardedUpdate(supabase, r, { outcome_done_at: now, outcome_done_by_name: actorName, outcome_done_note: a.note?.trim() || null });
-      if (r.outcome === 'reship') await setOrderStatus(supabase, r.order_id, 'For Shipping', actorName);
-      await logEvent(supabase, r.id, 'outcome_done', actorName, [todo.label, a.note?.trim()].filter(Boolean).join(' · '));
+      await logEvent(
+        supabase,
+        r.id,
+        'outcome_done',
+        actorName,
+        [
+          todo.label,
+          archivedTrackings.length > 0 ? `cleared RTS tracking ${archivedTrackings.join(', ')}` : '',
+          a.note?.trim(),
+        ].filter(Boolean).join(' · ')
+      );
       break;
     }
     case 'replacement_order': {

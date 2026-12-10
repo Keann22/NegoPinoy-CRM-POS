@@ -4,6 +4,7 @@ import {
   computeMergedFinancials,
   extractBoxTrackingNumber,
   hasBoxesConfigItems,
+  isBlockingOpenReturn,
   pickDefaultStageSelection,
   suggestMergedPaymentMethod,
   validateOrdersForMerge,
@@ -265,6 +266,55 @@ test('pickDefaultStageSelection groups packed On-Hold with Photo and picks large
   ];
   assert.deepEqual(pickDefaultStageSelection(candidates, 'packed-hold'), ['packed-hold', 'photo-1']);
   assert.deepEqual(pickDefaultStageSelection(candidates), ['unpacked-hold', 'proc-1', 'proc-2']);
+});
+
+test('isBlockingOpenReturn allows closed/cancelled and completed whole-order RTS reships', () => {
+  assert.equal(isBlockingOpenReturn({ status: 'closed', source: 'rts', outcome: 'reship' }), false);
+  assert.equal(isBlockingOpenReturn({ status: 'cancelled', source: 'rts', outcome: 'cancel_order' }), false);
+  assert.equal(
+    isBlockingOpenReturn({
+      status: 'open',
+      source: 'rts',
+      partial: false,
+      outcome: 'reship',
+      outcome_done_at: '2026-12-10T06:00:00Z',
+      replacement_order_id: null,
+    }),
+    false
+  );
+  assert.equal(
+    isBlockingOpenReturn({
+      status: 'open',
+      source: 'rts',
+      partial: false,
+      outcome: 'reship',
+      outcome_done_at: null,
+      replacement_order_id: null,
+    }),
+    true
+  );
+  assert.equal(
+    isBlockingOpenReturn({
+      status: 'open',
+      source: 'rts',
+      partial: true,
+      outcome: 'reship',
+      outcome_done_at: '2026-12-10T06:00:00Z',
+      replacement_order_id: null,
+    }),
+    true
+  );
+  assert.equal(
+    isBlockingOpenReturn({
+      status: 'open',
+      source: 'damage_report',
+      partial: false,
+      outcome: 'replacement',
+      outcome_done_at: '2026-12-10T06:00:00Z',
+      replacement_order_id: null,
+    }),
+    true
+  );
 });
 
 console.log(`Passed ${passed} tests.`);

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { isSupersededWholeOrderRts } from '../../src/lib/services/customer-returns/customer-return-rts';
+import { isSupersededWholeOrderRts, stripBoxTrackingAndRemittance } from '../../src/lib/services/customer-returns/customer-return-rts';
 
 const baseCase = {
   status: 'open',
@@ -38,5 +38,23 @@ assert.equal(isSupersededWholeOrderRts({ ...baseCase, status: 'closed' }, 'Compl
 for (const status of ['Returned', 'Shipped', 'For Shipping', 'Packed', 'Cancelled', null, undefined]) {
   assert.equal(isSupersededWholeOrderRts(baseCase, status), false, `expected false for status=${String(status)}`);
 }
+
+// 6. stripBoxTrackingAndRemittance clears tracking & stale RTS remittance fields while keeping box items.
+const cleanBoxes = [{ id: 'b1', name: 'Box 1', items: [{ id: 'i1', quantity: 1 }] }];
+const cleanOut = stripBoxTrackingAndRemittance(cleanBoxes);
+assert.equal(cleanOut.boxesChanged, false);
+assert.deepEqual(cleanOut.archived, []);
+
+const dirtyBoxes = [
+  { id: 'b1', name: 'Box 1', tracking_number: 'SPEPH1-B1', remittance_status: 'rts', cod_remitted: 0, sf_refunded: 45, items: [{ id: 'i1', quantity: 1 }] },
+  { id: 'b2', name: 'Box 2', tracking_number: 'SPEPH1-B2', items: [{ id: 'i2', quantity: 2 }] },
+];
+const dirtyOut = stripBoxTrackingAndRemittance(dirtyBoxes);
+assert.equal(dirtyOut.boxesChanged, true);
+assert.deepEqual(dirtyOut.archived, ['SPEPH1-B1', 'SPEPH1-B2']);
+assert.deepEqual(dirtyOut.nextBoxesConfig, [
+  { id: 'b1', name: 'Box 1', items: [{ id: 'i1', quantity: 1 }] },
+  { id: 'b2', name: 'Box 2', items: [{ id: 'i2', quantity: 2 }] },
+]);
 
 console.log('RTS_DELIVERED_SAFEGUARD_TESTS_PASSED');

@@ -392,3 +392,93 @@ export async function listRtsPrompts(
       boxNames: r.box_names || null,
     }));
 }
+
+/**
+ * Strips failed courier tracking numbers and stale remittance metadata from
+ * `boxes_config` before a whole-order RTS resend moves back to `For Shipping`.
+ */
+export function stripBoxTrackingAndRemittance(boxesConfig: unknown): {
+  nextBoxesConfig: unknown;
+  boxesChanged: boolean;
+  archived: string[];
+} {
+  const archived = new Set<string>();
+  let boxesChanged = false;
+  if (!Array.isArray(boxesConfig)) {
+    return { nextBoxesConfig: boxesConfig, boxesChanged: false, archived: [] };
+  }
+
+  const nextBoxesConfig = boxesConfig.map((box: unknown) => {
+    if (!box || typeof box !== 'object') return box;
+    const rec = box as Record<string, unknown>;
+    const tn = typeof rec.tracking_number === 'string' ? rec.tracking_number.trim() : '';
+    const hasStaleMeta =
+      tn !== '' ||
+      'tracking_number' in rec ||
+      'remittance_status' in rec ||
+      'cod_remitted' in rec ||
+      'sf_refunded' in rec;
+    if (!hasStaleMeta) return box;
+    if (tn !== '') archived.add(tn);
+    boxesChanged = true;
+    const {
+      tracking_number: _tn,
+      remittance_status: _rs,
+      cod_remitted: _cr,
+      sf_refunded: _sr,
+      ...rest
+    } = rec;
+    return rest;
+  });
+
+  return { nextBoxesConfig, boxesChanged, archived: Array.from(archived) };
+}
+
+/**
+ * Moves a whole-order RTS resend back to `For Shipping` and clears any old
+ * failed courier tracking numbers (archiving them in order_logs) so the
+ * order can be re-booked or merged with a new order.
+ */
+export async function prepareOrderForReship(
+  supabase: SupabaseClient,
+  orderId: string,
+  actorName: string
+): Promise<string[]> {
+  const { data: ord, error: fetchErr } = await supabase
+    .from('orders')
+    .select('tracking_number, boxes_config')
+    .eq('id', orderId)
+    .single();
+  if (fetchErr) throw fetchErr;
+
+  const archived = new Set<string>();
+  if (typeof ord?.tracking_number === 'string' && ord.tracking_number.trim() !== '') {
+    archived.add(ord.tracking_number.trim());
+  }
+
+  const stripped = stripBoxTrackingAndRemittance(ord?.boxes_config);
+  for (const tn of stripped.archived) archived.add(tn);
+
+  const archivedList = Array.from(archived);
+  const patch: Record<string, unknown> = {
+    status: 'For Shipping',
+    tracking_number: null,
+    shipped_at: null,
+  };
+  if (stripped.boxesChanged) {
+    patch.boxes_config = stripped.nextBoxesConfig;
+  }
+
+  const { error: updErr } = await supabase.from('orders').update(patch).eq('id', orderId);
+  if (updErr) throw updErr;
+
+  const logUser = archivedList.length > 0
+    ? `${actorName} (cleared RTS tracking: ${archivedList.join(', ')})`
+    : actorName;
+  const { error: logErr } = await supabase
+    .from('order_logs')
+    .insert({ order_id: orderId, status: 'For Shipping', user_name: logUser });
+  if (logErr) console.error('prepareOrderForReship order_logs insert failed:', logErr.message);
+
+  return archivedList;
+}
