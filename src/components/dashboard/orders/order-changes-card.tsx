@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
 import { useOrderChanges } from '@/hooks/useOrderChanges';
 import { useReprintOrders } from '@/hooks/useReprintOrders';
-import { describeChange } from '@/lib/services/orders/order-change-rules';
+import { describeChange, movedToOrders } from '@/lib/services/orders/order-change-rules';
 import { ReprintOrderSearch } from './reprint-order-search';
 import type { OrderChangeNotice } from '@/types/order-changes';
 import { cn } from '@/lib/utils';
@@ -29,6 +29,25 @@ const manilaTime = (iso: string) => {
     minute: '2-digit',
   });
 };
+
+/**
+ * What the warehouse does with the pieces. Pieces moved by Split Items stay picked:
+ * they belong to the new order now, so they are NOT put back on the shelf.
+ */
+function AfterPickingHint({ changes }: { changes: OrderChangeNotice['changes'] }) {
+  const movedTo = movedToOrders(changes);
+  const hasOtherRemovals = changes.some((c) => c.after < c.before && !c.moved_to);
+  const hasAdded = changes.some((c) => c.after > c.before);
+  const parts: string[] = [];
+  if (hasAdded) parts.push('Pick the new items.');
+  if (hasOtherRemovals) parts.push('Put removed pieces back on the shelf.');
+  if (movedTo.length > 0) {
+    const codes = movedTo.map((c) => `#${c}`).join(', ');
+    parts.push(`Moved pieces belong to ${codes} now: keep them with that order, don't put them back on the shelf.`);
+  }
+  if (parts.length === 0) return null;
+  return <p className="mt-2 text-xs text-amber-700 dark:text-amber-400">{parts.join(' ')}</p>;
+}
 
 /**
  * Orders the customer changed after the form was printed (Inventory and owners'
@@ -123,11 +142,7 @@ export function OrderChangesCard() {
               })}
             </ul>
 
-            {n.afterPicking && (
-              <p className="mt-2 text-xs text-amber-700 dark:text-amber-400">
-                Pick the new items; put removed pieces back on the shelf.
-              </p>
-            )}
+            {n.afterPicking && <AfterPickingHint changes={n.changes} />}
 
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs text-muted-foreground">

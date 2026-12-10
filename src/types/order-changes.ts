@@ -4,6 +4,8 @@ export interface OrderItemChange {
   name: string;
   before: number;
   after: number;
+  /** Split Items: the pieces taken off went to this new order (short code), still picked. */
+  moved_to?: string;
 }
 
 /** Open "order changed" notices for one order, merged into the net change. */

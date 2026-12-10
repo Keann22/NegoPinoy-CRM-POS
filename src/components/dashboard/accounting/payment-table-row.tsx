@@ -24,6 +24,7 @@ import {
   IN_PERSON_METHODS,
   isDigitalProofLoggedInPerson,
   isOwnPhoneNumberRef,
+  ocrAmountMismatch,
 } from '@/lib/services/payments/payment-ref-utils';
 import { FIXABLE_METHODS } from '@/lib/services/payments/payment-method-fix';
 import { AcceptReceiverDialog } from './accept-receiver-dialog';
@@ -69,8 +70,7 @@ export function PaymentTableRow({
   const isDateValid = isValid(d);
   const shortOrder = (payment.order_id || '').substring(0, 7).toUpperCase();
   const hasPhoneRefBug = isOwnPhoneNumberRef(payment.reference_number);
-  const ocrMismatch =
-    payment.ocr_amount !== null && Math.abs(payment.ocr_amount - payment.amount) > 0.01;
+  const ocrMismatch = ocrAmountMismatch(payment, 0.01);
 
   const notes = payment.notes || '';
   const recvStatus = payment.receiver_check_status;

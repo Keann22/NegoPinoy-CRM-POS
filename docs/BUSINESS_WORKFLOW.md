@@ -1803,6 +1803,22 @@ How it works (built 2026-12-01):
   first), so shelf stock doesn't change and no put-back task is made. A **packed** order goes
   back to **Photo** (both orders) and must be boxed again. If the original was printed or
   picked, it shows under "Orders changed after printing" so the form is reprinted.
+- **Audit fixes, part 3 (2026-12-10):**
+  - **Moved pieces aren't put back.** On "Orders changed after printing" a split line says
+    **Moved to #new** (not "Removed"), and for a picked order: "Moved pieces belong to #new now:
+    keep them with that order, don't put them back on the shelf" (they stay picked for the new
+    order; putting them back would leave it empty). The reprinted form says "MOVED TO #new: keep
+    with that order" instead of "REMOVED: don't pack".
+  - **Print both forms:** after a split the dialog stays open with **Print both forms** (the
+    original's updated form + the new order, which was never printed), **Open #new** and Done.
+  - A **Picked** order stays Picked (old packing data from an earlier pack, e.g. #FA740D4, is
+    cleared but doesn't skip the photo check); only Photo or later goes back to Photo.
+  - Missing (OS) reports move with their item in any status (2 live orders had one while
+    On-Hold / Photo).
+  - Payments Log: a payment that is one share of a transfer (one GCash for several orders, or a
+    split payment) is compared with the whole transfer for **Amount ≠ OCR**, so split halves
+    aren't flagged red.
+
 
 ## Warm Suki Acknowledgement & Privacy-Safe Life Notes (owner, 2026-12-10)
 

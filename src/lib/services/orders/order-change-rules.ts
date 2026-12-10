@@ -42,7 +42,7 @@ export function mergeOrderChanges(edits: OrderItemChange[][]): OrderItemChange[]
   for (const edit of edits) {
     for (const c of edit) {
       const cur = m.get(c.product_id);
-      if (cur) m.set(c.product_id, { ...cur, name: c.name || cur.name, after: c.after });
+      if (cur) m.set(c.product_id, { ...cur, name: c.name || cur.name, after: c.after, moved_to: c.moved_to || cur.moved_to });
       else m.set(c.product_id, { ...c });
     }
   }
@@ -52,7 +52,14 @@ export function mergeOrderChanges(edits: OrderItemChange[][]): OrderItemChange[]
 /** "+2 added", "removed", "1 → 3" — what the warehouse should do with the line. */
 export function describeChange(c: OrderItemChange): { kind: 'added' | 'removed' | 'more' | 'less'; label: string } {
   if (c.before === 0) return { kind: 'added', label: `New: ${c.after} pc${c.after === 1 ? '' : 's'}` };
-  if (c.after === 0) return { kind: 'removed', label: `Removed (was ${c.before})` };
+  // Split Items: the pieces went to another order (still picked), not back on the shelf.
+  const to = c.moved_to ? ` to #${c.moved_to}` : '';
+  if (c.after === 0) return { kind: 'removed', label: c.moved_to ? `Moved${to} (was ${c.before})` : `Removed (was ${c.before})` };
   if (c.after > c.before) return { kind: 'more', label: `${c.before} → ${c.after} (+${c.after - c.before})` };
-  return { kind: 'less', label: `${c.before} → ${c.after} (−${c.before - c.after})` };
+  return { kind: 'less', label: `${c.before} → ${c.after} (−${c.before - c.after}${c.moved_to ? ` moved${to}` : ''})` };
+}
+
+/** Order codes the split moved pieces to (for "keep them with #…", not "put them back"). */
+export function movedToOrders(changes: OrderItemChange[]): string[] {
+  return Array.from(new Set(changes.map((c) => c.moved_to).filter((v): v is string => Boolean(v))));
 }

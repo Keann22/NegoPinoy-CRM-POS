@@ -118,16 +118,28 @@ export async function splitOrder(
   if (error) throw new OrderSplitError(error.message || 'Failed to split the order.');
   const result = data as SplitOrderResult;
 
-  // The warehouse works from the printed form: tell them the original lost these pieces.
+  // The warehouse works from the printed form: tell them the original lost these pieces,
+  // and that they went to the new order (still picked: keep them with it, don't put them back).
+  // Per product, all of its lines count (the form shows "WAS N" for the product).
   const moved = new Map(items.map((s) => [s.order_item_id, s.quantity]));
+  const sourceLines = (itemsRes.data || []) as ItemRow[];
+  const movedProducts = new Set(
+    sourceLines.filter((it) => moved.has(it.id) && it.product_id).map((it) => it.product_id as string),
+  );
   const byProduct = new Map<string, OrderItemChange>();
-  for (const it of (itemsRes.data || []) as ItemRow[]) {
-    const q = moved.get(it.id);
-    if (!q || !it.product_id) continue;
+  for (const it of sourceLines) {
+    if (!it.product_id || !movedProducts.has(it.product_id)) continue;
+    const q = moved.get(it.id) || 0;
     const prev = byProduct.get(it.product_id);
     const before = (prev?.before || 0) + Number(it.quantity || 0);
     const after = (prev?.after || 0) + Number(it.quantity || 0) - q;
-    byProduct.set(it.product_id, { product_id: it.product_id, name: it.product_name || 'Item', before, after });
+    byProduct.set(it.product_id, {
+      product_id: it.product_id,
+      name: it.product_name || 'Item',
+      before,
+      after,
+      moved_to: result.newShortCode,
+    });
   }
   if (byProduct.size > 0) {
     await recordOrderChange(supabase, sourceOrderId, Array.from(byProduct.values()), caller.name).catch((err) => {

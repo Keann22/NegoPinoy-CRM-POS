@@ -17,6 +17,7 @@ import {
 } from '@/lib/services/orders/order-split-rules';
 import { EMPTY_SPLIT_SHIPPING, SplitOrderAddressFields } from './split-order-address-fields';
 import { SplitOrderKeepOptions } from './split-order-keep-options';
+import { SplitOrderResultView } from './split-order-result-view';
 import type { OrderItem } from '@/types/order.types';
 import type {
   SplitContext,
@@ -36,7 +37,10 @@ interface SplitOrderDialogProps {
   orderItems: OrderItem[];
   source: SplitSourceMoney;
   sourceSaleType?: string;
+  /** Called as soon as the split is saved (refresh the page behind the dialog). */
   onSplit: (result: SplitOrderResult) => void;
+  /** "Open #new" on the result screen. */
+  onOpenNewOrder: (result: SplitOrderResult) => void;
 }
 
 export function SplitOrderDialog({
@@ -48,6 +52,7 @@ export function SplitOrderDialog({
   source,
   sourceSaleType,
   onSplit,
+  onOpenNewOrder,
 }: SplitOrderDialogProps) {
   const { toast } = useToast();
   const shortCode = orderId.slice(0, 7).toUpperCase();
@@ -67,13 +72,13 @@ export function SplitOrderDialog({
   const [contextRetryNonce, setContextRetryNonce] = useState(0);
   const [copyBus, setCopyBus] = useState(false);
   const [copyHold, setCopyHold] = useState(false);
+  const [result, setResult] = useState<SplitOrderResult | null>(null);
 
   // The parent mounts this dialog only while it's open, so every open starts fresh.
   // Payments behind the order and its bus mark / hold (the database checks the same).
   useEffect(() => {
+    // Loading starts true; Retry resets loading / error before bumping the nonce.
     let cancelled = false;
-    setContextLoading(true);
-    setContextError(null);
     fetch(`/api/orders/split?orderId=${encodeURIComponent(orderId)}`)
       .then(async (res) => {
         const json = (await res.json()) as SplitContext & { error?: string };
@@ -160,7 +165,8 @@ export function SplitOrderDialog({
         title: `Split into #${json.newShortCode}`,
         description: `${json.movedPieceCount} pc(s) moved${json.movedPaymentAmount ? ` · ${peso(json.movedPaymentAmount)} of the payment` : ''}${json.storeCreditAdded ? ` · ${peso(json.storeCreditAdded)} to store credit` : ''}.`,
       });
-      onOpenChange(false);
+      // Stay open on the result screen: the warehouse needs both forms printed.
+      setResult(json as SplitOrderResult);
       onSplit(json as SplitOrderResult);
     } catch (err) {
       toast({ variant: 'destructive', title: 'Split failed', description: err instanceof Error ? err.message : 'Could not split the order.' });
@@ -181,6 +187,14 @@ export function SplitOrderDialog({
           </DialogDescription>
         </DialogHeader>
 
+        {result ? (
+          <SplitOrderResultView
+            result={result}
+            onOpenNewOrder={() => onOpenNewOrder(result)}
+            onDone={() => onOpenChange(false)}
+          />
+        ) : (
+        <>
         <div className="space-y-4">
           <div className="space-y-2">
             <Label className="text-xs font-semibold uppercase text-muted-foreground">Items to move to the new order</Label>
@@ -295,7 +309,11 @@ export function SplitOrderDialog({
           {contextError && (
             <div className="flex items-center justify-between gap-2 rounded-md border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
               <span>Could not load order details ({contextError}). Retry before splitting.</span>
-              <Button type="button" variant="outline" size="sm" className="h-7 text-xs" onClick={() => setContextRetryNonce((n) => n + 1)}>
+              <Button type="button" variant="outline" size="sm" className="h-7 text-xs" onClick={() => {
+                  setContextLoading(true);
+                  setContextError(null);
+                  setContextRetryNonce((n) => n + 1);
+                }}>
                 Retry
               </Button>
             </div>
@@ -359,6 +377,8 @@ export function SplitOrderDialog({
             Create Split Order
           </Button>
         </DialogFooter>
+        </>
+        )}
       </DialogContent>
     </Dialog>
   );

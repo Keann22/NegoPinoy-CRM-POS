@@ -59,6 +59,9 @@ export interface SplitOrderResult {
   movedPaymentAmount: number;
   storeCreditAdded: number;
   revertedFromPacked: boolean;
+  /** 'picked': the moved pieces are already picked (they stay with the new order). */
+  stage?: 'picked' | 'unpicked';
+  wasPrinted?: boolean;
   copiedBus?: boolean;
   copiedHold?: boolean;
 }

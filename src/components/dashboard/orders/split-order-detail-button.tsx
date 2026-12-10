@@ -22,6 +22,8 @@ interface SplitOrderDetailButtonProps {
   /** Order or box tracking number: a shipped order can't be split. */
   trackingNumber?: string | null;
   canSplit: boolean;
+  /** Reload the order page behind the dialog once the split is saved. */
+  onSplit?: () => void;
 }
 
 export function SplitOrderDetailButton({
@@ -37,6 +39,7 @@ export function SplitOrderDetailButton({
   paymentType,
   trackingNumber,
   canSplit,
+  onSplit,
 }: SplitOrderDetailButtonProps) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -55,13 +58,17 @@ export function SplitOrderDetailButton({
 
   const totalPieces = orderItems.reduce((sum, it) => sum + Number(it.quantity || 0), 0);
   const eligible = canSplit && isOrderSplittableStatus(orderStatus) && totalPieces >= 2 && !trackingNumber;
-  if (!eligible) return null;
+  // The dialog stays mounted after a split (result screen) even if the refreshed order
+  // has only 1 piece left and the button itself is hidden.
+  if (!eligible && !open) return null;
 
   return (
     <>
-      <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
-        <Scissors className="mr-2 h-4 w-4" /> Split Items
-      </Button>
+      {eligible && (
+        <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+          <Scissors className="mr-2 h-4 w-4" /> Split Items
+        </Button>
+      )}
       {/* Mounted only while open: every open starts with fresh state and reloads the context. */}
       {open && (
         <SplitOrderDialog
@@ -72,7 +79,8 @@ export function SplitOrderDetailButton({
           orderItems={orderItems}
           source={source}
           sourceSaleType={paymentType}
-          onSplit={(res) => router.push(`/dashboard/orders/${res.newOrderId}`)}
+          onSplit={() => (onSplit ? onSplit() : router.refresh())}
+          onOpenNewOrder={(res) => router.push(`/dashboard/orders/${res.newOrderId}`)}
         />
       )}
     </>

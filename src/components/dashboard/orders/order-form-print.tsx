@@ -89,7 +89,13 @@ export function OrderFormPrint({
               const firstForProduct = item.productId ? !taggedProducts.has(item.productId) : true;
               if (rawChange && item.productId && firstForProduct) taggedProducts.add(item.productId);
               const c = firstForProduct ? rawChange : undefined;
-              const tag = !c ? null : c.before === 0 ? 'NEW' : c.after > c.before ? `+${c.after - c.before} MORE` : `WAS ${c.before}`;
+              const tag = !c
+                ? null
+                : c.before === 0
+                  ? 'NEW'
+                  : c.after > c.before
+                    ? `+${c.after - c.before} MORE`
+                    : `WAS ${c.before}${c.moved_to ? `: ${c.before - c.after} MOVED TO #${c.moved_to}` : ''}`;
               return (
                 <tr key={item.id} className={tag ? 'font-bold' : undefined}>
                   <td className="py-1 px-2 align-top">{i + 1}</td>
@@ -109,7 +115,9 @@ export function OrderFormPrint({
                 <td className="py-1 px-2 align-top">✕</td>
                 <td className="py-1 px-2 align-top line-through">{c.name}</td>
                 <td className="py-1 px-2 align-top text-right line-through">{c.before}</td>
-                <td className="py-1 px-2 align-top text-right text-[10px] font-bold">REMOVED: don&apos;t pack</td>
+                <td className="py-1 px-2 align-top text-right text-[10px] font-bold">
+                  {c.moved_to ? `MOVED TO #${c.moved_to}: keep with that order` : <>REMOVED: don&apos;t pack</>}
+                </td>
               </tr>
             ))}
           </tbody>

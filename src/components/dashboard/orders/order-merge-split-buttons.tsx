@@ -44,6 +44,7 @@ export function OrderMergeSplitButtons({
         paymentType={order.paymentType}
         trackingNumber={trackingNumber}
         canSplit={canEdit}
+        onSplit={onMerged}
       />
     </>
   );

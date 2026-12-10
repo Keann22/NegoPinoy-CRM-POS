@@ -112,6 +112,25 @@ export function isPaymentFlagged(
   );
 }
 
+/**
+ * The amount the screenshot should show. A payment that is one share of a transfer
+ * (one GCash for several orders, or a payment Split Items cut in two) carries the whole
+ * transfer on its screenshot, so compare against transfer_amount, not this share.
+ */
+export function ocrExpectedAmount(p: Pick<PaymentLogItem, 'amount' | 'transfer_id' | 'transfer_amount'>): number {
+  if (p.transfer_id && p.transfer_amount != null && Number(p.transfer_amount) > 0) return Number(p.transfer_amount);
+  return Number(p.amount);
+}
+
+/** Screenshot amount differs from what was logged by more than `tolerance`. */
+export function ocrAmountMismatch(
+  p: Pick<PaymentLogItem, 'amount' | 'ocr_amount' | 'transfer_id' | 'transfer_amount'>,
+  tolerance: number,
+): boolean {
+  if (p.ocr_amount === null || p.ocr_amount === undefined) return false;
+  return Math.abs(Number(p.ocr_amount) - ocrExpectedAmount(p)) > tolerance;
+}
+
 export function classifyPaymentBucket(p: PaymentLogItem): Exclude<PaymentBucket, 'all'> {
   if (p.order_status === 'Cancelled') return 'cancelled';
   if (isPaymentFlagged(p.notes, p.receiver_check_status) || isDigitalProofLoggedInPerson(p)) return 'flagged';
@@ -129,7 +148,7 @@ export function classifyPaymentBucket(p: PaymentLogItem): Exclude<PaymentBucket,
   }
   const cleanRef = cleanNumericRef(p.reference_number);
   if (!cleanRef) return 'missing_ref';
-  if (p.ocr_amount !== null && p.ocr_amount !== undefined && Math.abs(Number(p.ocr_amount) - Number(p.amount)) > 5) {
+  if (ocrAmountMismatch(p, 5)) {
     return 'amount_mismatch';
   }
   return 'gcash_ref';
