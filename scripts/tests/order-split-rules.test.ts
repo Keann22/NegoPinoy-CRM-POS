@@ -111,6 +111,29 @@ assert.equal(computeSplitPreview({
   sourceItems: [item('a', 1, 100)], selections: [{ orderItemId: 'a', quantity: 1 }], includeInsurance: false,
   source: { subtotal: 100, totalDiscount: 0, insuranceFee: 0, shippingFee: 0, totalAmount: 100, amountPaid: 0 },
 }).valid, false); // nothing would stay
+// Whole-order discount (not on items) is refused in the preview just like the DB.
+{
+  const wholeDisc = computeSplitPreview({
+    sourceItems: [item('a', 1, 1000), item('b', 1, 500)],
+    selections: [{ orderItemId: 'a', quantity: 1 }],
+    includeInsurance: false,
+    source: { subtotal: 1500, totalDiscount: 200, insuranceFee: 0, shippingFee: 0, totalAmount: 1300, amountPaid: 0 },
+  });
+  assert.equal(wholeDisc.valid, false);
+  assert.match(wholeDisc.error || '', /whole order/);
+}
+// Cleared/NaN payment input asks for an amount instead of silently falling back.
+{
+  const emptyMove = computeSplitPreview({
+    sourceItems: [item('a', 1, 1000), item('b', 1, 500)],
+    selections: [{ orderItemId: 'a', quantity: 1 }],
+    includeInsurance: false,
+    source: { subtotal: 1500, totalDiscount: 0, insuranceFee: 0, shippingFee: 0, totalAmount: 1500, amountPaid: 500 },
+    requestedMoveAmount: Number.NaN,
+  });
+  assert.equal(emptyMove.valid, false);
+  assert.match(emptyMove.error || '', /how much of the payment/);
+}
 for (const s of ['Shipped', 'For Pick-up', 'Delivered', 'Cancelled', 'Payment Received (COD)']) assert.equal(isOrderSplittableStatus(s), false, s);
 for (const s of ['Processing', 'Picked (with issue)', 'Packed', 'On-Hold']) assert.equal(isOrderSplittableStatus(s), true, s);
 const addr = { name: 'A', phone: '0917', street: '12 Rizal St', barangay: 'Duhat', city: 'Cavinti', province: 'Laguna', postalCode: '4013' };

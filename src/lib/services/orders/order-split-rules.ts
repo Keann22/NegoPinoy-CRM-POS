@@ -135,6 +135,10 @@ export function computeSplitPreview(input: SplitPreviewInput): SplitPreviewResul
   }
 
   const src = input.source;
+  const wholeOrderDiscount = round2(src.totalDiscount - (newDiscount + remDiscount));
+  if (!error && Math.abs(wholeOrderDiscount) > 0.5) {
+    error = `This order has a ₱${wholeOrderDiscount.toFixed(2)} discount on the whole order (not on its items), so it can't be split without losing it. Ask the owners.`;
+  }
   const creditApplied = creditAppliedOf(src);
   const newNet = Math.max(0, round2(round2(newSubtotal) - round2(newDiscount)));
   const newInsuranceFee = input.includeInsurance ? round2(newNet * 0.01) : 0;
@@ -158,7 +162,10 @@ export function computeSplitPreview(input: SplitPreviewInput): SplitPreviewResul
   const suggestedMove = round2(Math.max(minMove, Math.min(maxMove, paid > 0 ? newTotal : 0)));
   // Default: the paid share follows the items (a lay-away's "pauna" ships paid, not as a
   // ₱0 lay-away the warehouse won't pick, or COD the rider collects again).
-  const requested = input.requestedMoveAmount ?? suggestedMove;
+  const requested = input.requestedMoveAmount === undefined ? suggestedMove : input.requestedMoveAmount;
+  if (!error && !Number.isFinite(requested)) {
+    error = 'Enter how much of the payment to move.';
+  }
   const move = round2(Number.isFinite(requested) ? requested : suggestedMove);
 
   if (!error && (move < 0 || move > maxMove + 0.009)) error = `You can move up to ₱${maxMove.toFixed(2)} of the payment.`;
