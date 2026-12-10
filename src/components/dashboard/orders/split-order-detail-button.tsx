@@ -62,16 +62,19 @@ export function SplitOrderDetailButton({
       <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
         <Scissors className="mr-2 h-4 w-4" /> Split Items
       </Button>
-      <SplitOrderDialog
-        open={open}
-        onOpenChange={setOpen}
-        orderId={orderId}
-        orderStatus={orderStatus}
-        orderItems={orderItems}
-        source={source}
-        sourceSaleType={paymentType}
-        onSplit={(res) => router.push(`/dashboard/orders/${res.newOrderId}`)}
-      />
+      {/* Mounted only while open: every open starts with fresh state and reloads the context. */}
+      {open && (
+        <SplitOrderDialog
+          open={open}
+          onOpenChange={setOpen}
+          orderId={orderId}
+          orderStatus={orderStatus}
+          orderItems={orderItems}
+          source={source}
+          sourceSaleType={paymentType}
+          onSplit={(res) => router.push(`/dashboard/orders/${res.newOrderId}`)}
+        />
+      )}
     </>
   );
 }

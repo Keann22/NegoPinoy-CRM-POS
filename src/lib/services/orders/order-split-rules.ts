@@ -69,7 +69,7 @@ export interface SplitPreviewInput {
   selections: SplitItemSelection[];
   includeInsurance: boolean;
   source: SplitSourceMoney;
-  /** Amount to move; undefined = the suggested amount. */
+  /** Amount to move; undefined = the suggested amount (the paid share follows the items). */
   requestedMoveAmount?: number;
 }
 
@@ -88,7 +88,7 @@ export interface SplitPreviewResult {
   maxMove: number;
   /** Payment that must move: what stays paid can't be more than what stays owed. */
   minMove: number;
-  /** What the dialog fills in: the minimum, or as much of the new order as is paid. */
+  /** What the dialog fills in (default): as much of the new order as is paid, at least the minimum. */
   suggestedMove: number;
   movedPaymentAmount: number;
   newBalanceDue: number;
@@ -148,12 +148,18 @@ export function computeSplitPreview(input: SplitPreviewInput): SplitPreviewResul
   }
 
   const paid = Math.max(0, round2(src.amountPaid));
-  const maxMove = round2(Math.min(paid, newTotal));
+  if (!error && src.backedPaid !== undefined && paid > src.backedPaid + 1) {
+    error = `This order shows ₱${paid.toFixed(2)} paid but its payments add up to ₱${src.backedPaid.toFixed(2)}. Fix the payments first (Payment & Remittance Audit → Unlogged Paid).`;
+  }
+  // Only the item part of payments can move (a payment's SF / penalty part stays).
+  const movable = src.movablePaid ?? Number.POSITIVE_INFINITY;
+  const maxMove = round2(Math.min(paid, newTotal, movable));
   const minMove = round2(Math.min(maxMove, Math.max(0, paid - Math.max(0, remainingTotal))));
   const suggestedMove = round2(Math.max(minMove, Math.min(maxMove, paid > 0 ? newTotal : 0)));
-  // Default: the minimum (keeps a lay-away's deposit on the original unless it must move).
-  const requested = input.requestedMoveAmount ?? minMove;
-  const move = round2(Number.isFinite(requested) ? requested : minMove);
+  // Default: the paid share follows the items (a lay-away's "pauna" ships paid, not as a
+  // ₱0 lay-away the warehouse won't pick, or COD the rider collects again).
+  const requested = input.requestedMoveAmount ?? suggestedMove;
+  const move = round2(Number.isFinite(requested) ? requested : suggestedMove);
 
   if (!error && (move < 0 || move > maxMove + 0.009)) error = `You can move up to ₱${maxMove.toFixed(2)} of the payment.`;
   if (!error && move < minMove - 0.009) {

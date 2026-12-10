@@ -16,8 +16,15 @@ import {
   SPLIT_SALE_TYPES,
 } from '@/lib/services/orders/order-split-rules';
 import { EMPTY_SPLIT_SHIPPING, SplitOrderAddressFields } from './split-order-address-fields';
+import { SplitOrderKeepOptions } from './split-order-keep-options';
 import type { OrderItem } from '@/types/order.types';
-import type { SplitOrderResult, SplitSaleType, SplitShippingDetails, SplitSourceMoney } from '@/types/order-split.types';
+import type {
+  SplitContext,
+  SplitOrderResult,
+  SplitSaleType,
+  SplitShippingDetails,
+  SplitSourceMoney,
+} from '@/types/order-split.types';
 
 const peso = (n: number) => `₱${n.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -47,22 +54,40 @@ export function SplitOrderDialog({
   const defaultSaleType: SplitSaleType = isSplitSaleType(sourceSaleType) ? sourceSaleType : 'COD';
 
   const [qtyMap, setQtyMap] = useState<Record<string, number>>({});
+  const [qtyDraft, setQtyDraft] = useState<Record<string, string>>({}); // what is typed, until it's a number
   const [includeInsurance, setIncludeInsurance] = useState(source.insuranceFee > 0);
-  const [moveAmountStr, setMoveAmountStr] = useState<string | null>(null); // null = use the minimum
+  const [moveAmountStr, setMoveAmountStr] = useState<string | null>(null); // null = the suggested amount
   const [saleType, setSaleType] = useState<SplitSaleType>(defaultSaleType);
   const [useDifferentAddress, setUseDifferentAddress] = useState(false);
   const [shipping, setShipping] = useState<SplitShippingDetails>(EMPTY_SPLIT_SHIPPING);
   const [submitting, setSubmitting] = useState(false);
+  const [context, setContext] = useState<SplitContext | null>(null);
+  const [contextLoading, setContextLoading] = useState(true);
+  const [copyBus, setCopyBus] = useState(false);
+  const [copyHold, setCopyHold] = useState(false);
 
+  // The parent mounts this dialog only while it's open, so every open starts fresh.
+  // Payments behind the order and its bus mark / hold (the database checks the same).
   useEffect(() => {
-    if (!open) return;
-    setQtyMap({});
-    setIncludeInsurance(source.insuranceFee > 0);
-    setMoveAmountStr(null);
-    setSaleType(defaultSaleType);
-    setUseDifferentAddress(false);
-    setShipping(EMPTY_SPLIT_SHIPPING);
-  }, [open, source.insuranceFee, defaultSaleType]);
+    let cancelled = false;
+    fetch(`/api/orders/split?orderId=${encodeURIComponent(orderId)}`)
+      .then(async (res) => {
+        const json = (await res.json()) as SplitContext & { error?: string };
+        if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+        if (cancelled) return;
+        setContext(json);
+        setCopyBus(Boolean(json.bus));
+      })
+      .catch((err) => {
+        if (!cancelled) console.error('Split: could not load the order context:', err);
+      })
+      .finally(() => {
+        if (!cancelled) setContextLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [orderId]);
 
   const sourceItems = useMemo(
     () =>
@@ -83,11 +108,21 @@ export function SplitOrderDialog({
 
   const requestedMove = moveAmountStr === null || moveAmountStr === '' ? undefined : Number(moveAmountStr);
   const preview = useMemo(
-    () => computeSplitPreview({ sourceItems, selections, includeInsurance, source, requestedMoveAmount: requestedMove }),
-    [sourceItems, selections, includeInsurance, source, requestedMove],
+    () =>
+      computeSplitPreview({
+        sourceItems,
+        selections,
+        includeInsurance,
+        source: { ...source, movablePaid: context?.movablePaid, backedPaid: context?.backedPaid },
+        requestedMoveAmount: requestedMove,
+      }),
+    [sourceItems, selections, includeInsurance, source, context, requestedMove],
   );
   const addressError = useDifferentAddress ? shippingDetailsError(shipping) : null;
-  const canSubmit = preview.valid && !addressError && !submitting;
+  const canSubmit = preview.valid && !addressError && !submitting && !contextLoading;
+  // A lay-away under 90% paid isn't picked or bought for: say so before it's made.
+  const layawayUnpaid =
+    saleType === 'Lay-away' && preview.newTotal > 0 && preview.movedPaymentAmount < preview.newTotal * 0.9 - 0.009;
   const wasPacked = ['Packed', 'For Shipping'].includes(orderStatus);
 
   const setItemQty = (itemId: string, maxQty: number, val: number) => {
@@ -108,6 +143,8 @@ export function SplitOrderDialog({
           moveAmount: preview.movedPaymentAmount,
           saleType,
           shippingDetails: useDifferentAddress ? shipping : undefined,
+          copyBus: Boolean(context?.bus) && copyBus,
+          copyHold: Boolean(context?.hold) && copyHold,
         }),
       });
       const json = (await res.json()) as Partial<SplitOrderResult> & { error?: string };
@@ -165,8 +202,19 @@ export function SplitOrderDialog({
                           min={1}
                           max={item.quantity}
                           className="h-7 w-16 text-right text-xs"
-                          value={qty}
-                          onChange={(e) => setItemQty(item.id, item.quantity, Number(e.target.value))}
+                          value={qtyDraft[item.id] ?? String(qty)}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            setQtyDraft((prev) => ({ ...prev, [item.id]: v }));
+                            if (Number(v) >= 1) setItemQty(item.id, item.quantity, Number(v));
+                          }}
+                          onBlur={() =>
+                            setQtyDraft((prev) => {
+                              const next = { ...prev };
+                              delete next[item.id];
+                              return next;
+                            })
+                          }
                         />
                       </div>
                     )}
@@ -211,12 +259,17 @@ export function SplitOrderDialog({
                     min={preview.minMove}
                     max={preview.maxMove}
                     className="h-8 w-32 text-xs"
-                    value={moveAmountStr ?? String(preview.minMove)}
+                    value={moveAmountStr ?? String(preview.suggestedMove)}
                     onChange={(e) => setMoveAmountStr(e.target.value)}
                   />
                   {preview.suggestedMove !== preview.movedPaymentAmount && (
                     <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={() => setMoveAmountStr(String(preview.suggestedMove))}>
                       Move {peso(preview.suggestedMove)}
+                    </Button>
+                  )}
+                  {preview.minMove !== preview.movedPaymentAmount && preview.minMove !== preview.suggestedMove && (
+                    <Button type="button" variant="ghost" size="sm" className="h-8 text-xs" onClick={() => setMoveAmountStr(String(preview.minMove))}>
+                      Keep on #{shortCode} ({peso(preview.minMove)})
                     </Button>
                   )}
                 </div>
@@ -231,6 +284,23 @@ export function SplitOrderDialog({
             </label>
             {useDifferentAddress && <SplitOrderAddressFields value={shipping} onChange={setShipping} />}
           </div>
+
+          <SplitOrderKeepOptions
+            context={context}
+            shortCode={shortCode}
+            copyBus={copyBus}
+            copyHold={copyHold}
+            onCopyBus={setCopyBus}
+            onCopyHold={setCopyHold}
+          />
+
+          {layawayUnpaid && (
+            <p className="flex items-start gap-1.5 rounded-md bg-amber-50 p-2 text-[11px] text-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              The new order is a lay-away with {peso(preview.movedPaymentAmount)} of {peso(preview.newTotal)} paid: it won&apos;t be
+              picked or bought for until 90% is paid. To ship it now, move more of the payment or pick COD.
+            </p>
+          )}
 
           {wasPacked && (
             <p className="flex items-start gap-1.5 rounded-md bg-amber-50 p-2 text-[11px] text-amber-800 dark:bg-amber-950/40 dark:text-amber-200">

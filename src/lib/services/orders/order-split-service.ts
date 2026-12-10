@@ -112,6 +112,8 @@ export async function splitOrder(
     p_sales_person_id: salesPersonId,
     p_sales_person_name: salesPersonName,
     p_actor_name: caller.name,
+    p_copy_bus: Boolean(input.copyBus),
+    p_copy_hold: Boolean(input.copyHold),
   });
   if (error) throw new OrderSplitError(error.message || 'Failed to split the order.');
   const result = data as SplitOrderResult;

@@ -76,6 +76,36 @@ const item = (id: string, quantity: number, unitPrice: number, discount = 0) => 
   assert.equal(p.valid, false);
 }
 
+// 4b. Lay-away "pauna": the paid deposit follows the item by default; the minimum stays possible.
+{
+  const src = { subtotal: 5000, totalDiscount: 0, insuranceFee: 0, shippingFee: 0, totalAmount: 5000, amountPaid: 2000 };
+  const items = [item('cooker', 1, 1500), item('ref', 1, 3500)];
+  const sel = [{ orderItemId: 'cooker', quantity: 1 }];
+  const p = computeSplitPreview({ sourceItems: items, selections: sel, includeInsurance: false, source: src });
+  assert.equal(p.minMove, 0);
+  assert.equal(p.movedPaymentAmount, 1500); // default = the suggested amount, not ₱0
+  assert.equal(p.newBalanceDue, 0);
+  assert.equal(p.remainingAmountPaid, 500);
+  const keep = computeSplitPreview({ sourceItems: items, selections: sel, includeInsurance: false, source: src, requestedMoveAmount: 0 });
+  assert.equal(keep.valid, true);
+  assert.equal(keep.newBalanceDue, 1500);
+}
+
+// 4c. A payment's SF part can't move (#467E0D8: ₱2,151 GCash incl. ₱464.30 SF); unbacked "paid" is refused.
+{
+  const src = { subtotal: 1670, totalDiscount: 0, insuranceFee: 16.7, shippingFee: 464.3, totalAmount: 2151, amountPaid: 2151 };
+  const items = [item('a', 1, 1600), item('b', 1, 70)];
+  const all = [{ orderItemId: 'a', quantity: 1 }];
+  const p = computeSplitPreview({ sourceItems: items, selections: all, includeInsurance: false, source: { ...src, movablePaid: 1686.7, backedPaid: 2151 } });
+  assert.equal(p.maxMove, 1600);
+  assert.equal(p.valid, true);
+  const capped = computeSplitPreview({ sourceItems: items, selections: all, includeInsurance: false, source: { ...src, movablePaid: 1000, backedPaid: 2151 } });
+  assert.equal(capped.maxMove, 1000);
+  const unbacked = computeSplitPreview({ sourceItems: items, selections: all, includeInsurance: false, source: { ...src, movablePaid: 0, backedPaid: 0 } });
+  assert.equal(unbacked.valid, false);
+  assert.match(unbacked.error || '', /payments add up/);
+}
+
 // 5. Guards.
 assert.equal(computeSplitPreview({
   sourceItems: [item('a', 1, 100)], selections: [{ orderItemId: 'a', quantity: 1 }], includeInsurance: false,

@@ -1783,6 +1783,21 @@ How it works (built 2026-12-01):
   order never inherits **free shipping** / **paid items, SF only**: its SF is ₱0 (the SF stays on
   the original), so the SPX file would tell the rider not to collect an SF nobody paid. Its
   shipping type is set at Verify Shipping.
+- **Audit fixes, part 2 (2026-12-10):**
+  - **The paid share follows the items by default** (as much of the new order as was paid). A
+    lay-away "pauna" used to start at ₱0 moved, so the early item became a lay-away with nothing
+    paid: not picked (under 90% paid) or, as COD, collected again by the rider. "Keep on #…"
+    still moves only the minimum. A new lay-away under 90% paid gets a warning in the dialog.
+  - **Bus mark and hold:** if the original is marked for bus, **"New order goes by bus too"**
+    starts ticked (same bus and station; unticked = it ships by courier). If the original is on
+    hold, **"Keep the new order on hold too"** starts unticked (a split is usually to ship part
+    now); ticked, it gets the same hold, and a ship-together group adds it to "Ships with …".
+  - **Installment:** the original's monthly amount is shared by each order's part of the total
+    (same number of months). Dividing the balance by the term was wrong: the balance can still
+    hold the unpaid half down payment (#FB8F4A7: ₱3,080.50 balance, ₱510 x 3).
+  - An order with a **discount on the whole order** (not on its items, e.g. a return waiver)
+    can't be split: the split rebuilds totals from the items and would drop it. Ask the owners.
+  - The dialog shows the same limits as the database (only the item part of payments can move).
 - **Warehouse:** picked pieces and missing (OS) reports move with the items (OS pieces move
   first), so shelf stock doesn't change and no put-back task is made. A **packed** order goes
   back to **Photo** (both orders) and must be boxed again. If the original was printed or

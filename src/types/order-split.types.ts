@@ -28,6 +28,20 @@ export interface SplitOrderInput {
   saleType?: SplitSaleType;
   /** Only when the new order ships to another address / recipient. */
   shippingDetails?: SplitShippingDetails;
+  /** Mark the new order for the same bus + station as the original. */
+  copyBus?: boolean;
+  /** Give the new order the original's ship hold (same group for "Ship with other orders"). */
+  copyHold?: boolean;
+}
+
+/** What the dialog needs to know about the original beyond its money (GET /api/orders/split). */
+export interface SplitContext {
+  /** Item part of the payments (fee parts excluded): the most that can move. */
+  movablePaid: number;
+  /** All payments; amount_paid above this can't be split. */
+  backedPaid: number;
+  bus: { busCompany: string; destination: string } | null;
+  hold: { kind: string; text: string; shipVia: string; grouped: boolean } | null;
 }
 
 export interface SplitOrderResult {
@@ -45,6 +59,8 @@ export interface SplitOrderResult {
   movedPaymentAmount: number;
   storeCreditAdded: number;
   revertedFromPacked: boolean;
+  copiedBus?: boolean;
+  copiedHold?: boolean;
 }
 
 export interface SplitSourceItem {
@@ -66,4 +82,7 @@ export interface SplitSourceMoney {
   shippingFee: number;
   totalAmount: number;
   amountPaid: number;
+  /** From SplitContext once loaded; caps the move like the database does. */
+  movablePaid?: number;
+  backedPaid?: number;
 }
