@@ -17,6 +17,8 @@ import {
   extractPendingPaymentProofs,
   type CodCompletionWarning,
 } from "@/lib/payments/cod-complete-guard";
+import { paymentEffect } from "@/lib/services/payments/order-payment-rules";
+import { adjustCustomerStoreCredit } from "@/lib/services/payments/store-credit-service";
 import type { MessengerAiAction } from "@/types";
 import type { Order } from "@/app/dashboard/orders/page";
 import { useEffect, useState } from "react";
@@ -130,13 +132,23 @@ export function CompleteCodPaymentDialog({ order, open, onOpenChange, onSuccess 
             throw new Error("Order does not exist!");
         }
 
-        const currentBalanceDue = currentOrderData.balance_due;
-        const newAmountPaid = (currentOrderData.amount_paid || 0) + values.amountCollected;
-        const newBalanceDue = Math.max(0, currentBalanceDue - values.amountCollected);
+        const effect = paymentEffect(
+            {
+                amount_paid: currentOrderData.amount_paid,
+                total_amount: currentOrderData.total_amount ?? Number(currentOrderData.amount_paid || 0) + Number(currentOrderData.balance_due || 0),
+                shipping_fee: currentOrderData.shipping_fee,
+                status: currentOrderData.status,
+                payment_method: currentOrderData.payment_method,
+            },
+            values.amountCollected,
+            'COD Payed',
+        );
+        const newAmountPaid = effect.newAmountPaid;
+        const newBalanceDue = effect.newBalanceDue;
         const newStatus = newBalanceDue <= 0 ? 'Completed' : currentOrderData.status;
 
         // 2. Log Payment for the collected amount
-        const { error: paymentError } = await supabase
+        const { data: insertedPayment, error: paymentError } = await supabase
             .from('payments')
             .insert({
                 order_id: order.id,
@@ -144,7 +156,9 @@ export function CompleteCodPaymentDialog({ order, open, onOpenChange, onSuccess 
                 amount: values.amountCollected,
                 payment_method: 'COD Payed',
                 notes: processingFee > 0 ? `Remitted: ₱${values.amountRemitted.toFixed(2)}, Fee: ₱${processingFee.toFixed(2)}` : 'Full Remittance',
-            });
+            })
+            .select('id')
+            .single();
 
         if (paymentError) throw paymentError;
 
@@ -159,6 +173,16 @@ export function CompleteCodPaymentDialog({ order, open, onOpenChange, onSuccess 
             .eq('id', order.id);
 
         if (updateError) throw updateError;
+
+        if (effect.overpayment > 0.009 && currentOrderData.customer_id) {
+            await adjustCustomerStoreCredit(supabase, {
+                customerId: currentOrderData.customer_id,
+                delta: effect.overpayment,
+                reason: 'overpayment',
+                orderId: order.id,
+                paymentId: insertedPayment?.id ?? null,
+            });
+        }
 
         if (STATUSES_THAT_CLEAR_ORDER_ISSUES.includes(newStatus)) {
             await resolveOpenOrderIssues(supabase, order.id);
@@ -186,9 +210,10 @@ export function CompleteCodPaymentDialog({ order, open, onOpenChange, onSuccess 
         });
         
         onSuccess();
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error("COD completion failed:", error);
-        toast({ variant: "destructive", title: "Failed to complete COD", description: error.message });
+        const message = error instanceof Error ? error.message : 'Unexpected error completing COD payment';
+        toast({ variant: "destructive", title: "Failed to complete COD", description: message });
     } finally {
         setIsSubmitting(false);
     }

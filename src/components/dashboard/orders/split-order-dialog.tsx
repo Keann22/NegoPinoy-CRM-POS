@@ -63,6 +63,8 @@ export function SplitOrderDialog({
   const [submitting, setSubmitting] = useState(false);
   const [context, setContext] = useState<SplitContext | null>(null);
   const [contextLoading, setContextLoading] = useState(true);
+  const [contextError, setContextError] = useState<string | null>(null);
+  const [contextRetryNonce, setContextRetryNonce] = useState(0);
   const [copyBus, setCopyBus] = useState(false);
   const [copyHold, setCopyHold] = useState(false);
 
@@ -70,6 +72,8 @@ export function SplitOrderDialog({
   // Payments behind the order and its bus mark / hold (the database checks the same).
   useEffect(() => {
     let cancelled = false;
+    setContextLoading(true);
+    setContextError(null);
     fetch(`/api/orders/split?orderId=${encodeURIComponent(orderId)}`)
       .then(async (res) => {
         const json = (await res.json()) as SplitContext & { error?: string };
@@ -79,7 +83,10 @@ export function SplitOrderDialog({
         setCopyBus(Boolean(json.bus));
       })
       .catch((err) => {
-        if (!cancelled) console.error('Split: could not load the order context:', err);
+        if (!cancelled) {
+          console.error('Split: could not load the order context:', err);
+          setContextError(err instanceof Error ? err.message : 'Could not load order payment/shipping context.');
+        }
       })
       .finally(() => {
         if (!cancelled) setContextLoading(false);
@@ -87,7 +94,7 @@ export function SplitOrderDialog({
     return () => {
       cancelled = true;
     };
-  }, [orderId]);
+  }, [orderId, contextRetryNonce]);
 
   const sourceItems = useMemo(
     () =>
@@ -106,7 +113,7 @@ export function SplitOrderDialog({
     [qtyMap],
   );
 
-  const requestedMove = moveAmountStr === null || moveAmountStr === '' ? undefined : Number(moveAmountStr);
+  const requestedMove = moveAmountStr === null ? undefined : moveAmountStr.trim() === '' ? Number.NaN : Number(moveAmountStr);
   const preview = useMemo(
     () =>
       computeSplitPreview({
@@ -119,7 +126,7 @@ export function SplitOrderDialog({
     [sourceItems, selections, includeInsurance, source, context, requestedMove],
   );
   const addressError = useDifferentAddress ? shippingDetailsError(shipping) : null;
-  const canSubmit = preview.valid && !addressError && !submitting && !contextLoading;
+  const canSubmit = preview.valid && !addressError && !submitting && !contextLoading && !contextError;
   // A lay-away under 90% paid isn't picked or bought for: say so before it's made.
   const layawayUnpaid =
     saleType === 'Lay-away' && preview.newTotal > 0 && preview.movedPaymentAmount < preview.newTotal * 0.9 - 0.009;
@@ -284,6 +291,15 @@ export function SplitOrderDialog({
             </label>
             {useDifferentAddress && <SplitOrderAddressFields value={shipping} onChange={setShipping} />}
           </div>
+
+          {contextError && (
+            <div className="flex items-center justify-between gap-2 rounded-md border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
+              <span>Could not load order details ({contextError}). Retry before splitting.</span>
+              <Button type="button" variant="outline" size="sm" className="h-7 text-xs" onClick={() => setContextRetryNonce((n) => n + 1)}>
+                Retry
+              </Button>
+            </div>
+          )}
 
           <SplitOrderKeepOptions
             context={context}

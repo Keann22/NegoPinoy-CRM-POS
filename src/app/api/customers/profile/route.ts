@@ -92,7 +92,9 @@ export async function POST(req: Request) {
 export async function PATCH(req: Request) {
   try {
     const caller = await getTaskCaller();
-    if (!caller) return NextResponse.json({ error: 'Not allowed' }, { status: 403 });
+    if (!caller || (!caller.isManagement && !caller.isSales)) {
+      return NextResponse.json({ error: 'Only Sales and Owners can update customer profiles.' }, { status: 403 });
+    }
 
     const body = (await req.json()) as {
       action?: string;
@@ -102,6 +104,21 @@ export async function PATCH(req: Request) {
       personaType?: PersonaType;
       correctionNote?: string | null;
     };
+
+    if (body.customerId && !caller.isManagement) {
+      const { data: cust, error: custErr } = await supabase
+        .from('customers')
+        .select('assigned_agent_id, assigned_agent_name')
+        .eq('id', body.customerId)
+        .maybeSingle();
+      if (custErr) throw custErr;
+      if (cust?.assigned_agent_id && cust.assigned_agent_id !== caller.id) {
+        return NextResponse.json(
+          { error: `This customer belongs to ${cust.assigned_agent_name || 'another sales agent'}.` },
+          { status: 403 }
+        );
+      }
+    }
 
     if (body.action === 'remove_life_clue') {
       if (!body.customerId || !body.clue) {
