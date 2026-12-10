@@ -1775,6 +1775,14 @@ How it works (built 2026-12-01):
   can't stay overpaid), at most what the new order costs. Payments move as linked shares of
   the same transfer (same GCash reference), never through store credit; anything left over
   beyond both totals goes to store credit.
+- **Audit fixes (2026-12-10):** a payment that also paid the shipping fee or a late penalty
+  (one GCash for items + SF) can move its **item part**; the fee part stays on the original with
+  the SF. Before, such a payment couldn't move at all (#467E0D8: one ₱2,151 GCash with ₱464.30
+  SF), so the paid items went to store credit and the new order looked unpaid. An order showing
+  more paid than its payments add up to can't be split until the payments are fixed. The new
+  order never inherits **free shipping** / **paid items, SF only**: its SF is ₱0 (the SF stays on
+  the original), so the SPX file would tell the rider not to collect an SF nobody paid. Its
+  shipping type is set at Verify Shipping.
 - **Warehouse:** picked pieces and missing (OS) reports move with the items (OS pieces move
   first), so shelf stock doesn't change and no put-back task is made. A **packed** order goes
   back to **Photo** (both orders) and must be boxed again. If the original was printed or
