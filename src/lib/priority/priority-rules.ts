@@ -138,6 +138,8 @@ export interface SendTodayBlock {
 export interface PriorityOrderInput {
   id: string;
   status: string;
+  /** Whether the order form has been marked printed (`orders.is_printed`). */
+  isPrinted?: boolean;
   paymentMethod: string | null;
   totalAmount: number;
   amountPaid: number;

@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useState } from 'react';
-import { Ban, BadgeCheck, CalendarClock, CheckCircle2, ChevronDown, Clock, Flame, MessageSquarePlus, PauseCircle, PlayCircle, Truck, X, Lock } from 'lucide-react';
+import { Ban, BadgeCheck, CalendarClock, CheckCircle2, ChevronDown, Clock, Flame, MessageSquarePlus, PauseCircle, PlayCircle, Printer, Truck, X, Lock } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -161,6 +161,21 @@ export function PriorityRowCard({ row, rank, perms, onAction, onDecide }: Props)
                 )}
               >
                 {row.status}
+              </Badge>
+            )}
+            {row.isPrinted !== undefined && (
+              <Badge
+                variant="outline"
+                title={row.isPrinted ? 'Order form marked printed' : 'Order form not yet marked printed'}
+                className={cn(
+                  'text-xs font-medium px-2 py-0.5 border shrink-0 gap-1',
+                  row.isPrinted
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                    : 'bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
+                )}
+              >
+                <Printer className="h-3 w-3" />
+                {row.isPrinted ? 'Printed' : 'Not printed'}
               </Badge>
             )}
             <span className="truncate">{row.customerName || 'Unknown customer'}</span>

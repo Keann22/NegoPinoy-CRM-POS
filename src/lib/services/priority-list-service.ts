@@ -58,11 +58,12 @@ const NOT_PICKED_STATUSES = ['Processing', 'Pending Payment', 'Waiting for Stock
 
 /** How many of an order's latest notes the list shows. */
 const RECENT_NOTES = 3;
-const ORDER_COLUMNS = 'id, status, payment_method, total_amount, subtotal, total_discount, amount_paid, balance_due, order_date, created_at, packed_at, sales_person_name, notes, customers(full_name)';
+const ORDER_COLUMNS = 'id, status, is_printed, payment_method, total_amount, subtotal, total_discount, amount_paid, balance_due, order_date, created_at, packed_at, sales_person_name, notes, customers(full_name)';
 
 interface PriorityOrderQueryRow {
   id: string;
   status: string;
+  is_printed: boolean | null;
   payment_method: string | null;
   total_amount: number | null;
   subtotal: number | null;
@@ -227,6 +228,7 @@ export async function getPriorityList(
     const input: PriorityOrderInput = {
       id: o.id,
       status: o.status,
+      isPrinted: Boolean(o.is_printed),
       paymentMethod: o.payment_method,
       totalAmount: Number(o.total_amount || 0),
       amountPaid: Number(o.amount_paid || 0),

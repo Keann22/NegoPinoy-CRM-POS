@@ -51,7 +51,12 @@ export function PriorityPrintList({ items, title, filters }: {
               <td className="py-1.5 pr-2 tabular-nums">{rank}</td>
               <td className="py-1.5 pr-2 font-mono font-semibold">#{row.id.slice(0, 7).toUpperCase()}</td>
               <td className="py-1.5 pr-2">{row.customerName || '—'}</td>
-              <td className="py-1.5 pr-2">{row.status}</td>
+              <td className="py-1.5 pr-2">
+                {row.status}
+                {row.isPrinted !== undefined && (
+                  <span className="text-gray-600"> · {row.isPrinted ? 'Printed' : 'Not printed'}</span>
+                )}
+              </td>
               <td className="py-1.5 pr-2">{row.salesPersonName || '—'}</td>
               <td className="py-1.5 pr-2">{row.okToShip
                 ? `${when(row.okToShip.at)}${row.okToShip.byName && row.okToShip.byName !== row.salesPersonName ? ` (${row.okToShip.byName})` : ''}`

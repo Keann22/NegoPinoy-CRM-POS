@@ -29,6 +29,18 @@ type Tab = PriorityGroup | 'to_follow' | 'returns';
 const RETURNS_HINT = 'Customer returns waiting on someone: owners decide, the warehouse checks parcels, replacements and refunds get done. Tap one to open the Returns page.';
 const TO_FOLLOW_HINT = 'Items customers are still owed from an earlier order. Add them when the customer orders again (the New Order form reminds you).';
 
+const STATUS_ORDER = [
+  'Processing',
+  'Pending Payment',
+  'Waiting for Stock',
+  'Picked',
+  'Picked (with issue)',
+  'Photo',
+  'Packed',
+  'For Shipping',
+  'On-Hold',
+];
+
 const GROUPS: { key: PriorityGroup; label: string; hint: string }[] = [
   { key: 'send_today', label: 'Send today', hint: "Must be booked for the 2 PM pickup (done = moved to For Pick-up by the SPX upload). If one can't go, tap \"Can't send today\" so sales knows why." },
   { key: 'ready', label: 'Ready to pack', hint: 'Paid (or COD / installment) and every item is picked or on the shelf (shared out paid first, then oldest) — pick, pack and book.' },
@@ -59,6 +71,7 @@ export default function PriorityListPage() {
   const [owner, setOwner] = useState<'all' | PriorityOwner>('all');
   const [salesPerson, setSalesPerson] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [printFilter, setPrintFilter] = useState<'all' | 'printed' | 'unprinted'>('all');
   const [lateOnly, setLateOnly] = useState(false);
   const [urgentOnly, setUrgentOnly] = useState(false);
   const [okOnly, setOkOnly] = useState(false);
@@ -140,10 +153,41 @@ export default function PriorityListPage() {
     return byGroup;
   }, [rows]);
 
-  const availableStatuses = useMemo(
-    () => Array.from(new Set(rows.map((r) => r.status).filter(Boolean) as string[])).sort(),
-    [rows]
+  const tabRows = useMemo(
+    () => (group === 'to_follow' || group === 'returns' ? [] : ranked.get(group) || []),
+    [ranked, group]
   );
+
+  const statusCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    tabRows.forEach(({ row }) => {
+      if (row.status) counts.set(row.status, (counts.get(row.status) || 0) + 1);
+    });
+    return counts;
+  }, [tabRows]);
+
+  const availableStatuses = useMemo(() => {
+    const set = new Set<string>(statusCounts.keys());
+    if (statusFilter !== 'all') set.add(statusFilter);
+    return Array.from(set).sort((a, b) => {
+      const ia = STATUS_ORDER.indexOf(a);
+      const ib = STATUS_ORDER.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    });
+  }, [statusCounts, statusFilter]);
+
+  const printCounts = useMemo(() => {
+    let printed = 0;
+    let unprinted = 0;
+    tabRows.forEach(({ row }) => {
+      if (row.isPrinted) printed += 1;
+      else unprinted += 1;
+    });
+    return { printed, unprinted };
+  }, [tabRows]);
 
   const salesPeople = useMemo(
     () => Array.from(new Set(rows.map((r) => r.salesPersonName).filter(Boolean) as string[])).sort(),
@@ -153,16 +197,17 @@ export default function PriorityListPage() {
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase().replace(/^#/, '');
     if (group === 'to_follow' || group === 'returns') return [];
-    return (ranked.get(group) || []).filter(({ row }) =>
+    return tabRows.filter(({ row }) =>
       (owner === 'all' || row.owner === owner) &&
       (salesPerson === 'all' || row.salesPersonName === salesPerson) &&
       (statusFilter === 'all' || row.status === statusFilter) &&
+      (printFilter === 'all' || (printFilter === 'printed' ? !!row.isPrinted : !row.isPrinted)) &&
       (!lateOnly || row.daysLate > 0) &&
       (!urgentOnly || !!row.urgent) &&
       (!okOnly || !!row.okToShip) &&
       (!q || row.id.toLowerCase().startsWith(q) || (row.customerName || '').toLowerCase().includes(q))
     );
-  }, [ranked, group, owner, salesPerson, statusFilter, lateOnly, urgentOnly, okOnly, search]);
+  }, [tabRows, group, owner, salesPerson, statusFilter, printFilter, lateOnly, urgentOnly, okOnly, search]);
 
   const lateCount = (g: PriorityGroup) => (ranked.get(g) || []).filter(({ row }) => row.daysLate > 0).length;
   const hint = group === 'to_follow' ? TO_FOLLOW_HINT : group === 'returns' ? RETURNS_HINT : GROUPS.find((g) => g.key === group)!.hint;
@@ -236,10 +281,20 @@ export default function PriorityListPage() {
           </SelectContent>
         </Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-[160px]"><SelectValue placeholder="All statuses" /></SelectTrigger>
+          <SelectTrigger className="w-[195px]"><SelectValue placeholder="All order statuses" /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">All statuses</SelectItem>
-            {availableStatuses.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+            <SelectItem value="all">All order statuses</SelectItem>
+            {availableStatuses.map((s) => (
+              <SelectItem key={s} value={s}>{s} ({statusCounts.get(s) || 0})</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select value={printFilter} onValueChange={(v) => setPrintFilter(v as 'all' | 'printed' | 'unprinted')}>
+          <SelectTrigger className="w-[165px]"><SelectValue placeholder="All print status" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All print status</SelectItem>
+            <SelectItem value="printed">Printed ({printCounts.printed})</SelectItem>
+            <SelectItem value="unprinted">Not printed ({printCounts.unprinted})</SelectItem>
           </SelectContent>
         </Select>
         <div className="flex items-center gap-2 px-1">
@@ -252,7 +307,7 @@ export default function PriorityListPage() {
         </div>
         <div className="flex items-center gap-2 px-1">
           <Switch id="ok-only" checked={okOnly} onCheckedChange={setOkOnly} />
-          <Label htmlFor="ok-only" className="whitespace-nowrap">OK to ship only <span className="tabular-nums text-muted-foreground">({(ranked.get(group as PriorityGroup) || []).filter(({ row }) => row.okToShip).length})</span></Label>
+          <Label htmlFor="ok-only" className="whitespace-nowrap">OK to ship only <span className="tabular-nums text-muted-foreground">({tabRows.filter(({ row }) => row.okToShip).length})</span></Label>
         </div>
         <Button variant="outline" size="sm" className="print:hidden" onClick={printOnly} disabled={visible.length === 0}>
           <Printer className="mr-2 h-4 w-4" />Print list
@@ -270,6 +325,7 @@ export default function PriorityListPage() {
             salesPerson !== 'all' && `Sales: ${salesPerson}`,
             owner !== 'all' && `Owner: ${OWNER_LABELS[owner]}`,
             statusFilter !== 'all' && `Status: ${statusFilter}`,
+            printFilter !== 'all' && (printFilter === 'printed' ? 'Printed only' : 'Not printed only'),
             search.trim() && `Search: ${search.trim()}`,
           ].filter(Boolean) as string[]}
         />
