@@ -4,6 +4,7 @@ import { createClient as createServerSupabaseClient } from '@/lib/supabase/serve
 import { staffRolesOf } from '@/lib/auth/staff-roles';
 import { getPaymentAuditData } from '@/lib/services/payments/payment-audit-service';
 import { resolveOpenOrderIssues, STATUSES_THAT_CLEAR_ORDER_ISSUES } from '@/lib/services/order-issues-service';
+import { codSettleSkipReason } from '@/lib/payments/cod-complete-guard';
 
 export const dynamic = 'force-dynamic';
 
@@ -42,6 +43,7 @@ export async function POST(req: Request) {
     }
 
     let settled = 0;
+    const skipped: Array<{ orderId: string; reason: string }> = [];
     for (const item of body.orders as Array<{ orderId: string; amountCollected: number; amountRemitted: number; courierNote?: string }>) {
       const { data: order, error: fetchErr } = await adminSupabase
         .from('orders')
@@ -52,6 +54,24 @@ export async function POST(req: Request) {
 
       const collected = Math.max(0, Number(item.amountCollected) || 0);
       const remitted = Math.max(0, Number(item.amountRemitted) || 0);
+
+      // Never log COD twice (double tap, two tabs) or on an order already paid.
+      const { data: codRows } = await adminSupabase
+        .from('payments')
+        .select('amount, created_at, status')
+        .eq('order_id', order.id)
+        .eq('payment_method', 'COD Payed');
+      const skipReason = codSettleSkipReason({
+        balanceDue: Number(order.balance_due || 0),
+        collected,
+        existingCod: (codRows ?? [])
+          .filter((p) => p.status !== 'Rejected')
+          .map((p) => ({ amount: Number(p.amount || 0), createdAt: p.created_at ?? null })),
+      });
+      if (skipReason) {
+        skipped.push({ orderId: order.id, reason: skipReason });
+        continue;
+      }
       const fee = Math.max(0, collected - remitted);
       const newPaid = Number(order.amount_paid || 0) + collected;
       const newBalance = Math.max(0, Number(order.balance_due || 0) - collected);
@@ -87,7 +107,7 @@ export async function POST(req: Request) {
       settled++;
     }
 
-    return NextResponse.json({ ok: true, settled });
+    return NextResponse.json({ ok: true, settled, skipped });
   } catch (err) {
     console.error('payment-audit POST error:', err);
     return NextResponse.json({ error: err instanceof Error ? err.message : 'Batch settle failed' }, { status: 500 });

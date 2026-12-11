@@ -72,7 +72,14 @@ export function usePaymentAudit(enabled: boolean) {
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'Batch settle failed');
-      toast({ title: 'Batch Settled', description: `Settled ${json.settled || orders.length} order(s).` });
+      const skipped = (json.skipped ?? []) as Array<{ orderId: string; reason: string }>;
+      const skippedText = skipped
+        .map((s) => `#${s.orderId.substring(0, 7).toUpperCase()}: ${s.reason}`)
+        .join('; ');
+      toast({
+        title: 'Batch Settled',
+        description: `Settled ${json.settled ?? 0} order(s).${skipped.length ? ` Skipped ${skipped.length}: ${skippedText}.` : ''}`,
+      });
       await refetch();
     } catch (err) {
       toast({

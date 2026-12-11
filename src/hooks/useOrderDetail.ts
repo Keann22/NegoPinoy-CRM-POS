@@ -32,12 +32,15 @@ type OrderDetailCustomer = {
   assignedAgentId?: string | null;
 };
 
-type OrderDetailPayment = {
+export type OrderDetailPayment = {
   id: string;
   orderId: string;
   paymentDate: string;
   amount: number;
   paymentMethod: string;
+  status?: string | null;
+  feeType?: string | null;
+  feeAmount?: number | null;
   notes?: string;
   proofUrl?: string;
 };
@@ -180,15 +183,22 @@ export function useOrderDetail(orderId: string) {
     const load = async () => {
       setIsLoadingPayments(true);
       try {
-        const { data, error } = await supabase.from('payments').select('*').eq('order_id', orderId);
+        const { data, error } = await supabase
+          .from('payments')
+          .select('*')
+          .eq('order_id', orderId)
+          .order('payment_date', { ascending: false });
         if (error) throw error;
         setPayments(
           (data || []).map((p: any) => ({
             id: p.id,
             orderId: p.order_id,
             paymentDate: p.payment_date,
-            amount: p.amount,
+            amount: Number(p.amount) || 0,
             paymentMethod: p.payment_method,
+            status: p.status ?? null,
+            feeType: p.fee_type ?? null,
+            feeAmount: p.fee_amount != null ? Number(p.fee_amount) : null,
             notes: p.notes,
             proofUrl: p.proof_url,
           }))

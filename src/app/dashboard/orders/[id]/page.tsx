@@ -8,6 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { format } from 'date-fns';
 import { OrderFinancialSummary } from '@/components/dashboard/orders/order-financial-summary';
+import { OrderPaymentHistoryCard } from '@/components/dashboard/orders/order-payment-history-card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ArrowLeft, CheckCircle, Edit, FileText, Share2, Truck, Activity, CreditCard } from 'lucide-react';
@@ -107,6 +108,10 @@ export default function OrderDetailPage() {
   const payments = useMemo(() =>
     [...rawPayments].sort((a, b) => new Date(b.paymentDate).getTime() - new Date(a.paymentDate).getTime()),
     [rawPayments]
+  );
+  const activePayments = useMemo(
+    () => payments.filter((p) => p.status !== 'Rejected'),
+    [payments]
   );
 
   const canEdit = userProfile?.roles?.some(r => ['Admin', 'Owner', 'Sales'].includes(r)) ||
@@ -292,45 +297,11 @@ export default function OrderDetailPage() {
       />
 
       <div className="grid gap-6 md:grid-cols-5">
-        <Card className="md:col-span-3">
-          <CardHeader><CardTitle>Payment History</CardTitle></CardHeader>
-          <CardContent>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Date</TableHead>
-                  <TableHead>Method</TableHead>
-                  <TableHead className="text-right">Amount</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {payments.length > 0 ? payments.map(p => (
-                  <TableRow key={p.id}>
-                    <TableCell>
-                      {format(new Date(p.paymentDate), 'PPp')}
-                      {p.proofUrl && (
-                        <div className="mt-1">
-                          <a href={p.proofUrl} target="_blank" rel="noreferrer" className="text-xs text-blue-500 hover:underline inline-flex items-center gap-1">
-                            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
-                            View Proof
-                          </a>
-                        </div>
-                      )}
-                    </TableCell>
-                    <TableCell>{p.paymentMethod}</TableCell>
-                    <TableCell className="text-right font-medium">₱{(p.amount || 0).toFixed(2)}</TableCell>
-                  </TableRow>
-                )) : (
-                  <TableRow><TableCell colSpan={3} className="h-24 text-center">No payments logged yet.</TableCell></TableRow>
-                )}
-              </TableBody>
-            </Table>
-          </CardContent>
-        </Card>
+        <OrderPaymentHistoryCard payments={payments} />
 
         <OrderFinancialSummary
           order={order}
-          payments={payments}
+          payments={activePayments}
           shippingFee={shippingFee}
           processingFee={processingFee}
           storeCreditIssued={storeCreditIssued}
@@ -340,7 +311,7 @@ export default function OrderDetailPage() {
 
       <OrderActivityCard orderId={order.id} />
 
-      {order && <ShareReceiptDialog open={isShareReceiptOpen} onOpenChange={setIsShareReceiptOpen} order={order} customer={customer ? { fullName: customer.fullName, address: customer.address } : null} orderItems={rawItems} payments={payments} />}
+      {order && <ShareReceiptDialog open={isShareReceiptOpen} onOpenChange={setIsShareReceiptOpen} order={order} customer={customer ? { fullName: customer.fullName, address: customer.address } : null} orderItems={rawItems} payments={activePayments} />}
       {order && <MarkShippedDialog open={isMarkShippedOpen} onOpenChange={setIsMarkShippedOpen} orderId={order.id} currentTrackingNumber={order.tracking_number || ''} onSuccess={() => setIsMarkShippedOpen(false)} />}
       {order && (
         <EditOrderDialog
