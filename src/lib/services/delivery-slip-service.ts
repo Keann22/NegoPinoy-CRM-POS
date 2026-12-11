@@ -5,9 +5,15 @@ import type {
   DeliverySlipItem,
   DeliverySlipLine,
   DeliverySlipLineStatus,
+  DeliverySlipReceiveInfo,
 } from '@/types';
+import { computeLineReceivableQty } from '@/lib/delivery-slip-receive-rules';
+import { getRecentPickerCounts } from '@/lib/services/inventory/picker-shelf-guard-service';
+import { getReservations } from '@/lib/services/inventory/reservation-service';
+import { leafVariantsOf } from '@/lib/services/variant-receive-service';
 import {
   buildReceiptCounterCheckLines,
+  chunkArray,
   type ProdRef,
   type RawReceiptLineRow,
 } from './purchase-receipt-check-helpers';
@@ -98,8 +104,9 @@ const sanitizeDescription = (s: string | null | undefined): string =>
  */
 export async function listDeliverySlips(
   supabase: SupabaseClient,
-  opts: { days?: DeliverySlipDaysOption; receiptId?: string } = {},
+  opts: { days?: DeliverySlipDaysOption; receiptId?: string; includeReceiveMeta?: boolean } = {},
 ): Promise<DeliverySlipItem[]> {
+  const includeReceiveMeta = opts.includeReceiveMeta ?? !opts.receiptId;
   let rawReceipts: SafeReceiptRow[] = [];
 
   if (opts.receiptId) {
@@ -115,33 +122,70 @@ export async function listDeliverySlips(
     const startMs = new Date(DELIVERY_SLIP_START_ISO).getTime();
     const since = new Date(Math.max(new Date(phtDayStartIso(numDays - 1)).getTime(), startMs)).toISOString();
 
-    const [{ data, error }, { data: unmatchedLines, error: uErr }] = await Promise.all([
-      supabase
-        .from('purchase_receipts')
-        .select(SAFE_RECEIPT_SELECT)
-        .gte('created_at', since)
-        .order('created_at', { ascending: true }),
-      supabase
-        .from('purchase_receipt_lines')
-        .select('receipt_id')
-        .eq('status', 'unmatched'),
-    ]);
+    const [{ data, error }, { data: unmatchedLines, error: uErr }, { data: pendingPoiRows, error: pErr }] =
+      await Promise.all([
+        supabase
+          .from('purchase_receipts')
+          .select(SAFE_RECEIPT_SELECT)
+          .gte('created_at', since)
+          .order('created_at', { ascending: true }),
+        supabase
+          .from('purchase_receipt_lines')
+          .select('receipt_id')
+          .eq('status', 'unmatched'),
+        supabase
+          .from('purchase_order_items')
+          .select('po_id, expected_qty, received_qty, purchase_orders!inner(created_at, notes)')
+          .eq('status', 'pending_receipt')
+          .gte('purchase_orders.created_at', DELIVERY_SLIP_START_ISO),
+      ]);
     if (error) throw error;
     if (uErr) throw uErr;
+    if (pErr) throw pErr;
 
     rawReceipts = (data || []) as unknown as SafeReceiptRow[];
     const seenIds = new Set(rawReceipts.map((r) => r.id));
-    const missingUnmatchedIds = Array.from(
-      new Set((unmatchedLines || []).map((l: { receipt_id: string }) => l.receipt_id)),
-    ).filter((id) => !seenIds.has(id));
+    const extraReceiptIds = new Set<string>(
+      (unmatchedLines || []).map((l: { receipt_id: string }) => l.receipt_id),
+    );
 
-    if (missingUnmatchedIds.length > 0) {
+    const pendingPoIds = Array.from(
+      new Set(
+        ((pendingPoiRows || []) as unknown as Array<{
+          po_id: string;
+          expected_qty: number | string | null;
+          received_qty: number | string | null;
+          purchase_orders: { notes: string | null } | { notes: string | null }[] | null;
+        }>)
+          .filter((row) => {
+            const po = Array.isArray(row.purchase_orders) ? row.purchase_orders[0] : row.purchase_orders;
+            return po?.notes !== 'STAFF_DRAFT' && Math.max(0, (Number(row.expected_qty) || 0) - (Number(row.received_qty) || 0)) > 0;
+          })
+          .map((row) => row.po_id),
+      ),
+    );
+
+    for (const chunk of chunkArray(pendingPoIds, 200)) {
+      const { data: pendingReceiptLines, error: prlErr } = await supabase
+        .from('purchase_receipt_lines')
+        .select('receipt_id')
+        .eq('status', 'recorded')
+        .in('po_id', chunk);
+      if (prlErr) throw prlErr;
+      for (const l of (pendingReceiptLines || []) as { receipt_id: string }[]) {
+        extraReceiptIds.add(l.receipt_id);
+      }
+    }
+
+    const missingExtraIds = Array.from(extraReceiptIds).filter((id) => !seenIds.has(id));
+
+    if (missingExtraIds.length > 0) {
       const { data: extra, error: exErr } = await supabase
         .from('purchase_receipts')
         .select(SAFE_RECEIPT_SELECT)
-        // Lines still to match always show, even from before the fresh start:
-        // no other staff screen lists them since the old "match these" card went.
-        .in('id', missingUnmatchedIds)
+        // Lines still to match or receive always show, even from before the date window:
+        // matching the last unmatched line on an older slip must not close it before receiving.
+        .in('id', missingExtraIds)
         .order('created_at', { ascending: true });
       if (exErr) throw exErr;
       rawReceipts.push(...((extra || []) as unknown as SafeReceiptRow[]));
@@ -182,24 +226,61 @@ export async function listDeliverySlips(
     slipNumbersFor(supabase, adapted),
   ]);
   const slips: DeliverySlipItem[] = [];
+  const pendingMetaByLineId = new Map<
+    string,
+    { poItemId: string; productId: string; remainingQty: number; poItemRemainingQty: number }
+  >();
+  const pendingProductIds = new Set<string>();
+  // Lines whose rest waits on variant purchase lines (the main product was split): the
+  // slip has no per-variant receive form, so it points staff to Pending Incoming Items.
+  const pendingOnVariants = new Set<string>();
 
   for (const r of adapted) {
     const checkedLines = buildReceiptCounterCheckLines(r.purchase_receipt_lines, r.created_at, deps);
     const lines: DeliverySlipLine[] = checkedLines
       .filter((l) => l.checkStatus !== 'not_product')
-      .map((l) => ({
-        id: l.id,
-        description: sanitizeDescription(l.description),
-        matchedProductName: l.productName,
-        qty: l.boughtQty,
-        receivedQty: l.receivedQty,
-        status: l.checkStatus as DeliverySlipLineStatus,
-        variantSplits: l.variantSplits.map((v) => ({
-          productName: v.productName,
-          receivedQty: v.receivedQty,
-        })),
-        receivedElsewhere: l.checkStatus === 'removed' && !!l.otherPoHint,
-      }));
+      .map((l) => {
+        if (includeReceiveMeta && l.poId && l.productId && l.lineStatus === 'recorded') {
+          const waiting = deps.matchPoItems(l.poId, l.productId).filter((p) => {
+            const rem = Math.max(0, (Number(p.expected_qty) || 0) - (Number(p.received_qty) || 0));
+            return p.status === 'pending_receipt' && rem > 0;
+          });
+          const pendingPoi = waiting.find((p) => p.product_id === l.productId);
+          if (!pendingPoi && waiting.length > 0) pendingOnVariants.add(l.id);
+          if (pendingPoi) {
+            const poiRemaining = Math.max(
+              0,
+              (Number(pendingPoi.expected_qty) || 0) - (Number(pendingPoi.received_qty) || 0),
+            );
+            const receivableQty = computeLineReceivableQty(l.boughtQty, l.receivedQty, poiRemaining);
+            if (receivableQty > 0) {
+              pendingMetaByLineId.set(l.id, {
+                poItemId: pendingPoi.id,
+                productId: l.productId,
+                remainingQty: receivableQty,
+                poItemRemainingQty: poiRemaining,
+              });
+              pendingProductIds.add(l.productId);
+            }
+          }
+        }
+
+        return {
+          id: l.id,
+          description: sanitizeDescription(l.description),
+          matchedProductName: l.productName,
+          qty: l.boughtQty,
+          receivedQty: l.receivedQty,
+          status: l.checkStatus as DeliverySlipLineStatus,
+          variantSplits: l.variantSplits.map((v) => ({
+            productName: v.productName,
+            receivedQty: v.receivedQty,
+          })),
+          receivedElsewhere: l.checkStatus === 'removed' && !!l.otherPoHint,
+          receive: null,
+          receiveOnPendingList: pendingOnVariants.has(l.id),
+        };
+      });
 
     const ignoredLines: DeliverySlipIgnoredLine[] = checkedLines
       .filter((l) => l.checkStatus === 'not_product')
@@ -231,6 +312,42 @@ export async function listDeliverySlips(
       lines,
       ignoredLines,
     });
+  }
+
+  if (includeReceiveMeta && pendingProductIds.size > 0) {
+    const productIds = Array.from(pendingProductIds);
+    const [pickerCounts, reservations, variantsOf] = await Promise.all([
+      getRecentPickerCounts(supabase, productIds),
+      getReservations(supabase, { productIds }),
+      leafVariantsOf(supabase, productIds),
+    ]);
+
+    for (const slip of slips) {
+      for (const line of slip.lines) {
+        const meta = pendingMetaByLineId.get(line.id);
+        if (!meta) continue;
+        const res = reservations.get(meta.productId);
+        const receive: DeliverySlipReceiveInfo = {
+          poItemId: meta.poItemId,
+          productId: meta.productId,
+          remainingQty: meta.remainingQty,
+          poItemRemainingQty: meta.poItemRemainingQty,
+          variants: variantsOf.get(meta.productId) || null,
+          pickerCount: pickerCounts.get(meta.productId) || null,
+          reservedFor: res
+            ? {
+                qty: res.qty,
+                orders: res.orders.map((o) => ({
+                  shortId: o.shortId,
+                  customerName: o.customerName,
+                  qty: o.qty,
+                })),
+              }
+            : null,
+        };
+        line.receive = receive;
+      }
+    }
   }
 
   // Slips with unmatched lines first (newest first), then the rest newest-first.

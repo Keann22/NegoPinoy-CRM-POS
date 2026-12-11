@@ -46,7 +46,11 @@ export async function GET(req: Request) {
     const rawDays = searchParams.get('days') as DeliverySlipDaysOption | null;
     const days: DeliverySlipDaysOption = rawDays && VALID_DAYS.has(rawDays) ? rawDays : '7';
 
-    const slips = await listDeliverySlips(supabaseAdmin, { days, receiptId });
+    const slips = await listDeliverySlips(supabaseAdmin, {
+      days,
+      receiptId,
+      includeReceiveMeta: !receiptId,
+    });
     return NextResponse.json({ slips });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : 'Failed to load delivery slips';

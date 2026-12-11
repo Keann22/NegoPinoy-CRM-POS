@@ -1,14 +1,29 @@
 'use client';
 
 import { useRef, useState } from 'react';
-import * as htmlToImage from 'html-to-image';
 import { Copy, Download, Loader2, Printer, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import { DeliverySlipMatchBar } from '@/components/dashboard/inventory/delivery-slip-match-bar';
+import {
+  DeliverySlipLineStatusBadge,
+  DeliverySlipReceiveBar,
+} from '@/components/dashboard/inventory/delivery-slip-receive-bar';
+import { useSlipReceiveDrafts } from '@/hooks/useSlipReceiveDrafts';
+import { warehouseLabel } from '@/lib/warehouse-labels';
 import { useToast } from '@/hooks/use-toast';
+import {
+  copyDeliverySlipImage,
+  downloadDeliverySlipPng,
+  printDeliverySlip,
+} from '@/lib/delivery-slip-print';
 import type { LineAction, ReceiptLineSplitInput } from '@/lib/services/purchase-receipt-service';
-import type { DeliverySlipItem, DeliverySlipLineStatus, DeliverySlipSuggestion } from '@/types';
+import type {
+  DeliverySlipItem,
+  DeliverySlipSuggestion,
+  PendingPosReceivePayloadItem,
+  ReceiveLinesResult,
+  Warehouse,
+} from '@/types';
 
 const formatPhtDate = (iso: string) =>
   new Date(iso).toLocaleString('en-PH', {
@@ -20,39 +35,6 @@ const formatPhtDate = (iso: string) =>
     minute: '2-digit',
   });
 
-// Receipt text is OCR output: escape it before writing it into the print window.
-const escapeHtml = (v: unknown) =>
-  String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] || c);
-
-const exportFilter = (node: HTMLElement) => node.dataset?.noExport !== 'true';
-
-function LineStatusBadge({
-  status,
-  qty,
-  receivedQty,
-}: {
-  status: DeliverySlipLineStatus;
-  qty: number;
-  receivedQty: number;
-}) {
-  switch (status) {
-    case 'matched':
-      return <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100 text-[10px]">✓ {receivedQty}/{qty}</Badge>;
-    case 'short':
-      return <Badge className="bg-red-100 text-red-800 hover:bg-red-100 text-[10px]">{receivedQty}/{qty} (short)</Badge>;
-    case 'over':
-      return <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-100 text-[10px]">{receivedQty}/{qty} (over)</Badge>;
-    case 'pending':
-      return <Badge variant="secondary" className="text-[10px]">0/{qty} pending</Badge>;
-    case 'unmatched':
-      return <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-100 text-[10px]">Match needed</Badge>;
-    case 'not_in_list':
-      return <Badge className="bg-orange-100 text-orange-800 hover:bg-orange-100 text-[10px]">Not in list</Badge>;
-    case 'removed':
-      return <Badge className="bg-red-100 text-red-800 hover:bg-red-100 text-[10px]">Removed</Badge>;
-  }
-}
-
 export function DeliverySlipPaper({
   slip,
   suggestionsByLine = {},
@@ -61,6 +43,12 @@ export function DeliverySlipPaper({
   onSplitLine,
   onUnmatchLine,
   resolvingLineId = null,
+  warehouses = [],
+  targetWarehouseId = '',
+  onTargetWarehouseChange,
+  onReceiveLines,
+  onCloseShort,
+  receivingKey = null,
 }: {
   slip: DeliverySlipItem;
   suggestionsByLine?: Record<string, DeliverySlipSuggestion[]>;
@@ -69,6 +57,12 @@ export function DeliverySlipPaper({
   onSplitLine?: (lineId: string, splits: ReceiptLineSplitInput[]) => Promise<boolean>;
   onUnmatchLine?: (lineId: string) => Promise<boolean>;
   resolvingLineId?: string | null;
+  warehouses?: Warehouse[];
+  targetWarehouseId?: string;
+  onTargetWarehouseChange?: (id: string) => void;
+  onReceiveLines?: (receives: PendingPosReceivePayloadItem[], label?: string, key?: string) => Promise<ReceiveLinesResult>;
+  onCloseShort?: (poItemId: string, productLabel: string, seenRemainingQty: number, key?: string) => Promise<boolean>;
+  receivingKey?: string | null;
 }) {
   const { toast } = useToast();
   const slipRef = useRef<HTMLDivElement>(null);
@@ -77,6 +71,11 @@ export function DeliverySlipPaper({
   const [splittingIds, setSplittingIds] = useState<Record<string, boolean>>({});
   const [showIgnored, setShowIgnored] = useState(false);
 
+  const receivableLines = slip.lines.filter((l) => !!l.receive);
+  const canReceive = !!onReceiveLines && receivableLines.length > 0;
+  const anyBusy = resolvingLineId !== null || receivingKey !== null;
+  const { drafts, changeDraft, clearDrafts, receiveSingle, receiveAll, fillBlanks } = useSlipReceiveDrafts(receivableLines, onReceiveLines);
+
   const canUnmatch = (line: DeliverySlipItem['lines'][number]) =>
     line.status === 'pending' ||
     line.status === 'not_in_list' ||
@@ -84,6 +83,8 @@ export function DeliverySlipPaper({
 
   const handleUnmatch = async (lineId: string) => {
     if (!onUnmatchLine) return;
+    const ok = await onUnmatchLine(lineId);
+    if (!ok) return;
     setPicked((prev) => {
       const next = { ...prev };
       delete next[lineId];
@@ -94,24 +95,14 @@ export function DeliverySlipPaper({
       delete next[lineId];
       return next;
     });
-    await onUnmatchLine(lineId);
+    clearDrafts([lineId]);
   };
 
   const downloadPng = async () => {
     if (!slipRef.current) return;
     setBusy('download');
     try {
-      const dataUrl = await htmlToImage.toPng(slipRef.current, {
-        backgroundColor: '#ffffff',
-        pixelRatio: 2,
-        filter: exportFilter,
-      });
-      const link = document.createElement('a');
-      link.href = dataUrl;
-      link.download = `Delivery-Slip-${slip.dayKey}-${slip.slipNumber}.png`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      await downloadDeliverySlipPng(slipRef.current, slip);
     } catch {
       toast({ variant: 'destructive', title: 'Could not save slip image' });
     } finally {
@@ -123,19 +114,12 @@ export function DeliverySlipPaper({
     if (!slipRef.current) return;
     setBusy('copy');
     try {
-      const blob = await htmlToImage.toBlob(slipRef.current, {
-        backgroundColor: '#ffffff',
-        pixelRatio: 2,
-        filter: exportFilter,
-      });
-      if (!blob) throw new Error('Failed to generate image');
-      try {
-        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-        toast({ title: 'Slip image copied', description: 'Paste it directly into Messenger or chat.' });
-      } catch {
-        await downloadPng();
-        toast({ title: 'Slip image downloaded', description: 'Clipboard is unavailable on this browser.' });
-      }
+      const mode = await copyDeliverySlipImage(slipRef.current, slip);
+      toast(
+        mode === 'copied'
+          ? { title: 'Slip image copied', description: 'Paste it directly into Messenger or chat.' }
+          : { title: 'Slip image downloaded', description: 'Clipboard is unavailable on this browser.' },
+      );
     } catch {
       toast({ variant: 'destructive', title: 'Could not copy slip image' });
     } finally {
@@ -143,53 +127,61 @@ export function DeliverySlipPaper({
     }
   };
 
-  const printSlip = () => {
-    if (!slipRef.current) return;
-    const win = window.open('', '_blank', 'width=420,height=700');
-    if (!win) {
-      window.print();
+  const handleCloseShort = async (line: DeliverySlipItem['lines'][number]) => {
+    if (!onCloseShort || !line.receive) return;
+    const label = line.matchedProductName || line.description;
+    // Closes the whole purchase line, which can cover more than this slip line.
+    const dropped = line.receive.poItemRemainingQty;
+    if (
+      !confirm(
+        `Close short for ${label}? ${dropped} ${dropped === 1 ? "pc" : "pcs"} not delivered will be dropped from the purchase ` +
+          "(NOT added to stock). Only do this if they are not coming.",
+      )
+    ) {
       return;
     }
-    win.document.write(
-      `<!doctype html><html><head><title>${escapeHtml(slip.slipLabel)}</title><style>
-        body { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; margin: 24px; color: #0f172a; }
-        .slip { max-width: 340px; margin: 0 auto; border: 2px dashed #cbd5e1; padding: 18px; }
-        .hdr { text-align: center; border-bottom: 2px dashed #cbd5e1; padding-bottom: 12px; margin-bottom: 12px; }
-        .row { display: flex; gap: 10px; padding: 6px 0; border-bottom: 1px solid #f1f5f9; font-size: 13px; }
-        .qty { font-weight: 700; min-width: 36px; text-align: right; }
-        .ftr { border-top: 2px dashed #cbd5e1; padding-top: 10px; margin-top: 12px; font-weight: 700; font-size: 13px; display: flex; justify-content: space-between; }
-      </style></head><body><div class="slip">
-        <div class="hdr">
-          <div style="font-weight:700;font-size:14px;">NEGOSYANTENGPINOY.PH</div>
-          <div style="font-size:12px;">DELIVERY SLIP · ${escapeHtml(slip.slipLabel.toUpperCase())}</div>
-          <div style="font-size:11px;color:#64748b;margin-top:4px;">${formatPhtDate(slip.createdAt)}</div>
-        </div>
-        ${slip.lines
-          .map(
-            (l) =>
-              `<div class="row"><div class="qty">${l.qty}×</div><div style="flex:1;"><div>${escapeHtml(l.description)}</div>${
-                l.matchedProductName && l.matchedProductName !== l.description
-                  ? `<div style="font-size:11px;color:#475569;">→ ${escapeHtml(l.matchedProductName)}</div>`
-                  : ''
-              }</div></div>`,
-          )
-          .join('')}
-        <div class="ftr"><span>TOTAL</span><span>${slip.totalItems} items · ${slip.totalQty} pcs</span></div>
-      </div></body></html>`,
-    );
-    win.document.close();
-    win.focus();
-    win.print();
+    const ok = await onCloseShort(line.receive.poItemId, label, dropped, `close:${line.id}`);
+    if (ok) clearDrafts([line.id]);
+  };
+
+  const printSlip = () => {
+    if (!slipRef.current) return;
+    printDeliverySlip(slip);
   };
 
   return (
     <div className="space-y-3">
+      {canReceive && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-indigo-200 bg-indigo-50/60 px-3 py-1.5 text-xs">
+          <span className="font-medium text-indigo-950">
+            {receivableLines.length} {receivableLines.length === 1 ? 'item' : 'items'} ready to receive
+          </span>
+          {warehouses.length > 0 && (
+            <label className="flex items-center gap-1.5">
+              <span className="text-slate-600">Receive to:</span>
+              <select
+                value={targetWarehouseId}
+                disabled={anyBusy}
+                onChange={(e) => onTargetWarehouseChange?.(e.target.value)}
+                className="h-7 rounded border border-indigo-200 bg-white px-2 text-xs font-semibold text-indigo-900 focus:outline-none"
+              >
+                {warehouses.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {warehouseLabel(w.code, w.name)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+      )}
+
       {/* Clean thermal-style Delivery Slip (no supplier, no prices) */}
       <div className="rounded-md border bg-slate-100 p-3 max-h-[62vh] overflow-y-auto">
         <div
           ref={slipRef}
           className={`mx-auto w-full rounded border-2 border-dashed border-slate-300 bg-white p-5 font-mono text-slate-900 shadow-sm ${
-            onResolveLine ? 'max-w-[440px]' : 'max-w-[340px]'
+            onResolveLine || onReceiveLines ? 'max-w-[480px]' : 'max-w-[340px]'
           }`}
         >
           <div className="border-b-2 border-dashed border-slate-300 pb-3 text-center">
@@ -220,7 +212,7 @@ export function DeliverySlipPaper({
                     )}
                   </div>
                   <div className="shrink-0 flex flex-col items-end gap-1">
-                    <LineStatusBadge status={line.status} qty={line.qty} receivedQty={line.receivedQty} />
+                    <DeliverySlipLineStatusBadge status={line.status} qty={line.qty} receivedQty={line.receivedQty} />
                     {onUnmatchLine && line.status === 'removed' && line.receivedElsewhere && (
                       <span data-no-export="true" className="max-w-[130px] text-right font-sans text-[10px] text-slate-500">
                         Received on another delivery
@@ -230,7 +222,7 @@ export function DeliverySlipPaper({
                       <button
                         type="button"
                         data-no-export="true"
-                        disabled={resolvingLineId !== null}
+                        disabled={anyBusy}
                         onClick={() => handleUnmatch(line.id)}
                         title={
                           line.status === 'pending'
@@ -255,6 +247,7 @@ export function DeliverySlipPaper({
                     lineId={line.id}
                     lineQty={line.qty}
                     busy={resolvingLineId === line.id}
+                    disabled={anyBusy}
                     picked={picked[line.id]}
                     splitting={!!splittingIds[line.id]}
                     canSplit={line.qty >= 2}
@@ -271,6 +264,25 @@ export function DeliverySlipPaper({
                     onToggleSplit={(open) => setSplittingIds((prev) => ({ ...prev, [line.id]: open }))}
                     onResolve={onResolveLine}
                     onSplit={onSplitLine}
+                  />
+                )}
+
+                {onReceiveLines && !line.receive && line.receiveOnPendingList && (
+                  <p data-no-export="true" className="mt-1.5 rounded bg-slate-50 px-2 py-1 font-sans text-[11px] text-slate-600">
+                    The rest is waiting per variant: receive it under Pending Incoming Items below.
+                  </p>
+                )}
+
+                {onReceiveLines && line.receive && (
+                  <DeliverySlipReceiveBar
+                    line={line}
+                    draft={drafts[line.id]}
+                    busy={receivingKey === line.id}
+                    closeShortBusy={receivingKey === `close:${line.id}`}
+                    disabled={anyBusy}
+                    onChange={(next) => changeDraft(line.id, next)}
+                    onReceiveSingle={() => receiveSingle(line)}
+                    onCloseShort={onCloseShort ? () => handleCloseShort(line) : undefined}
                   />
                 )}
               </div>
@@ -305,7 +317,7 @@ export function DeliverySlipPaper({
                     </span>
                     <button
                       type="button"
-                      disabled={resolvingLineId !== null}
+                      disabled={anyBusy}
                       onClick={() => handleUnmatch(ig.id)}
                       className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
                     >
@@ -325,16 +337,37 @@ export function DeliverySlipPaper({
       </div>
 
       {/* Actions */}
-      <div className="flex flex-wrap justify-end gap-2">
-        <Button type="button" size="sm" variant="outline" onClick={printSlip} disabled={busy !== null}>
-          <Printer className="mr-1.5 h-4 w-4" /> Print
-        </Button>
-        <Button type="button" size="sm" variant="outline" onClick={downloadPng} disabled={busy !== null}>
-          <Download className="mr-1.5 h-4 w-4" /> Save PNG
-        </Button>
-        <Button type="button" size="sm" onClick={copyImage} disabled={busy !== null}>
-          <Copy className="mr-1.5 h-4 w-4" /> Copy Image
-        </Button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {canReceive ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" variant="outline" onClick={fillBlanks} disabled={anyBusy}>
+              Fill Blanks with Expected
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              className="bg-indigo-600 text-white hover:bg-indigo-700"
+              onClick={receiveAll}
+              disabled={anyBusy}
+            >
+              {receivingKey === 'all' && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+              Receive All Entered
+            </Button>
+          </div>
+        ) : (
+          <div />
+        )}
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button type="button" size="sm" variant="outline" onClick={printSlip} disabled={busy !== null}>
+            <Printer className="mr-1.5 h-4 w-4" /> Print
+          </Button>
+          <Button type="button" size="sm" variant="outline" onClick={downloadPng} disabled={busy !== null}>
+            <Download className="mr-1.5 h-4 w-4" /> Save PNG
+          </Button>
+          <Button type="button" size="sm" onClick={copyImage} disabled={busy !== null}>
+            <Copy className="mr-1.5 h-4 w-4" /> Copy Image
+          </Button>
+        </div>
       </div>
     </div>
   );

@@ -72,8 +72,12 @@ export const chunkArray = <T,>(items: T[], size: number): T[][] => {
 const isShortDeliveryReason = (reason: string | null): boolean =>
   typeof reason === 'string' && reason.startsWith('Short delivery');
 
-function classifyQtyStatus(boughtQty: number, receivedQty: number): SnapReceiptLineCheckStatus {
-  if (receivedQty === 0) return 'pending';
+function classifyQtyStatus(
+  boughtQty: number,
+  receivedQty: number,
+  closedShort = false,
+): SnapReceiptLineCheckStatus {
+  if (receivedQty === 0) return closedShort && boughtQty > 0 ? 'short' : 'pending';
   if (receivedQty < boughtQty) return 'short';
   if (receivedQty > boughtQty) return 'over';
   return 'matched';
@@ -253,11 +257,17 @@ export function buildReceiptCounterCheckLines(
         }))
         .sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
 
+      const hasWaitingPoi = matchedPois.some(
+        (p) =>
+          p.status === 'pending_receipt' &&
+          Math.max(0, (Number(p.expected_qty) || 0) - (Number(p.received_qty) || 0)) > 0,
+      );
+
       return {
         ...base,
         receivedQty,
         diff: receivedQty - boughtQty,
-        checkStatus: classifyQtyStatus(boughtQty, receivedQty),
+        checkStatus: classifyQtyStatus(boughtQty, receivedQty, !hasWaitingPoi),
         variantSplits,
         receiveEvents,
         otherPoHint: null,

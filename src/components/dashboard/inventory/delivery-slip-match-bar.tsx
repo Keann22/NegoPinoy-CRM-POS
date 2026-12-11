@@ -11,6 +11,7 @@ export function DeliverySlipMatchBar({
   lineId,
   lineQty,
   busy,
+  disabled,
   picked,
   splitting,
   canSplit,
@@ -25,6 +26,7 @@ export function DeliverySlipMatchBar({
   lineId: string;
   lineQty: number;
   busy: boolean;
+  disabled?: boolean;
   picked: { id: string; name: string } | undefined;
   splitting: boolean;
   canSplit: boolean;
@@ -36,11 +38,12 @@ export function DeliverySlipMatchBar({
   onResolve: (lineId: string, action: LineAction, productId?: string) => void;
   onSplit?: (lineId: string, splits: ReceiptLineSplitInput[]) => Promise<boolean>;
 }) {
+  const isDisabled = disabled ?? busy;
   if (splitting && onSplit) {
     return (
       <ReceiptLineSplitForm
         totalQty={lineQty}
-        busy={busy}
+        busy={isDisabled}
         onConfirm={(splits) => onSplit(lineId, splits)}
         onCancel={() => onToggleSplit(false)}
       />
@@ -61,7 +64,7 @@ export function DeliverySlipMatchBar({
             <button
               key={s.productId}
               type="button"
-              disabled={busy}
+              disabled={isDisabled}
               onClick={() => onPick({ id: s.productId, name: s.productName })}
               className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-left text-[11px] font-medium leading-snug text-indigo-800 hover:bg-indigo-50"
             >
@@ -91,12 +94,12 @@ export function DeliverySlipMatchBar({
               type="button"
               size="sm"
               className="h-7 bg-emerald-600 px-2.5 text-xs text-white hover:bg-emerald-700"
-              disabled={busy}
+              disabled={isDisabled}
               onClick={() => onResolve(lineId, 'product', picked.id)}
             >
-              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Confirm'}
+              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Confirm Match'}
             </Button>
-            <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={busy} onClick={onClear}>
+            <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={isDisabled} onClick={onClear}>
               Change
             </Button>
           </>
@@ -119,7 +122,7 @@ export function DeliverySlipMatchBar({
             size="sm"
             variant="outline"
             className="h-7 border-indigo-200 bg-white px-2 text-[11px] text-indigo-700 hover:bg-indigo-50"
-            disabled={busy}
+            disabled={isDisabled}
             title="Split this line into 2 or more products/variants"
             onClick={() => onToggleSplit(true)}
           >
@@ -131,7 +134,7 @@ export function DeliverySlipMatchBar({
           size="sm"
           variant="outline"
           className="h-7 bg-white px-2 text-[11px]"
-          disabled={busy}
+          disabled={isDisabled}
           title="Bag, discount, delivery fee, etc."
           onClick={() => onResolve(lineId, 'not_product')}
         >
@@ -142,7 +145,7 @@ export function DeliverySlipMatchBar({
           size="sm"
           variant="outline"
           className="h-7 bg-white px-2 text-[11px]"
-          disabled={busy}
+          disabled={isDisabled}
           title="We don't have this product yet. The owners will add it."
           onClick={() => onResolve(lineId, 'not_in_list')}
         >

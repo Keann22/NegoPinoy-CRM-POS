@@ -1,6 +1,5 @@
 import { useState, useEffect } from 'react';
 import { useToast } from '@/hooks/use-toast';
-import { useUserProfile } from '@/hooks/useUserProfile';
 import { useRoleCheck } from '@/hooks/useRoleCheck';
 import { useSupabase } from '@/lib/supabase/hooks';
 import type { Warehouse } from '@/types';
@@ -18,9 +17,38 @@ const askOverrideReason = (): string | null => {
   return reason && reason.trim() ? reason.trim() : null;
 };
 
+const isValidPositiveWholeQty = (val: unknown): boolean => {
+  const s = String(val ?? '').trim();
+  if (!/^\d+$/.test(s)) return false;
+  const n = Number(s);
+  return Number.isSafeInteger(n) && n > 0;
+};
+
+const isValidNonNegWholeQty = (val: unknown): boolean => {
+  const s = String(val ?? '').trim();
+  if (!s) return true;
+  if (!/^\d+$/.test(s)) return false;
+  return Number.isSafeInteger(Number(s));
+};
+
+// More than expected is allowed (supplier sent extra) but is usually a miscount.
+const confirmOverExpected = (
+  list: Array<{ receivedQty?: string | number; remainingQty?: number; productName?: string }>,
+): boolean => {
+  const over = list.filter((i) => Number(i.receivedQty) > Number(i.remainingQty));
+  if (over.length === 0) return true;
+  return window.confirm(`More than expected on: ${over.map((i) => i.productName).join(', ')}. Did the supplier really send extra? Press Cancel to count again.`);
+};
+
+const hasInvalidVariantEntry = (item: any): boolean =>
+  !!item.variants && Object.values(item.variantCounts || {}).some((v) => !isValidNonNegWholeQty(v));
+
 const variantCountsOf = (item: any) => item.variants
   ? Object.entries(item.variantCounts || {})
-      .map(([productId, qty]) => ({ productId, qty: Math.round(Number(qty) || 0) }))
+      .map(([productId, qty]) => {
+        const s = String(qty ?? '').trim();
+        return { productId, qty: /^\d+$/.test(s) ? Number(s) : 0 };
+      })
       .filter(c => c.qty > 0)
   : undefined;
 
@@ -34,8 +62,6 @@ export function usePendingPurchases(onReceiveComplete: () => void, refreshKey = 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const { toast } = useToast();
-  const { userProfile } = useUserProfile();
-  const reportedByName = userProfile ? `${userProfile.firstName} ${userProfile.lastName}`.trim() : undefined;
   const { isManagement } = useRoleCheck();
   const [addedLoaded, setAddedLoaded] = useState(false);
 
@@ -49,12 +75,33 @@ export function usePendingPurchases(onReceiveComplete: () => void, refreshKey = 
     try { localStorage.setItem(ADDED_KEY, JSON.stringify(unexpectedItems)); } catch { /* private mode */ }
   }, [unexpectedItems, addedLoaded]);
 
-  const fetchPending = async () => {
+  const fetchPending = async (clearIds: string[] = []) => {
     try {
       const res = await fetch("/api/inventory/receive/pending-pos");
       const data = await res.json();
       const pending = data.pendingItems || [];
-      setItems(pending);
+      const clearSet = new Set(clearIds);
+      // Keep any counts staff already typed for lines still on the list (e.g.
+      // after a 409 conflict or a Delivery Slip update) so work isn't wiped.
+      setItems((prev) => {
+        const prevById = new Map(prev.map((p) => [p.id, p]));
+        return pending.map((next: any) => {
+          if (clearSet.has(next.id)) return next;
+          const old = prevById.get(next.id);
+          if (!old) return next;
+          const hasDraft =
+            String(old.receivedQty || '').trim() !== '' ||
+            Boolean(old.discrepancyReason) ||
+            (old.variantCounts && Object.values(old.variantCounts).some((v) => String(v || '').trim() !== ''));
+          if (!hasDraft) return next;
+          return {
+            ...next,
+            receivedQty: old.receivedQty,
+            variantCounts: old.variantCounts,
+            discrepancyReason: old.discrepancyReason,
+          };
+        });
+      });
       // An added item whose purchase has since been recorded is now on the list.
       const listed = new Set(pending.map((p: any) => p.productId));
       setUnexpectedItems(prev => prev.filter(u => !listed.has(u.id)));
@@ -106,7 +153,10 @@ export function usePendingPurchases(onReceiveComplete: () => void, refreshKey = 
     setItems(items.map(i => {
       if (i.id !== id) return i;
       const variantCounts = { ...(i.variantCounts || {}), [variantId]: qty };
-      const total = Object.values(variantCounts).reduce((s: number, v: any) => s + (Number(v) > 0 ? Math.round(Number(v)) : 0), 0);
+      const total = Object.values(variantCounts).reduce((s: number, v: any) => {
+        const str = String(v ?? '').trim();
+        return s + (/^\d+$/.test(str) ? Number(str) : 0);
+      }, 0);
       return { ...i, variantCounts, receivedQty: total > 0 ? String(total) : "" };
     }));
   };
@@ -124,8 +174,11 @@ export function usePendingPurchases(onReceiveComplete: () => void, refreshKey = 
     }
 
     if (isUnexpected) {
-        if (!item.receivedQty || Number(item.receivedQty) <= 0) {
-            return toast({ variant: 'destructive', title: 'Invalid Quantity', description: 'Please enter a valid received quantity.' });
+        if (hasInvalidVariantEntry(item)) {
+            return toast({ variant: 'destructive', title: 'Invalid Quantity', description: `Enter whole numbers (0 or more) for: ${item.productName}` });
+        }
+        if (!isValidPositiveWholeQty(item.receivedQty)) {
+            return toast({ variant: 'destructive', title: 'Invalid Quantity', description: 'Please enter a whole number of at least 1.' });
         }
         toReceiveUnexpected.push({
             productId: item.id,
@@ -133,17 +186,23 @@ export function usePendingPurchases(onReceiveComplete: () => void, refreshKey = 
             unitCost: item.sellingPrice ? item.sellingPrice * 0.8 : 0
         });
     } else {
-        if (!item.receivedQty || Number(item.receivedQty) <= 0) {
-            return toast({ variant: 'destructive', title: 'Invalid Quantity', description: 'Please enter a valid received quantity.' });
+        if (hasInvalidVariantEntry(item)) {
+            return toast({ variant: 'destructive', title: 'Invalid Quantity', description: `Enter whole numbers (0 or more) for: ${item.productName}` });
+        }
+        if (!isValidPositiveWholeQty(item.receivedQty)) {
+            return toast({ variant: 'destructive', title: 'Invalid Quantity', description: 'Please enter a whole number of at least 1.' });
         }
         if (Number(item.receivedQty) < Number(item.remainingQty) && (!item.discrepancyReason || item.discrepancyReason.trim() === '')) {
             return toast({ variant: 'destructive', title: 'Reason Required', description: `Please provide a discrepancy reason for: ${item.productName}` });
         }
+        if (!confirmOverExpected([item])) return;
         toReceive.push({
             itemId: item.id,
             receivedQty: Number(item.receivedQty),
             variantCounts: variantCountsOf(item),
-            discrepancyReason: Number(item.receivedQty) < Number(item.remainingQty) ? item.discrepancyReason : undefined
+            discrepancyReason: Number(item.receivedQty) < Number(item.remainingQty) ? item.discrepancyReason : undefined,
+            // What this screen showed as left: the server refuses it if someone received some since.
+            seenRemainingQty: Number(item.remainingQty)
         });
     }
 
@@ -160,17 +219,23 @@ export function usePendingPurchases(onReceiveComplete: () => void, refreshKey = 
       const res = await fetch("/api/inventory/receive/pending-pos", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ receives: toReceive, unexpectedItems: toReceiveUnexpected, reportedByName, targetWarehouseId, overrideReason })
+        body: JSON.stringify({ receives: toReceive, unexpectedItems: toReceiveUnexpected, targetWarehouseId, overrideReason })
       });
 
-      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Failed to receive');
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const savedIds: string[] = Array.isArray(data.receivedItemIds) ? data.receivedItemIds : [];
+        if (res.status === 409 || savedIds.length > 0) fetchPending(savedIds);
+        if (savedIds.length > 0) onReceiveComplete();
+        throw new Error(data.error || 'Failed to receive');
+      }
 
       toast({ title: 'Item Saved!', description: `Successfully received ${item.productName || item.name}.` });
       
       if (isUnexpected) {
           setUnexpectedItems(unexpectedItems.filter(i => i.id !== item.id));
       } else {
-          fetchPending();
+          fetchPending([item.id]);
       }
       onReceiveComplete();
     } catch (e: any) {
@@ -191,10 +256,15 @@ export function usePendingPurchases(onReceiveComplete: () => void, refreshKey = 
           body: JSON.stringify({ itemId: item.id })
         });
         
-        if (!res.ok) throw new Error(await res.text());
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          if (res.status === 409) fetchPending();
+          throw new Error(data.error || 'Could not cancel item');
+        }
         
         toast({ title: 'Request Cancelled', description: `Successfully removed ${item.productName} from the pending list.` });
-        fetchPending();
+        fetchPending([item.id]);
+        onReceiveComplete();
       } catch (e: any) {
         toast({ variant: 'destructive', title: 'Error', description: e.message });
       } finally {
@@ -203,20 +273,25 @@ export function usePendingPurchases(onReceiveComplete: () => void, refreshKey = 
   };
 
   const handleCloseShort = async (item: any) => {
-      if (!confirm(`Are you sure you want to close this short delivery for ${item.productName}? This will set expected quantity to match received quantity (${item.alreadyReceivedQty || 0}).`)) return;
+      const dropped = Number(item.remainingQty) || 0;
+      if (!confirm(`Close short for ${item.productName}? ${dropped} ${dropped === 1 ? "pc" : "pcs"} not delivered will be dropped from the purchase (NOT added to stock). Only do this if they are not coming.`)) return;
       
       setSubmittingId(item.id);
       try {
         const res = await fetch("/api/inventory/receive/pending-pos/close-short", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ itemId: item.id })
+          body: JSON.stringify({ itemId: item.id, seenRemainingQty: dropped })
         });
         
-        if (!res.ok) throw new Error(await res.text());
+        if (!res.ok) {
+          if (res.status === 409) fetchPending();
+          throw new Error((await res.json().catch(() => ({}))).error || 'Could not close short');
+        }
         
         toast({ title: 'Short Delivery Closed', description: `Successfully closed remainder for ${item.productName}.` });
-        fetchPending();
+        fetchPending([item.id]);
+        onReceiveComplete();
       } catch (e: any) {
         toast({ variant: 'destructive', title: 'Error', description: e.message });
       } finally {
@@ -230,20 +305,35 @@ export function usePendingPurchases(onReceiveComplete: () => void, refreshKey = 
     const allowed = items;
     const allowedUnexpected = isManagement ? unexpectedItems : [];
 
-    const toReceive = allowed.filter(i => i.receivedQty && Number(i.receivedQty) > 0).map(i => ({
+    const enteredItems = allowed.filter((i) => String(i.receivedQty || '').trim() !== '' || hasInvalidVariantEntry(i));
+    const badVariant = enteredItems.find((i) => hasInvalidVariantEntry(i));
+    if (badVariant) {
+      return toast({ variant: 'destructive', title: 'Invalid Quantity', description: `Enter whole numbers (0 or more) for: ${badVariant.productName}` });
+    }
+    const badQty = enteredItems.find((i) => !isValidPositiveWholeQty(i.receivedQty));
+    if (badQty) {
+      return toast({ variant: 'destructive', title: 'Invalid Quantity', description: `Enter a whole number of at least 1 for: ${badQty.productName}` });
+    }
+    const enteredUnexpected = allowedUnexpected.filter((i) => String(i.receivedQty || '').trim() !== '');
+    if (enteredUnexpected.some((i) => !isValidPositiveWholeQty(i.receivedQty))) {
+      return toast({ variant: 'destructive', title: 'Invalid Quantity', description: 'Unexpected item quantities must be whole numbers of at least 1.' });
+    }
+
+    const toReceive = enteredItems.map(i => ({
       itemId: i.id,
       receivedQty: Number(i.receivedQty),
       variantCounts: variantCountsOf(i),
-      discrepancyReason: Number(i.receivedQty) < Number(i.remainingQty) ? i.discrepancyReason : undefined
+      discrepancyReason: Number(i.receivedQty) < Number(i.remainingQty) ? i.discrepancyReason : undefined,
+      seenRemainingQty: Number(i.remainingQty)
     }));
 
-    const toReceiveUnexpected = allowedUnexpected.filter(i => i.receivedQty && Number(i.receivedQty) > 0).map(i => ({
+    const toReceiveUnexpected = enteredUnexpected.map(i => ({
       productId: i.id,
       receivedQty: Number(i.receivedQty),
       unitCost: i.sellingPrice ? i.sellingPrice * 0.8 : 0 
     }));
 
-    const invalidDiscrepancies = allowed.filter(i => i.receivedQty && Number(i.receivedQty) > 0 && Number(i.receivedQty) < Number(i.remainingQty) && (!i.discrepancyReason || i.discrepancyReason.trim() === ''));
+    const invalidDiscrepancies = enteredItems.filter(i => Number(i.receivedQty) < Number(i.remainingQty) && (!i.discrepancyReason || i.discrepancyReason.trim() === ''));
     if (invalidDiscrepancies.length > 0) {
         return toast({ variant: 'destructive', title: 'Reason Required', description: `Please provide a discrepancy reason for: ${invalidDiscrepancies.map(i => i.productName).join(', ')}` });
     }
@@ -251,6 +341,7 @@ export function usePendingPurchases(onReceiveComplete: () => void, refreshKey = 
     if (toReceive.length === 0 && toReceiveUnexpected.length === 0) {
       return toast({ variant: 'destructive', title: 'No Items', description: "Please enter the received quantity for at least one item." });
     }
+    if (!confirmOverExpected(enteredItems)) return;
 
     let overrideReason: string | undefined;
     if (toReceiveUnexpected.length > 0) {
@@ -264,14 +355,20 @@ export function usePendingPurchases(onReceiveComplete: () => void, refreshKey = 
       const res = await fetch("/api/inventory/receive/pending-pos", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ receives: toReceive, unexpectedItems: toReceiveUnexpected, reportedByName, targetWarehouseId, overrideReason })
+        body: JSON.stringify({ receives: toReceive, unexpectedItems: toReceiveUnexpected, targetWarehouseId, overrideReason })
       });
 
-      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Failed to receive');
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const savedIds: string[] = Array.isArray(data.receivedItemIds) ? data.receivedItemIds : [];
+        if (res.status === 409 || savedIds.length > 0) fetchPending(savedIds);
+        if (savedIds.length > 0) onReceiveComplete();
+        throw new Error(data.error || 'Failed to receive');
+      }
 
       toast({ title: 'Success', description: "Successfully received purchases!" });
       setUnexpectedItems(isManagement ? [] : unexpectedItems);
-      fetchPending();
+      fetchPending(toReceive.map((r) => r.itemId));
       onReceiveComplete();
     } catch (e: any) {
       toast({ variant: 'destructive', title: 'Error', description: e.message });

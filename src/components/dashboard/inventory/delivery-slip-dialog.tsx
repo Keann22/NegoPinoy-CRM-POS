@@ -9,7 +9,13 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import type { LineAction, ReceiptLineSplitInput } from '@/lib/services/purchase-receipt-service';
-import type { DeliverySlipItem, DeliverySlipSuggestion } from '@/types';
+import type {
+  DeliverySlipItem,
+  DeliverySlipSuggestion,
+  PendingPosReceivePayloadItem,
+  ReceiveLinesResult,
+  Warehouse,
+} from '@/types';
 import { DeliverySlipPaper } from './delivery-slip-paper';
 
 export function DeliverySlipDialog({
@@ -22,6 +28,12 @@ export function DeliverySlipDialog({
   onSplitLine,
   onUnmatchLine,
   resolvingLineId = null,
+  warehouses = [],
+  targetWarehouseId = '',
+  onTargetWarehouseChange,
+  onReceiveLines,
+  onCloseShort,
+  receivingKey = null,
   onClose,
 }: {
   open: boolean;
@@ -33,16 +45,23 @@ export function DeliverySlipDialog({
   onSplitLine?: (lineId: string, splits: ReceiptLineSplitInput[]) => Promise<boolean>;
   onUnmatchLine?: (lineId: string) => Promise<boolean>;
   resolvingLineId?: string | null;
+  warehouses?: Warehouse[];
+  targetWarehouseId?: string;
+  onTargetWarehouseChange?: (id: string) => void;
+  onReceiveLines?: (receives: PendingPosReceivePayloadItem[], label?: string, key?: string) => Promise<ReceiveLinesResult>;
+  onCloseShort?: (poItemId: string, productLabel: string, seenRemainingQty: number, key?: string) => Promise<boolean>;
+  receivingKey?: string | null;
   onClose: () => void;
 }) {
+  const interactive = !!(onResolveLine || onReceiveLines);
   return (
     <Dialog open={open} onOpenChange={(isOpen) => !isOpen && onClose()}>
-      <DialogContent className={onResolveLine ? 'sm:max-w-[520px]' : 'sm:max-w-[440px]'}>
+      <DialogContent className={interactive ? 'sm:max-w-[560px]' : 'sm:max-w-[440px]'}>
         <DialogHeader>
           <DialogTitle>{slip ? `Delivery ${slip.slipLabel}` : 'Delivery Slip'}</DialogTitle>
           <DialogDescription>
-            {onResolveLine
-              ? 'Item-and-quantity slip from the uploaded receipt. Match, split, or change unreceived items right here.'
+            {interactive
+              ? 'Match unclear lines and receive counted items right here. No supplier or price info is shown.'
               : 'Clean item-and-quantity slip generated from the receipt. No supplier or price info is shown.'}
           </DialogDescription>
         </DialogHeader>
@@ -52,6 +71,7 @@ export function DeliverySlipDialog({
           </div>
         ) : slip ? (
           <DeliverySlipPaper
+            key={slip.id}
             slip={slip}
             suggestionsByLine={suggestionsByLine}
             loadingSuggestions={loadingSuggestions}
@@ -59,6 +79,12 @@ export function DeliverySlipDialog({
             onSplitLine={onSplitLine}
             onUnmatchLine={onUnmatchLine}
             resolvingLineId={resolvingLineId}
+            warehouses={warehouses}
+            targetWarehouseId={targetWarehouseId}
+            onTargetWarehouseChange={onTargetWarehouseChange}
+            onReceiveLines={onReceiveLines}
+            onCloseShort={onCloseShort}
+            receivingKey={receivingKey}
           />
         ) : (
           <p className="py-6 text-center text-sm text-slate-500">No items found on this slip.</p>

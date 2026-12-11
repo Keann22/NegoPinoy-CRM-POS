@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import Link from "next/link";
 import { Loader2, Trash2, CheckSquare, Truck, Receipt } from "lucide-react";
 import { usePendingPurchases } from "@/hooks/usePendingPurchases";
+import { warehouseLabel } from "@/lib/warehouse-labels";
 import { PendingProductSearch } from "@/components/dashboard/inventory/pending-product-search";
 import { STATUS_STYLES } from "@/components/dashboard/procurement/in-transit-chip";
 import type { TransitStatus } from "@/lib/online-order-tracking";
@@ -49,6 +50,7 @@ export function PendingPurchases({ onReceiveComplete, refreshKey = 0 }: { onRece
 
   // Receipt-first: goods that arrived with no recorded purchase wait for the owners.
   const waitingCount = unexpectedItems.length;
+  const anyBusy = isSubmitting || submittingId !== null;
 
   if (loading) return <div>Loading pending purchases...</div>;
   
@@ -82,7 +84,7 @@ export function PendingPurchases({ onReceiveComplete, refreshKey = 0 }: { onRece
               >
                 {warehouses.map((w) => (
                   <option key={w.id} value={w.id}>
-                    {w.name}
+                    {warehouseLabel(w.code, w.name)}
                   </option>
                 ))}
               </select>
@@ -147,6 +149,7 @@ export function PendingPurchases({ onReceiveComplete, refreshKey = 0 }: { onRece
                     </tr>
                     {batchItems.map((item: any) => {
                       const isDiscrepancy = item.receivedQty && Number(item.receivedQty) > 0 && Number(item.receivedQty) < Number(item.remainingQty);
+                      const isOver = item.receivedQty && Number(item.receivedQty) > Number(item.remainingQty);
                       return (
                         <tr key={item.id} className="hover:bg-slate-50">
                           <td className="p-4 font-medium text-slate-900">
@@ -170,13 +173,6 @@ export function PendingPurchases({ onReceiveComplete, refreshKey = 0 }: { onRece
                                       If pieces from this delivery were already on the shelf then, receive only the rest.
                                   </div>
                               )}
-                              {item.heldCount && (
-                                  <div className="mt-1 rounded-md border border-sky-300 bg-sky-50 px-2 py-1 text-[11px] font-medium text-sky-900">
-                                      {item.heldCount.byName} found {item.heldCount.extra} more than the system had while picking
-                                      {item.heldCount.orderId ? ` #${String(item.heldCount.orderId).slice(0, 8).toUpperCase()}` : ''} (not added to stock).
-                                      If they came from this delivery, count them in here; then the order can be picked.
-                                  </div>
-                              )}
                               {item.reservedFor && (
                                   <div className="mt-1 rounded-md border border-violet-300 bg-violet-50 px-2 py-1 text-[11px] font-medium text-violet-900">
                                       🔒 {item.reservedFor.qty} pc{item.reservedFor.qty === 1 ? ' is' : 's are'} reserved for a replacement:{' '}
@@ -192,6 +188,11 @@ export function PendingPurchases({ onReceiveComplete, refreshKey = 0 }: { onRece
                                         onChange={(e) => handleReasonChange(item.id, e.target.value)}
                                         className="border-red-200 focus-visible:ring-red-500 bg-red-50 text-xs h-8"
                                       />
+                                  </div>
+                              )}
+                              {isOver && (
+                                  <div className="mt-2 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-900">
+                                      More than expected ({Number(item.receivedQty)} vs {item.remainingQty}). Count again. If the supplier really sent extra, you can still receive it.
                                   </div>
                               )}
                           </td>
@@ -220,7 +221,7 @@ export function PendingPurchases({ onReceiveComplete, refreshKey = 0 }: { onRece
                                     />
                                   </label>
                                 ))}
-                                <div className={`text-[11px] font-semibold ${isDiscrepancy ? "text-red-600" : "text-slate-500"}`}>
+                                <div className={`text-[11px] font-semibold ${isDiscrepancy ? "text-red-600" : isOver ? "text-amber-700" : "text-slate-500"}`}>
                                   Total: {Number(item.receivedQty) || 0}
                                 </div>
                               </div>
@@ -230,7 +231,7 @@ export function PendingPurchases({ onReceiveComplete, refreshKey = 0 }: { onRece
                               placeholder={`Matches ${item.remainingQty}?`}
                               value={item.receivedQty || ''}
                               onChange={(e) => handleQtyChange(item.id, e.target.value)}
-                              className={isDiscrepancy ? "border-red-300" : "border-indigo-200 focus-visible:ring-indigo-500"}
+                              className={isDiscrepancy ? "border-red-300" : isOver ? "border-amber-400 focus-visible:ring-amber-500" : "border-indigo-200 focus-visible:ring-indigo-500"}
                             />
                             )}
                             <Button 
@@ -238,29 +239,31 @@ export function PendingPurchases({ onReceiveComplete, refreshKey = 0 }: { onRece
                                 size="sm"
                                 className="bg-green-600 hover:bg-green-700 text-white whitespace-nowrap"
                                 onClick={() => handleReceiveSingle(item, false)}
-                                disabled={submittingId === item.id}
+                                disabled={anyBusy}
                             >
                                 {submittingId === item.id ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Save'}
                             </Button>
-                            <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                className="border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700 px-2"
-                                onClick={() => handleCancel(item)}
-                                disabled={submittingId === item.id}
-                                title="Cancel this request (deletes the record)"
-                            >
-                                <Trash2 className="h-4 w-4" />
-                            </Button>
+                            {isManagement && (
+                              <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700 px-2"
+                                  onClick={() => handleCancel(item)}
+                                  disabled={anyBusy}
+                                  title="Delete this purchase line (owners/admins only)"
+                              >
+                                  <Trash2 className="h-4 w-4" />
+                              </Button>
+                            )}
                             <Button
                                 type="button"
                                 size="sm"
                                 variant="outline"
                                 className="border-amber-200 text-amber-600 hover:bg-amber-50 hover:text-amber-700 px-2 ml-1"
                                 onClick={() => handleCloseShort(item)}
-                                disabled={submittingId === item.id}
-                                title="Close Short (received less than expected, complete delivery)"
+                                disabled={anyBusy}
+                                title="The rest is not coming: drop it from the purchase"
                             >
                                 <CheckSquare className="h-4 w-4" />
                             </Button>
@@ -302,7 +305,7 @@ export function PendingPurchases({ onReceiveComplete, refreshKey = 0 }: { onRece
                         size="sm"
                         className="bg-green-600 hover:bg-green-700 text-white whitespace-nowrap"
                         onClick={() => handleReceiveSingle(item, true)}
-                        disabled={submittingId === item.id}
+                        disabled={anyBusy}
                     >
                         {submittingId === item.id ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Save'}
                     </Button>
@@ -326,17 +329,7 @@ export function PendingPurchases({ onReceiveComplete, refreshKey = 0 }: { onRece
               }} />
           </div>
           <div className="flex flex-wrap justify-end gap-2">
-            <Button 
-                type="button" 
-                variant="outline" 
-                onClick={() => {
-                    // Lines with variants need a count per variant, so they are left empty.
-                    setItems(items.map(i => i.variants ? i : ({ ...i, receivedQty: i.remainingQty.toString() })));
-                }}
-            >
-                Auto-Fill Expected
-            </Button>
-            <Button onClick={handleReceive} disabled={isSubmitting} className="bg-indigo-600 hover:bg-indigo-700">
+            <Button onClick={handleReceive} disabled={anyBusy} className="bg-indigo-600 hover:bg-indigo-700">
               {isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Receive Checked Items
             </Button>

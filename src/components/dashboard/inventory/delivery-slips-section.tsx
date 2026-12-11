@@ -8,7 +8,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { useToast } from '@/hooks/use-toast';
 import { useDeliverySlips } from '@/hooks/useDeliverySlips';
 import type { LineAction, ReceiptLineSplitInput } from '@/lib/services/purchase-receipt-service';
-import type { DeliverySlipDaysOption, DeliverySlipItem, DeliverySlipSuggestion } from '@/types';
+import type {
+  DeliverySlipDaysOption,
+  DeliverySlipItem,
+  DeliverySlipSuggestion,
+  PendingPosReceivePayloadItem,
+  ReceiveLinesResult,
+} from '@/types';
 import { DeliverySlipDialog } from './delivery-slip-dialog';
 
 const timeOf = (iso: string) =>
@@ -46,15 +52,30 @@ function SlipStatusBadge({ slip }: { slip: DeliverySlipItem }) {
 export function DeliverySlipsSection({
   refreshKey = 0,
   onMatched,
+  onReceived,
 }: {
   refreshKey?: number;
   onMatched?: () => void;
+  onReceived?: () => void;
 }) {
   const { toast } = useToast();
-  const { days, setDays, slips, loading, error, reload } = useDeliverySlips(refreshKey);
+  const {
+    days,
+    setDays,
+    slips,
+    loading,
+    error,
+    reload,
+    warehouses,
+    targetWarehouseId,
+    setTargetWarehouseId,
+    receiveLines,
+    closeShortLine,
+  } = useDeliverySlips(refreshKey);
   const [open, setOpen] = useState(true);
   const [activeSlipId, setActiveSlipId] = useState<string | null>(null);
   const [resolvingLineId, setResolvingLineId] = useState<string | null>(null);
+  const [receivingKey, setReceivingKey] = useState<string | null>(null);
   const [suggestionsBySlip, setSuggestionsBySlip] = useState<Record<string, Record<string, DeliverySlipSuggestion[]>>>({});
   const [loadingSuggestionsId, setLoadingSuggestionsId] = useState<string | null>(null);
 
@@ -97,7 +118,7 @@ export function DeliverySlipsSection({
       toast({
         title:
           action === 'product'
-            ? 'Matched — moved to Pending Incoming Items'
+            ? 'Matched — enter qty below to receive'
             : action === 'not_product'
               ? 'Marked as not a product'
               : 'Marked as not in our list',
@@ -127,7 +148,7 @@ export function DeliverySlipsSection({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not split line');
-      toast({ title: 'Split and moved to Pending Incoming Items' });
+      toast({ title: 'Split — enter qty below to receive' });
       await reload();
       onMatched?.();
       return true;
@@ -176,6 +197,37 @@ export function DeliverySlipsSection({
     }
   };
 
+  const handleReceiveLines = async (
+    receives: PendingPosReceivePayloadItem[],
+    label?: string,
+    key = 'all',
+  ): Promise<ReceiveLinesResult> => {
+    setReceivingKey(key);
+    try {
+      const result = await receiveLines(receives, targetWarehouseId, label);
+      if (result.ok || result.receivedItemIds.length > 0) onReceived?.();
+      return result;
+    } finally {
+      setReceivingKey(null);
+    }
+  };
+
+  const handleCloseShort = async (
+    poItemId: string,
+    productLabel: string,
+    seenRemainingQty: number,
+    key?: string,
+  ): Promise<boolean> => {
+    setReceivingKey(key || poItemId);
+    try {
+      const ok = await closeShortLine(poItemId, productLabel, seenRemainingQty);
+      if (ok) onReceived?.();
+      return ok;
+    } finally {
+      setReceivingKey(null);
+    }
+  };
+
   return (
     <Card className={totalToMatch > 0 ? 'border-amber-300' : 'border-indigo-200'}>
       <CardHeader className="pb-3">
@@ -202,7 +254,7 @@ export function DeliverySlipsSection({
                 )}
               </CardTitle>
               <CardDescription>
-                Clean item-and-quantity slips from uploaded receipts. Tap a slip to view items or match unclear lines.
+                Clean item-and-quantity slips from uploaded receipts. Tap a slip to match unclear lines and receive counted items directly.
               </CardDescription>
             </div>
           </button>
@@ -275,6 +327,12 @@ export function DeliverySlipsSection({
         onSplitLine={splitLine}
         onUnmatchLine={unmatchLine}
         resolvingLineId={resolvingLineId}
+        warehouses={warehouses}
+        targetWarehouseId={targetWarehouseId}
+        onTargetWarehouseChange={setTargetWarehouseId}
+        onReceiveLines={handleReceiveLines}
+        onCloseShort={handleCloseShort}
+        receivingKey={receivingKey}
         onClose={() => setActiveSlipId(null)}
       />
     </Card>

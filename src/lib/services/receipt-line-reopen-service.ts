@@ -27,6 +27,7 @@ type PoItemRow = {
   expected_qty: number | string | null;
   received_qty: number | string | null;
   manual_qty: number | string | null;
+  status: string | null;
   products: { parent_id: string | null } | null;
 };
 
@@ -176,7 +177,7 @@ async function detachFromPurchaseOrder(
       .neq('id', lineId),
     supabase
       .from('purchase_order_items')
-      .select('id, po_id, product_id, expected_qty, received_qty, manual_qty, products(parent_id)')
+      .select('id, po_id, product_id, expected_qty, received_qty, manual_qty, status, products(parent_id)')
       .eq('po_id', poId),
   ]);
 
@@ -216,8 +217,8 @@ async function detachFromPurchaseOrder(
     if (variants.length > 0) {
       throw new Error('Cannot change product while another line on this slip shares its variant split.');
     }
-    if (!direct || received > remainingSiblingQty) {
-      throw new Error(`Already received (${received} pcs) — cannot change product.`);
+    if (!direct || direct.status === 'received' || received > remainingSiblingQty) {
+      throw new Error('This line was already received or closed short — cannot change product.');
     }
     const nextExpected = Math.max(1, remainingSiblingQty);
     const { error: updErr } = await supabase
@@ -233,6 +234,9 @@ async function detachFromPurchaseOrder(
 
   if (received > 0) {
     throw new Error(`Already received (${received} pcs) — cannot change product.`);
+  }
+  if (linked.some((v) => v.status === 'received')) {
+    throw new Error('This line was already closed short — cannot change product.');
   }
   for (const item of linked) {
     const backOnList = await returnItemToStaffRequests(supabase, item);

@@ -123,6 +123,52 @@ export type DeliverySlipVariantSplit = {
   receivedQty: number;
 };
 
+export type DeliverySlipVariantOption = {
+  id: string;
+  label: string;
+};
+
+export type DeliverySlipPickerCount = {
+  at: string;
+  unit1: number | null;
+  byName: string | null;
+};
+
+export type DeliverySlipReservation = {
+  qty: number;
+  orders: { shortId: string; customerName: string; qty: number }[];
+};
+
+export type DeliverySlipReceiveInfo = {
+  poItemId: string;
+  productId: string;
+  remainingQty: number;
+  poItemRemainingQty: number;
+  variants: DeliverySlipVariantOption[] | null;
+  pickerCount: DeliverySlipPickerCount | null;
+  reservedFor: DeliverySlipReservation | null;
+};
+
+export type DeliverySlipLineDraft = {
+  qty: string;
+  variantCounts: Record<string, string>;
+  discrepancyReason: string;
+};
+
+export type PendingPosReceivePayloadItem = {
+  itemId: string;
+  receivedQty: number;
+  variantCounts?: { productId: string; qty: number }[];
+  discrepancyReason?: string;
+  /** Pieces still left on the purchase line when the screen loaded (stale-screen guard). */
+  seenRemainingQty?: number;
+};
+
+export type ReceiveLinesResult = {
+  ok: boolean;
+  receivedItemIds: string[];
+};
+
 export type DeliverySlipLine = {
   id: string;
   description: string;
@@ -133,6 +179,10 @@ export type DeliverySlipLine = {
   variantSplits: DeliverySlipVariantSplit[];
   /** "Removed" line whose goods came in on another delivery: not re-matchable by staff. */
   receivedElsewhere?: boolean;
+  /** Present when this line has a pending purchase order item ready to receive. */
+  receive?: DeliverySlipReceiveInfo | null;
+  /** Still waiting on variant purchase lines, which are received under Pending Incoming Items. */
+  receiveOnPendingList?: boolean;
 };
 
 export type DeliverySlipIgnoredLine = {

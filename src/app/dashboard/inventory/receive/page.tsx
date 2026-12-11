@@ -22,6 +22,9 @@ export default function ReceivingPage() {
   // line back on Pending Incoming Items. Each bump refreshes the other list.
   const [receivedTick, setReceivedTick] = useState(0);
   const [pendingTick, setPendingTick] = useState(0);
+  // Delivery Slips reload themselves after their own match/receive; this tick
+  // is only for changes made elsewhere on the page (so they don't load twice).
+  const [slipTick, setSlipTick] = useState(0);
 
   return (
     <div className="max-w-5xl mx-auto space-y-6">
@@ -70,17 +73,30 @@ export default function ReceivingPage() {
       />
 
       {/* PDD bags already counted by owners at 4A, waiting to be delivered to 3C (no recount). */}
-      <PddHandoffQueueCard onTransferred={() => setReceivedTick(t => t + 1)} />
+      <PddHandoffQueueCard onTransferred={() => { setReceivedTick(t => t + 1); setSlipTick(t => t + 1); }} />
 
-      {/* Clean Delivery Slips generated from snapped receipts (no supplier/prices), with inline matching. */}
-      <DeliverySlipsSection refreshKey={pendingTick + receivedTick} onMatched={() => setPendingTick(t => t + 1)} />
+      {/* Clean Delivery Slips generated from snapped receipts (no supplier/prices), with inline matching and receiving. */}
+      <DeliverySlipsSection
+        refreshKey={slipTick}
+        onMatched={() => setPendingTick(t => t + 1)}
+        onReceived={() => {
+          setPendingTick(t => t + 1);
+          setReceivedTick(t => t + 1);
+        }}
+      />
 
       {/* Supplier replacements for damaged items the owners handed back (Supplier Returns). */}
       <ReplacementsToReceive />
 
-      <PendingPurchases onReceiveComplete={() => setReceivedTick(t => t + 1)} refreshKey={pendingTick} />
+      <PendingPurchases
+        onReceiveComplete={() => { setReceivedTick(t => t + 1); setSlipTick(t => t + 1); }}
+        refreshKey={pendingTick}
+      />
 
-      <ReceivedToday refreshKey={receivedTick} onChanged={() => setPendingTick(t => t + 1)} />
+      <ReceivedToday
+        refreshKey={receivedTick}
+        onChanged={() => { setPendingTick(t => t + 1); setSlipTick(t => t + 1); }}
+      />
     </div>
   );
 }
