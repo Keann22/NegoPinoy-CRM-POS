@@ -6,6 +6,12 @@ import { round2 } from '@/lib/services/payments/order-payment-rules';
 import { adjustCustomerStoreCredit } from '@/lib/services/payments/store-credit-service';
 import { setProgress, type TaskCaller } from '@/lib/services/staff-tasks/staff-task-service';
 import { shortOrderId } from '@/lib/shipping/ship-hold-rules';
+import { validateCancelledOrderRefund } from '@/lib/payments/refund-rules';
+import {
+  getCancelledOrderAlreadyRefunded,
+  recordCancelledOrderRefund,
+} from '@/lib/services/payments/refund-service';
+import type { RefundPaymentMethod } from '@/types/store-credit.types';
 
 export class OrderCancelError extends Error {
   status: number;
@@ -16,16 +22,20 @@ export class OrderCancelError extends Error {
   }
 }
 
-export type PaidCancelDisposition = 'store_credit' | 'refund_pending' | 'already_handled';
+export type PaidCancelDisposition = 'store_credit' | 'refund_pending' | 'refund_now' | 'already_handled';
 
 export interface CancelOrderCaller extends TaskCaller {
   canCancel: boolean;
+  email?: string;
 }
 
 export interface CancelOrderInput {
   orderId: string;
   reason: string;
   paidDisposition?: PaidCancelDisposition;
+  refundMethod?: RefundPaymentMethod;
+  refundReference?: string;
+  refundAmount?: number;
   source?: string;
   taskId?: string;
 }
@@ -48,7 +58,7 @@ const CLOSED_STATUSES = [
   'Payment Received (COD)',
 ];
 
-const DISPOSITIONS: PaidCancelDisposition[] = ['store_credit', 'refund_pending', 'already_handled'];
+const DISPOSITIONS: PaidCancelDisposition[] = ['store_credit', 'refund_pending', 'refund_now', 'already_handled'];
 
 const one = <T,>(v: T | T[] | null | undefined): T | null => (Array.isArray(v) ? v[0] ?? null : v ?? null);
 
@@ -127,6 +137,20 @@ export async function cancelOrder(
   if (paid > 0.009 && caller.isManagement) {
     if (!input.paidDisposition || !DISPOSITIONS.includes(input.paidDisposition)) {
       throw new OrderCancelError('Choose what to do with the paid amount (store credit, refund, or already handled).');
+    }
+    if (input.paidDisposition === 'refund_now') {
+      const alreadyRefunded = await getCancelledOrderAlreadyRefunded(supabase, order.id);
+      const check = validateCancelledOrderRefund({
+        status: 'Cancelled',
+        amountPaid: paid,
+        alreadyRefunded,
+        requestedAmount: input.refundAmount ?? paid,
+        method: input.refundMethod || '',
+        referenceNumber: input.refundReference || '',
+      });
+      if (!check.ok) {
+        throw new OrderCancelError(check.error);
+      }
     }
   }
 
@@ -207,6 +231,32 @@ export async function cancelOrder(
         user_name: caller.name,
         snapshot_data: { amount: paid, reason },
       });
+    } else if (input.paidDisposition === 'refund_now') {
+      try {
+        await recordCancelledOrderRefund(supabase, {
+          orderId: order.id,
+          amount: input.refundAmount ?? paid,
+          method: input.refundMethod!,
+          referenceNumber: input.refundReference!,
+          actorName: caller.name,
+          actorId: caller.id,
+          actorEmail: caller.email,
+          note: reason,
+        });
+      } catch (refundErr) {
+        console.error('Post-cancel refund_now failed:', refundErr);
+        const msg = refundErr instanceof Error ? refundErr.message : 'Unknown error';
+        await addOrderNote(
+          supabase,
+          order.id,
+          `Cancelled: ${reason} (Refund payout was NOT recorded: ${msg} — use Record Refund on this order)`,
+          caller.name,
+        ).catch(() => undefined);
+        throw new OrderCancelError(
+          `${short} was cancelled, but recording the refund payout failed (${msg}). Open ${short} and click Record Refund.`,
+          500,
+        );
+      }
     }
   }
 

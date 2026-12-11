@@ -5,7 +5,9 @@ import { AlertTriangle, Loader2, PackageOpen } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useRoleCheck } from '@/hooks/useRoleCheck';
 import { notifyMessengerAiChanged } from '@/hooks/useMessengerAiActions';
@@ -13,6 +15,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useSupabase } from '@/lib/supabase/hooks';
 import { cn } from '@/lib/utils';
 import type { PaidCancelDisposition } from '@/lib/services/orders/order-cancel-service';
+import { REFUND_PAYMENT_METHODS, type RefundPaymentMethod } from '@/types/store-credit.types';
 
 export interface CancelOrderTarget {
   id: string;
@@ -43,7 +46,8 @@ const QUICK_REASONS = [
 
 const DISPOSITIONS: { value: PaidCancelDisposition; label: string; hint: string }[] = [
   { value: 'store_credit', label: 'Add to customer Store Credit', hint: 'Adds the paid amount to their store credit balance with a ledger entry.' },
-  { value: 'refund_pending', label: 'Mark for Refund', hint: 'Alerts owners to pay out the refund and log it in Expenses.' },
+  { value: 'refund_now', label: 'Refund now (log cash/e-wallet payout)', hint: 'Immediately logs the refund in Expenses and order notes — no store credit added.' },
+  { value: 'refund_pending', label: 'Mark for Refund', hint: 'Alerts owners to pay out the refund and log it later.' },
   { value: 'already_handled', label: 'Already handled / transferred', hint: 'Payment was already moved or settled elsewhere.' },
 ];
 
@@ -64,6 +68,9 @@ export function CancelOrderDialog({
 
   const [reason, setReason] = useState(defaultReason);
   const [disposition, setDisposition] = useState<PaidCancelDisposition | ''>('');
+  const [refundMethod, setRefundMethod] = useState<RefundPaymentMethod>('GCash');
+  const [refundAmount, setRefundAmount] = useState('');
+  const [refundReference, setRefundReference] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [liveInfo, setLiveInfo] = useState<{ status: string | null; amountPaid: number; customerName: string | null } | null>(null);
 
@@ -71,11 +78,17 @@ export function CancelOrderDialog({
     if (!open || !order) {
       setReason(defaultReason);
       setDisposition('');
+      setRefundMethod('GCash');
+      setRefundAmount('');
+      setRefundReference('');
       setLiveInfo(null);
       return;
     }
     setReason(defaultReason);
     setDisposition('');
+    setRefundMethod('GCash');
+    setRefundAmount(order.amountPaid != null ? Number(order.amountPaid).toFixed(2) : '');
+    setRefundReference('');
     if (order.amountPaid !== undefined && order.amountPaid !== null && order.status) {
       setLiveInfo({
         status: order.status,
@@ -99,6 +112,7 @@ export function CancelOrderDialog({
           amountPaid: Number(data.amount_paid || 0),
           customerName: cust?.full_name ?? order.customerName ?? null,
         });
+        setRefundAmount(Number(data.amount_paid || 0).toFixed(2));
       });
     return () => { cancelled = true; };
   }, [open, order, defaultReason, supabase]);
@@ -112,9 +126,16 @@ export function CancelOrderDialog({
   const isPaid = paid > 0.009;
   const isPicked = PICKED_STATUSES.includes(status);
 
+  const parsedRefundAmount = Number(refundAmount);
   const canSubmit = !submitting
     && reason.trim().length > 0
-    && (!isPaid || !isManagement || disposition !== '');
+    && (!isPaid || !isManagement || disposition !== '')
+    && (disposition !== 'refund_now' || (
+      refundReference.trim().length > 0
+      && Number.isFinite(parsedRefundAmount)
+      && parsedRefundAmount >= 0.01
+      && parsedRefundAmount <= paid + 0.009
+    ));
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
@@ -127,6 +148,9 @@ export function CancelOrderDialog({
           orderId: order.id,
           reason: reason.trim(),
           paidDisposition: isPaid && isManagement ? disposition : undefined,
+          refundMethod: disposition === 'refund_now' ? refundMethod : undefined,
+          refundAmount: disposition === 'refund_now' ? parsedRefundAmount : undefined,
+          refundReference: disposition === 'refund_now' ? refundReference.trim() : undefined,
           source,
         }),
       });
@@ -224,6 +248,48 @@ export function CancelOrderDialog({
                   </button>
                 ))}
               </div>
+              {disposition === 'refund_now' && (
+                <div className="grid grid-cols-2 gap-2.5 rounded-md border bg-muted/30 p-3">
+                  <div className="space-y-1">
+                    <Label htmlFor="cancel-refund-amount" className="text-xs">Refund Amount (₱)</Label>
+                    <Input
+                      id="cancel-refund-amount"
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      max={paid}
+                      className="h-8 text-xs"
+                      value={refundAmount}
+                      onChange={(e) => setRefundAmount(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">Refund Method</Label>
+                    <Select value={refundMethod} onValueChange={(v) => setRefundMethod(v as RefundPaymentMethod)}>
+                      <SelectTrigger className="h-8 text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {REFUND_PAYMENT_METHODS.map((m) => (
+                          <SelectItem key={m} value={m}>
+                            {m}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="col-span-2 space-y-1">
+                    <Label htmlFor="cancel-refund-ref" className="text-xs">Reference / Receipt # *</Label>
+                    <Input
+                      id="cancel-refund-ref"
+                      className="h-8 text-xs"
+                      placeholder="e.g. GCash Ref 12345"
+                      value={refundReference}
+                      onChange={(e) => setRefundReference(e.target.value)}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

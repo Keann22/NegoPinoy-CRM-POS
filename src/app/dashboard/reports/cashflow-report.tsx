@@ -15,6 +15,20 @@ import { STORE_CREDIT_LIABILITY_EXPENSE_CATEGORY } from '@/types/store-credit.ty
 
 type Payment = { amount: number; paymentDate: string; method?: string; orderId?: string; };
 type Expense = { amount: number; expenseDate: string; category: string; description?: string; };
+type RawCashFlowPayment = {
+    amount?: number | string | null;
+    payment_date?: string | null;
+    created_at?: string | null;
+    payment_method?: string | null;
+    order_id?: string | null;
+};
+type RawCashFlowExpense = {
+    amount?: number | string | null;
+    expense_date?: string | null;
+    created_at?: string | null;
+    category?: string | null;
+    description?: string | null;
+};
 
 interface CashFlowReportProps {
   date?: DateRange | undefined;
@@ -43,25 +57,25 @@ export function CashFlowReport({ date: externalDate, setDate: externalSetDate }:
             try {
                 // Page through both tables: payments and expenses each exceed the 1000-row limit.
                 const [paymentsData, expensesData] = await Promise.all([
-                    fetchAllPages(() => supabase.from('payments').select('id, amount, payment_date, created_at, payment_method, order_id').order('id')),
-                    fetchAllPages(() => supabase.from('expenses').select('id, amount, created_at, category, description').order('id')),
+                    fetchAllPages<RawCashFlowPayment>(() => supabase.from('payments').select('id, amount, payment_date, created_at, payment_method, order_id').order('id')),
+                    fetchAllPages<RawCashFlowExpense>(() => supabase.from('expenses').select('id, amount, expense_date, created_at, category, description').order('id')),
                 ]);
 
                 // Store credit payments are not new cash in (the cash was counted when the overpayment came in).
-                setAllPayments(paymentsData.filter((p: any) => p.payment_method !== 'Store Credit').map((p: any) => ({
+                setAllPayments(paymentsData.filter((p) => p.payment_method !== 'Store Credit').map((p) => ({
                     amount: Number(p.amount) || 0,
-                    paymentDate: p.payment_date || p.created_at,
+                    paymentDate: p.payment_date || p.created_at || '',
                     method: p.payment_method || 'Unknown',
-                    orderId: p.order_id,
+                    orderId: p.order_id || undefined,
                 })));
 
                 // Store credit given on a return is a cost, not cash out (P&L only).
                 // Store credit from an edited order / early settlement never left as cash either.
-                setAllExpenses(expensesData.filter((e: any) => e.category !== REFUND_STORE_CREDIT_EXPENSE_CATEGORY && e.category !== STORE_CREDIT_LIABILITY_EXPENSE_CATEGORY).map((e: any) => ({
+                setAllExpenses(expensesData.filter((e) => e.category !== REFUND_STORE_CREDIT_EXPENSE_CATEGORY && e.category !== STORE_CREDIT_LIABILITY_EXPENSE_CATEGORY).map((e) => ({
                     amount: Number(e.amount) || 0,
-                    expenseDate: e.created_at,
+                    expenseDate: e.expense_date || e.created_at || '',
                     category: e.category || 'Uncategorized',
-                    description: e.description,
+                    description: e.description || undefined,
                 })));
             } catch (err) {
                 console.error('CashFlow fetch error:', err);

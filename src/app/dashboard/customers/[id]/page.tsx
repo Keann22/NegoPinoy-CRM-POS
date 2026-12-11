@@ -17,6 +17,7 @@ import { StoreCreditLedgerTable } from '@/components/dashboard/customers/StoreCr
 import { LiveChatMatchCard } from '@/components/dashboard/customers/LiveChatMatchCard';
 import { CustomerPersonaCard } from '@/components/dashboard/customers/CustomerPersonaCard';
 import { CustomerDetailHeader } from '@/components/dashboard/customers/CustomerDetailHeader';
+import { RefundStoreCreditDialog } from '@/components/dashboard/customers/RefundStoreCreditDialog';
 import { useCustomerDetail, type CustomerProfileData } from '@/hooks/useCustomerDetail';
 import { useRoleCheck } from '@/hooks/useRoleCheck';
 import {
@@ -41,6 +42,7 @@ export default function CustomerDetailPage() {
   const [logPaymentOrder, setLogPaymentOrder] = useState<Order | null>(null);
   const [editingCustomer, setEditingCustomer] = useState<CustomerProfileData | null>(null);
   const [mergeDialogOpen, setMergeDialogOpen] = useState(false);
+  const [refundCreditOpen, setRefundCreditOpen] = useState(false);
   const { isManagement, userProfile } = useRoleCheck();
   const canMergeOrders = Boolean(isManagement || userProfile?.roles?.includes('Sales'));
 
@@ -123,6 +125,7 @@ export default function CustomerDetailPage() {
           isLockedOtherOwner={isLockedOtherOwner}
           onEdit={() => setEditingCustomer(customer)}
           onReassigned={refresh}
+          onRefundCredit={isManagement && Number(customer.storeCredit || 0) > 0.009 ? () => setRefundCreditOpen(true) : undefined}
         />
 
         {/* Live Chat Match Prompt OR Connected Messenger Preview */}
@@ -347,6 +350,15 @@ export default function CustomerDetailPage() {
         orders={mergeableOrders}
         selectableMode
         onMerged={() => refresh()}
+      />
+
+      <RefundStoreCreditDialog
+        open={refundCreditOpen}
+        onOpenChange={setRefundCreditOpen}
+        customerId={customer.id}
+        customerName={customer.fullName || 'Customer'}
+        storeCredit={Number(customer.storeCredit || 0)}
+        onSuccess={() => refresh()}
       />
     </>
   );

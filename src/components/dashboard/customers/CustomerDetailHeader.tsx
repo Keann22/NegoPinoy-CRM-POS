@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
-import { Lock, Mail, MessageSquare, Pencil } from 'lucide-react';
+import { Banknote, Lock, Mail, MessageSquare, Pencil } from 'lucide-react';
 import { CustomerOwnerBadge } from '@/components/dashboard/customers/CustomerOwnerControls';
 import type { CustomerProfileData } from '@/hooks/useCustomerDetail';
 
@@ -14,12 +14,14 @@ export function CustomerDetailHeader({
   isLockedOtherOwner,
   onEdit,
   onReassigned,
+  onRefundCredit,
 }: {
   customer: CustomerProfileData;
   totalBalanceOwed: number;
   isLockedOtherOwner: boolean;
   onEdit: () => void;
   onReassigned: () => void;
+  onRefundCredit?: () => void;
 }) {
   return (
     <>
@@ -136,6 +138,11 @@ export function CustomerDetailHeader({
             {!isLockedOtherOwner && (
               <Button variant="outline" size="sm" onClick={onEdit}>
                 <Pencil className="h-4 w-4 mr-2" /> Edit
+              </Button>
+            )}
+            {onRefundCredit && Number(customer.storeCredit || 0) > 0.009 && (
+              <Button variant="outline" size="sm" onClick={onRefundCredit}>
+                <Banknote className="h-4 w-4 mr-2" /> Refund Store Credit
               </Button>
             )}
           </div>

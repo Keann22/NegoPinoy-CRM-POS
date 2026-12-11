@@ -16,8 +16,33 @@ import {
 } from "@/components/ui/accordion";
 import { cn } from '@/lib/utils';
 import { fetchOrdersInRange, fetchAllPages, fetchOrderItemsForOrders } from '@/lib/services/report-orders-service';
-import { REFUND_VOIDED_SALE_EXPENSE_CATEGORY } from '@/types/customer-returns.types';
-import { STORE_CREDIT_LIABILITY_EXPENSE_CATEGORY } from '@/types/store-credit.types';
+import { isExcludedFromOperatingExpenses } from '@/lib/payments/refund-rules';
+
+type RawPnlOrder = {
+    id: string;
+    subtotal?: number | string | null;
+    total_discount?: number | string | null;
+    total_amount?: number | string | null;
+    status: string;
+};
+
+type MappedPnlOrder = {
+    id: string;
+    subtotal: number;
+    totalDiscount: number;
+    totalAmount: number;
+    orderStatus: string;
+};
+
+type RawPnlItem = {
+    quantity?: number | string | null;
+    cost_price_at_sale?: number | string | null;
+};
+
+type RawPnlExpense = {
+    amount?: number | string | null;
+    category?: string | null;
+};
 
 type ReportData = {
     grossSales: number;
@@ -103,7 +128,7 @@ export function PnlReport({ date: externalDate, setDate: externalSetDate }: PnlR
 
                 if (!isMounted) return;
 
-                const orders = (ordersData || []).map((o: any) => ({
+                const orders: MappedPnlOrder[] = ((ordersData || []) as RawPnlOrder[]).map((o) => ({
                     id: o.id,
                     subtotal: Number(o.subtotal) || 0,
                     totalDiscount: Number(o.total_discount) || 0,
@@ -111,30 +136,29 @@ export function PnlReport({ date: externalDate, setDate: externalSetDate }: PnlR
                     orderStatus: o.status,
                 }));
 
-                const validOrders = orders.filter((o: any) => !VOID_ORDER_STATUSES.includes(o.orderStatus));
-                const returnedOrders = orders.filter((o: any) => VOID_ORDER_STATUSES.includes(o.orderStatus));
+                const validOrders = orders.filter((o) => !VOID_ORDER_STATUSES.includes(o.orderStatus));
+                const returnedOrders = orders.filter((o) => VOID_ORDER_STATUSES.includes(o.orderStatus));
 
-                const grossSales = validOrders.reduce((sum: number, o: any) => sum + (o.subtotal || (o.totalAmount + o.totalDiscount)), 0);
-                const salesDiscounts = validOrders.reduce((sum: number, o: any) => sum + o.totalDiscount, 0);
-                const salesReturns = returnedOrders.reduce((sum: number, o: any) => sum + o.totalAmount, 0);
+                const grossSales = validOrders.reduce((sum, o) => sum + (o.subtotal || (o.totalAmount + o.totalDiscount)), 0);
+                const salesDiscounts = validOrders.reduce((sum, o) => sum + o.totalDiscount, 0);
+                const salesReturns = returnedOrders.reduce((sum, o) => sum + o.totalAmount, 0);
                 const netSales = grossSales - salesDiscounts;
 
                 // Fetch order_items in chunks keyed off valid orders
-                const validOrderIds = validOrders.map((o: any) => o.id);
-                const itemsData = await fetchOrderItemsForOrders(supabase, validOrderIds, 'quantity, cost_price_at_sale');
-                const cogs = itemsData.reduce((sum: number, item: any) => sum + (Number(item.cost_price_at_sale || 0) * Number(item.quantity || 0)), 0);
+                const validOrderIds = validOrders.map((o) => o.id);
+                const itemsData = (await fetchOrderItemsForOrders(supabase, validOrderIds, 'quantity, cost_price_at_sale')) as RawPnlItem[];
+                const cogs = itemsData.reduce((sum, item) => sum + (Number(item.cost_price_at_sale || 0) * Number(item.quantity || 0)), 0);
 
                 const grossProfit = netSales - cogs;
 
-                const expenses = expensesData.map((e: any) => ({
+                const expenses = (expensesData as RawPnlExpense[]).map((e) => ({
                     amount: Number(e.amount) || 0,
-                    category: (e.category as string) || 'Uncategorized',
+                    category: e.category || 'Uncategorized',
                 }));
-                // A full refund's order is Returned, so its amount is already in "Sales Returns" below;
+                // A full refund's order is Returned/Cancelled, so its amount is already outside valid sales;
                 // its expense row (for Cash Flow) is skipped here so it isn't counted twice.
-                const opBreakdown = expenses.reduce((acc: Record<string, number>, e: { amount: number; category: string }) => {
-                    // Edit / early-settlement store credit: the lower order total already reduced sales.
-                    if (e.category.toLowerCase() !== 'cost of goods sold' && e.category !== REFUND_VOIDED_SALE_EXPENSE_CATEGORY && e.category !== STORE_CREDIT_LIABILITY_EXPENSE_CATEGORY) {
+                const opBreakdown = expenses.reduce((acc: Record<string, number>, e) => {
+                    if (!isExcludedFromOperatingExpenses(e.category)) {
                         acc[e.category] = (acc[e.category] || 0) + e.amount;
                     }
                     return acc;
