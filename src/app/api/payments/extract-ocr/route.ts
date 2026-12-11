@@ -67,7 +67,6 @@ export async function POST(request: Request) {
       });
     }
 
-    console.log(`[OCR] Scanning receipt for ${paymentId}`);
     const scanned = await scanReceiptInput({
       proofUrl,
       paymentMethod: rowMeta?.payment_method,

@@ -6,7 +6,6 @@ import { format } from "date-fns";
 import { Image as ImageIcon } from "lucide-react";
 import { useState, useRef } from "react";
 import { type Order } from '@/app/dashboard/orders/page';
-import * as htmlToImage from 'html-to-image';
 
 interface ShareReceiptDialogProps {
   open: boolean;
@@ -26,6 +25,7 @@ export function ShareReceiptDialog({ open, onOpenChange, order, customer, orderI
     
     setIsGenerating(true);
     try {
+        const htmlToImage = await import('html-to-image');
         const blob = await htmlToImage.toBlob(receiptRef.current, {
             backgroundColor: '#ffffff',
             pixelRatio: 2,

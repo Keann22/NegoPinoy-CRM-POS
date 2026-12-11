@@ -3,7 +3,6 @@ import { Button } from '@/components/ui/button';
 import { Copy, Printer } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { useRef } from 'react';
-import html2canvas from 'html2canvas';
 
 interface WaybillSummaryDialogProps {
   open: boolean;
@@ -23,6 +22,7 @@ export function WaybillSummaryDialog({ open, onOpenChange, order }: WaybillSumma
   const handleCopyImage = async () => {
     if (!receiptRef.current) return;
     try {
+      const html2canvas = (await import('html2canvas')).default;
       const canvas = await html2canvas(receiptRef.current, { scale: 2 });
       canvas.toBlob(async (blob) => {
         if (!blob) throw new Error('Failed to create image');

@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { format } from 'date-fns';
 import { Printer, Download, Pencil, PackageX } from 'lucide-react';
-import * as xlsx from 'xlsx';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -114,7 +113,8 @@ export default function PrintInventoryListPage() {
     manualAdjustmentCount: editingInfo.manualAdjustmentCount,
   } : null;
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
+    const xlsx = await import('xlsx');
     const exportData = sortedProducts.map(p => ({
       'Product': displayName(p),
       'SKU': p.sku || '',

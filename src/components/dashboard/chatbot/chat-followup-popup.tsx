@@ -25,9 +25,12 @@ export function ChatFollowupPopup() {
 
   const load = useCallback(() => fetchDueFollowups().then(setItems), []);
   useEffect(() => {
-    fetchDueFollowups().then(setItems);
+    const initial = setTimeout(() => { void load(); }, 2400);
     const t = setInterval(load, REFRESH_MS);
-    return () => clearInterval(t);
+    return () => {
+      clearTimeout(initial);
+      clearInterval(t);
+    };
   }, [load]);
   const { minimized, setMinimized } = usePopupSnooze('chat-followups', load);
 

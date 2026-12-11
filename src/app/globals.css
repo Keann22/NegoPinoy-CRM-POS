@@ -34,13 +34,6 @@
 
     --radius: 0.5rem;
 
-    /* Chart colors */
-    --chart-1: hsl(var(--primary));
-    --chart-2: hsl(var(--accent));
-    --chart-3: 173 58% 39%;
-    --chart-4: 43 74% 66%;
-    --chart-5: 27 87% 67%;
-
     /* Sidebar colors for a dark sidebar theme */
     --sidebar-background: 222 47% 11%;
     --sidebar-foreground: 210 40% 96%;
@@ -80,13 +73,6 @@
     --border: 217 33% 17%;
     --input: 217 33% 17%;
     --ring: 215 20% 65%;
-
-    /* Chart colors */
-    --chart-1: hsl(var(--primary));
-    --chart-2: hsl(var(--accent));
-    --chart-3: 173 58% 39%;
-    --chart-4: 43 74% 66%;
-    --chart-5: 27 87% 67%;
     
     /* Sidebar colors remain dark */
     --sidebar-background: 222 47% 11%;

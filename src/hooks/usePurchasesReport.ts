@@ -3,7 +3,6 @@ import { DateRange } from 'react-day-picker';
 import { startOfDay, endOfDay, format } from 'date-fns';
 import { useUserProfile } from '@/hooks/useUserProfile';
 import { useToast } from '@/hooks/use-toast';
-import * as xlsx from 'xlsx';
 import type { PurchaseRow, UnrecordedRow, SupplierOption } from '@/types';
 
 export function usePurchasesReport() {
@@ -234,7 +233,8 @@ export function usePurchasesReport() {
     setReloadKey(k => k + 1);
   };
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
+    const xlsx = await import('xlsx');
     const wb = xlsx.utils.book_new();
 
     if (canSeeSuppliers) {

@@ -30,9 +30,12 @@ export function RtsDecisionPopup() {
   const load = useCallback(async () => setPrompts(await fetchRtsPrompts()), []);
 
   useEffect(() => {
-    load();
+    const initial = setTimeout(load, 1500);
     const t = setInterval(load, REFRESH_MS);
-    return () => clearInterval(t);
+    return () => {
+      clearTimeout(initial);
+      clearInterval(t);
+    };
   }, [load]);
 
   const { minimized, setMinimized } = usePopupSnooze('rts-decision', load);

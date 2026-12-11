@@ -1,5 +1,3 @@
-import * as XLSX from 'xlsx';
-import { saveAs } from 'file-saver';
 import { format } from 'date-fns';
 import type { ShippingOrder } from '../useForShipping';
 import { exportBoxCods, freeShippingNote, owedNow } from '@/lib/services/shipping/courier-cod';
@@ -143,6 +141,10 @@ export function useShippingExport(orders: ShippingOrder[], setLoading: (val: boo
         }
       });
 
+      const [XLSX, { saveAs }] = await Promise.all([
+        import('xlsx'),
+        import('file-saver'),
+      ]);
       const ws = XLSX.utils.aoa_to_sheet(rows);
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, "Sheet1");

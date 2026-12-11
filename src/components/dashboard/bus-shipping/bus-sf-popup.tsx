@@ -28,9 +28,12 @@ export function BusSfPopup() {
 
   const load = useCallback(() => fetchBusSfPrompts().then(setPrompts), []);
   useEffect(() => {
-    fetchBusSfPrompts().then(setPrompts);
+    const initial = setTimeout(() => { void load(); }, 1800);
     const t = setInterval(load, REFRESH_MS);
-    return () => clearInterval(t);
+    return () => {
+      clearTimeout(initial);
+      clearInterval(t);
+    };
   }, [load]);
   const { minimized, setMinimized } = usePopupSnooze('bus-sf', load);
 

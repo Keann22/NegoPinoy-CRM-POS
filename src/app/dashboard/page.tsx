@@ -2,7 +2,8 @@
 
 import { Activity, CreditCard, DollarSign, TrendingUp, CalendarIcon, Filter } from 'lucide-react';
 import { useMemo, useEffect, useState, Suspense } from 'react';
-import { useRouter } from 'next/navigation';
+import dynamic from 'next/dynamic';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useUser, useSupabase } from '@/lib/supabase/hooks';
 import { DateRange } from 'react-day-picker';
 import { startOfMonth, endOfMonth, format } from 'date-fns';
@@ -22,7 +23,6 @@ import { RecentSales } from '@/components/dashboard/recent-sales';
 import { TopCustomers } from '@/components/dashboard/top-customers';
 import { TopProducts } from '@/components/dashboard/top-products';
 import { CollectionsDueSoon } from '@/components/dashboard/collections-due-soon';
-import { InventoryDashboard } from '@/components/dashboard/inventory-dashboard';
 import { ComplianceWidget } from '@/components/dashboard/compliance-widget';
 import { Skeleton } from '@/components/ui/skeleton';
 import { OrderChangesCard } from '@/components/dashboard/orders/order-changes-card';
@@ -30,9 +30,28 @@ import { SupplierPromptsCard } from '@/components/dashboard/supplier-stock/suppl
 import { MyTasksCard } from '@/components/dashboard/tasks/my-tasks-card';
 import { OwnerTasksSummary } from '@/components/dashboard/tasks/owner-tasks-summary';
 import { OwnerTodoCard } from '@/components/dashboard/owner-todo/owner-todo-card';
-import { DashboardAiChecksTab, DashboardTabSync } from '@/components/dashboard/messenger-ai/dashboard-ai-checks-tab';
 import { useMessengerAiQueue } from '@/hooks/useMessengerAiActions';
 import { useUserProfile } from '@/hooks/useUserProfile';
+import { isExcludedFromOperatingExpenses } from '@/lib/payments/refund-rules';
+import { fetchAllPages } from '@/lib/services/report-orders-service';
+
+const InventoryDashboard = dynamic(
+  () => import('@/components/dashboard/inventory-dashboard').then((m) => m.InventoryDashboard),
+  { ssr: false }
+);
+const DashboardAiChecksTab = dynamic(
+  () => import('@/components/dashboard/messenger-ai/dashboard-ai-checks-tab').then((m) => m.DashboardAiChecksTab),
+  { ssr: false }
+);
+
+function DashboardTabSync({ onTab }: { onTab: (tab: 'overview' | 'ai-checks') => void }) {
+  const searchParams = useSearchParams();
+  const tab = searchParams.get('tab');
+  useEffect(() => {
+    onTab(tab === 'ai-checks' ? 'ai-checks' : 'overview');
+  }, [tab, onTab]);
+  return null;
+}
 
 export default function DashboardPage() {
     const { user } = useUser();
@@ -57,27 +76,23 @@ export default function DashboardPage() {
     });
     const [selectedSalesperson, setSelectedSalesperson] = useState<string>('all');
     const [salespeople, setSalespeople] = useState<{id: string, name: string}[]>([]);
+    const effectiveSalesperson = isManagement ? selectedSalesperson : (userProfile?.id ?? '');
 
     useEffect(() => {
         if (!supabase) return;
         const fetchUsers = async () => {
             const { data } = await supabase.rpc('get_all_users');
             if (data) {
-                const reps = data.map((u: any) => ({
+                type RpcUserRow = { id: string; email?: string; raw_user_meta_data?: { first_name?: string; last_name?: string } };
+                const reps = (data as RpcUserRow[]).map((u) => ({
                     id: u.id,
-                    name: `${u.raw_user_meta_data?.first_name || ''} ${u.raw_user_meta_data?.last_name || ''}`.trim() || u.email
+                    name: `${u.raw_user_meta_data?.first_name || ''} ${u.raw_user_meta_data?.last_name || ''}`.trim() || u.email || ''
                 }));
                 setSalespeople(reps);
             }
         };
         fetchUsers();
     }, [supabase]);
-
-    useEffect(() => {
-        if (userProfile && selectedSalesperson === 'all' && !isManagement) {
-            setSelectedSalesperson(userProfile.id);
-        }
-    }, [userProfile, isManagement, selectedSalesperson]);
 
     // We no longer redirect Inventory users. They have their own dashboard now.
 
@@ -91,7 +106,7 @@ export default function DashboardPage() {
     const [isLoading, setIsLoading] = useState(true);
 
     useEffect(() => {
-        if (!supabase || !user) return;
+        if (!supabase || !user || !userProfile) return;
         
         if (!isManagement && !isSales) {
             setIsLoading(false);
@@ -111,58 +126,66 @@ export default function DashboardPage() {
                     toDate.setHours(23, 59, 59, 999);
                     query = query.lte('order_date', toDate.toISOString());
                 }
-                if (selectedSalesperson !== 'all') {
-                    query = query.eq('sales_person_id', selectedSalesperson);
+                if (effectiveSalesperson && effectiveSalesperson !== 'all') {
+                    query = query.eq('sales_person_id', effectiveSalesperson);
                 }
 
-                const { data: ordersData, error: ordersError } = await query;
-                if (ordersError) throw ordersError;
+                type ExpenseRow = { amount: number | string | null; category: string | null };
+                const [ordersRes, expensesRows] = await Promise.all([
+                    query,
+                    isManagement
+                        ? fetchAllPages<ExpenseRow>(() => {
+                            let q = supabase.from('expenses').select('amount, category');
+                            if (dateRange?.from) q = q.gte('expense_date', dateRange.from.toISOString());
+                            if (dateRange?.to) {
+                                const toDate = new Date(dateRange.to);
+                                toDate.setHours(23, 59, 59, 999);
+                                q = q.lte('expense_date', toDate.toISOString());
+                            }
+                            return q.order('id');
+                        })
+                        : Promise.resolve([] as ExpenseRow[]),
+                ]);
+                if (ordersRes.error) throw ordersRes.error;
 
-                const validOrders = (ordersData || []).filter((o: any) => o.status !== 'Cancelled' && o.status !== 'Returned');
-                const totalRevenue = validOrders.reduce((sum: number, order: any) => sum + Number(order.total_amount || 0), 0);
+                type DashboardOrderRow = { id: string; total_amount: number | string | null; balance_due: number | string | null; status: string | null };
+                const validOrders = ((ordersRes.data || []) as DashboardOrderRow[]).filter((o) => o.status !== 'Cancelled' && o.status !== 'Returned');
+                const totalRevenue = validOrders.reduce((sum, order) => sum + Number(order.total_amount || 0), 0);
                 const salesCount = validOrders.length;
                 
-                const accountsReceivableData = validOrders.filter((o: any) => Number(o.balance_due || 0) > 0);
-                const accountsReceivable = accountsReceivableData.reduce((sum: number, order: any) => sum + Number(order.balance_due || 0), 0);
+                const accountsReceivableData = validOrders.filter((o) => Number(o.balance_due || 0) > 0);
+                const accountsReceivable = accountsReceivableData.reduce((sum, order) => sum + Number(order.balance_due || 0), 0);
                 const arCount = accountsReceivableData.length;
 
                 let netProfit = 0;
                 if (isManagement) {
-                    const validOrderIds = validOrders.map((o: any) => o.id);
+                    const validOrderIds = validOrders.map((o) => o.id);
                     let totalCogs = 0;
                     
                     if (validOrderIds.length > 0) {
                         const chunkSize = 500;
-                        for (let i = 0; i < validOrderIds.length; i += chunkSize) {
-                            const chunk = validOrderIds.slice(i, i + chunkSize);
-                            const { data: itemsData } = await supabase
-                                .from('order_items')
-                                .select('quantity, cost_price_at_sale')
-                                .in('order_id', chunk);
-                                
+                        const chunks = Array.from(
+                            { length: Math.ceil(validOrderIds.length / chunkSize) },
+                            (_, idx) => validOrderIds.slice(idx * chunkSize, (idx + 1) * chunkSize)
+                        );
+                        const itemResults = await Promise.all(
+                            chunks.map((chunk) =>
+                                supabase.from('order_items').select('quantity, cost_price_at_sale').in('order_id', chunk)
+                            )
+                        );
+                        type OrderItemCogsRow = { quantity: number | string | null; cost_price_at_sale: number | string | null };
+                        for (const { data: itemsData } of itemResults) {
                             if (itemsData) {
-                                totalCogs += itemsData.reduce((sum: number, item: any) => sum + (Number(item.cost_price_at_sale || 0) * Number(item.quantity || 0)), 0);
+                                totalCogs += (itemsData as OrderItemCogsRow[]).reduce(
+                                    (sum, item) => sum + (Number(item.cost_price_at_sale || 0) * Number(item.quantity || 0)),
+                                    0,
+                                );
                             }
                         }
                     }
 
-                    let expenseQuery = supabase.from('expenses').select('amount, category');
-                    if (dateRange?.from) {
-                        expenseQuery = expenseQuery.gte('expense_date', dateRange.from.toISOString());
-                    }
-                    if (dateRange?.to) {
-                        const toDate = new Date(dateRange.to);
-                        toDate.setHours(23, 59, 59, 999);
-                        expenseQuery = expenseQuery.lte('expense_date', toDate.toISOString());
-                    }
-
-                    const { data: expensesData, error: expensesError } = await expenseQuery;
-                    if (expensesError) console.error('Dashboard expenses fetch error:', expensesError);
-                    const operatingExpenses = (expensesData || []).reduce((sum: number, expense: any) => {
-                        if (expense.category?.toLowerCase() !== 'cost of goods sold') {
-                            return sum + Number(expense.amount || 0);
-                        }
-                        return sum;
+                    const operatingExpenses = expensesRows.reduce((sum, expense) => {
+                        return isExcludedFromOperatingExpenses(expense.category) ? sum : sum + Number(expense.amount || 0);
                     }, 0);
 
                     const grossProfit = totalRevenue - totalCogs;
@@ -184,7 +207,7 @@ export default function DashboardPage() {
         };
 
         fetchMetrics();
-    }, [supabase, user, isManagement, isSales, dateRange, selectedSalesperson]);
+    }, [supabase, user, userProfile, isManagement, isSales, dateRange, effectiveSalesperson]);
 
   if (isInventoryOnly) {
     return <InventoryDashboard />;
@@ -347,7 +370,7 @@ export default function DashboardPage() {
             <CardTitle className="font-headline">Recent Sales</CardTitle>
           </CardHeader>
           <CardContent>
-            <RecentSales dateRange={dateRange} salespersonId={selectedSalesperson} />
+            {userProfile && <RecentSales dateRange={dateRange} salespersonId={effectiveSalesperson} />}
           </CardContent>
         </Card>
         <Card className="xl:col-span-1">
@@ -366,7 +389,7 @@ export default function DashboardPage() {
                 <CardTitle className="font-headline">Top Customers</CardTitle>
               </CardHeader>
               <CardContent>
-                <TopCustomers dateRange={dateRange} salespersonId={selectedSalesperson} />
+                {userProfile && <TopCustomers dateRange={dateRange} salespersonId={effectiveSalesperson} />}
               </CardContent>
             </Card>
 
@@ -375,7 +398,7 @@ export default function DashboardPage() {
                 <CardTitle className="font-headline">Top Products</CardTitle>
               </CardHeader>
               <CardContent>
-                <TopProducts dateRange={dateRange} salespersonId={selectedSalesperson} />
+                {userProfile && <TopProducts dateRange={dateRange} salespersonId={effectiveSalesperson} />}
               </CardContent>
             </Card>
         </div>

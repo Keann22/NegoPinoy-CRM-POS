@@ -38,7 +38,7 @@ export function useCustomersList(
   }, [userProfile, isSalesOnly, reloadTick]);
 
   useEffect(() => {
-    if (!userProfile) return;
+    if (!userProfile || personaFilter !== 'all') return;
     let isMounted = true;
     const fetchCustomers = async () => {
       setIsLoading(true);
@@ -91,7 +91,7 @@ export function useCustomersList(
     return () => {
       isMounted = false;
     };
-  }, [debouncedQuery, agentFilter, isSalesOnly, userProfile, supabase, reloadTick]);
+  }, [debouncedQuery, agentFilter, personaFilter, isSalesOnly, userProfile, supabase, reloadTick]);
 
   const personaIds = useMemo(() => {
     if (personaFilter === 'all') return null;
@@ -116,12 +116,15 @@ export function useCustomersList(
     const load = async () => {
       setPersonaLoading(true);
       try {
-        const rows: any[] = [];
-        for (let i = 0; i < ids.length; i += 150) {
-          const { data, error } = await supabase
-            .from('customers')
-            .select('*')
-            .in('id', ids.slice(i, i + 150));
+        const chunks = Array.from(
+          { length: Math.ceil(ids.length / 150) },
+          (_, idx) => ids.slice(idx * 150, (idx + 1) * 150)
+        );
+        const results = await Promise.all(
+          chunks.map((chunk) => supabase.from('customers').select('*').in('id', chunk))
+        );
+        const rows: Array<Record<string, unknown> & { id: string }> = [];
+        for (const { data, error } of results) {
           if (error) throw error;
           rows.push(...(data || []));
         }

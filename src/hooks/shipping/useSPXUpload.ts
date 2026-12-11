@@ -1,5 +1,4 @@
 import { useRef } from 'react';
-import ExcelJS from 'exceljs';
 import { useSupabase } from '@/lib/supabase/hooks';
 import { useToast } from '@/hooks/use-toast';
 import { findDuplicateTrackingConflicts } from '@/lib/services/shipping/tracking-validation';
@@ -28,6 +27,7 @@ export function useSPXUpload(orders: ShippingOrder[], setLoading: (val: boolean)
     
     setLoading(true);
     try {
+      const ExcelJS = (await import('exceljs')).default;
       const workbook = new ExcelJS.Workbook();
       await workbook.xlsx.load(await file.arrayBuffer());
       const worksheet = workbook.worksheets[0];

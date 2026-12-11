@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { endOfDay, format, isValid } from 'date-fns';
 import { DateRange } from 'react-day-picker';
@@ -15,18 +16,20 @@ import { useOrders } from '@/hooks/useOrders';
 import { useSupabase } from '@/lib/supabase/hooks';
 
 import { AddOrderDialog } from '@/components/dashboard/order-dialog';
-import { LogPaymentDialog } from '@/components/dashboard/log-payment-dialog';
-import { CompleteCodPaymentDialog } from '@/components/dashboard/complete-cod-payment-dialog';
-import { EditPaymentTermsDialog } from '@/components/dashboard/edit-payment-terms-dialog';
-import { EarlySettlementDialog } from '@/components/dashboard/early-settlement-dialog';
-import { SetDueDateDialog } from '@/components/dashboard/set-due-date-dialog';
-import { MarkShippedDialog } from '@/components/dashboard/mark-shipped-dialog';
-import { WaybillSummaryDialog } from '@/components/dashboard/waybill-summary-dialog';
-import { OnHoldReasonDialog } from '@/components/dashboard/on-hold-reason-dialog';
-import { OpenReturnDialog } from '@/components/dashboard/customer-returns/open-return-dialog';
-import { CancelOrderDialog, type CancelOrderTarget } from '@/components/dashboard/orders/cancel-order-dialog';
-import { MergeOrdersDialog } from '@/components/dashboard/orders/merge-orders-dialog';
-import { DispatchPaymentGateDialog } from '@/components/dashboard/orders/dispatch-payment-gate-dialog';
+import type { CancelOrderTarget } from '@/components/dashboard/orders/cancel-order-dialog';
+
+const LogPaymentDialog = dynamic(() => import('@/components/dashboard/log-payment-dialog').then((m) => m.LogPaymentDialog), { ssr: false });
+const CompleteCodPaymentDialog = dynamic(() => import('@/components/dashboard/complete-cod-payment-dialog').then((m) => m.CompleteCodPaymentDialog), { ssr: false });
+const EditPaymentTermsDialog = dynamic(() => import('@/components/dashboard/edit-payment-terms-dialog').then((m) => m.EditPaymentTermsDialog), { ssr: false });
+const EarlySettlementDialog = dynamic(() => import('@/components/dashboard/early-settlement-dialog').then((m) => m.EarlySettlementDialog), { ssr: false });
+const SetDueDateDialog = dynamic(() => import('@/components/dashboard/set-due-date-dialog').then((m) => m.SetDueDateDialog), { ssr: false });
+const MarkShippedDialog = dynamic(() => import('@/components/dashboard/mark-shipped-dialog').then((m) => m.MarkShippedDialog), { ssr: false });
+const WaybillSummaryDialog = dynamic(() => import('@/components/dashboard/waybill-summary-dialog').then((m) => m.WaybillSummaryDialog), { ssr: false });
+const OnHoldReasonDialog = dynamic(() => import('@/components/dashboard/on-hold-reason-dialog').then((m) => m.OnHoldReasonDialog), { ssr: false });
+const OpenReturnDialog = dynamic(() => import('@/components/dashboard/customer-returns/open-return-dialog').then((m) => m.OpenReturnDialog), { ssr: false });
+const CancelOrderDialog = dynamic(() => import('@/components/dashboard/orders/cancel-order-dialog').then((m) => m.CancelOrderDialog), { ssr: false });
+const MergeOrdersDialog = dynamic(() => import('@/components/dashboard/orders/merge-orders-dialog').then((m) => m.MergeOrdersDialog), { ssr: false });
+const DispatchPaymentGateDialog = dynamic(() => import('@/components/dashboard/orders/dispatch-payment-gate-dialog').then((m) => m.DispatchPaymentGateDialog), { ssr: false });
 import type { CustomerReturnSource } from '@/types/customer-returns.types';
 import type { MergeCandidateOrder } from '@/types/order-merge.types';
 import { extractBoxTrackingNumber, hasBoxesConfigItems } from '@/lib/services/orders/order-merge-rules';
@@ -160,64 +163,74 @@ export default function OrdersPage() {
 
   return (
     <>
-      <OnHoldReasonDialog
-        open={!!onHoldOrder}
-        onOpenChange={(open) => !open && setOnHoldOrder(null)}
-        order={onHoldOrder}
-        onSuccess={() => refetch()}
-      />
+      {onHoldOrder && (
+        <OnHoldReasonDialog
+          open={!!onHoldOrder}
+          onOpenChange={(open) => !open && setOnHoldOrder(null)}
+          order={onHoldOrder}
+          onSuccess={() => refetch()}
+        />
+      )}
 
-      <OpenReturnDialog
-        open={!!processReturnOrder}
-        onOpenChange={(open) => !open && setProcessReturnOrder(null)}
-        order={processReturnOrder?.order ?? null}
-        defaultSource={processReturnOrder?.source}
-        onOpened={() => refetch()}
-      />
+      {processReturnOrder && (
+        <OpenReturnDialog
+          open={!!processReturnOrder}
+          onOpenChange={(open) => !open && setProcessReturnOrder(null)}
+          order={processReturnOrder?.order ?? null}
+          defaultSource={processReturnOrder?.source}
+          onOpened={() => refetch()}
+        />
+      )}
 
-      <CancelOrderDialog
-        order={cancelOrderTarget}
-        open={!!cancelOrderTarget}
-        onOpenChange={(open) => !open && setCancelOrderTarget(null)}
-        source="orders list"
-        onCancelled={() => refetch()}
-      />
+      {cancelOrderTarget && (
+        <CancelOrderDialog
+          order={cancelOrderTarget}
+          open={!!cancelOrderTarget}
+          onOpenChange={(open) => !open && setCancelOrderTarget(null)}
+          source="orders list"
+          onCancelled={() => refetch()}
+        />
+      )}
 
-      <MergeOrdersDialog
-        open={mergeDialogOpen}
-        onOpenChange={setMergeDialogOpen}
-        orders={selectedMergeOrders}
-        onMerged={() => {
-          setSelectedOrderIds([]);
-          refetch();
-        }}
-      />
+      {mergeDialogOpen && (
+        <MergeOrdersDialog
+          open={mergeDialogOpen}
+          onOpenChange={setMergeDialogOpen}
+          orders={selectedMergeOrders}
+          onMerged={() => {
+            setSelectedOrderIds([]);
+            refetch();
+          }}
+        />
+      )}
 
-      <DispatchPaymentGateDialog
-        open={!!dispatchGateTarget}
-        onOpenChange={(open) => { if (!open) setDispatchGateTarget(null); }}
-        orderShortId={dispatchGateTarget?.order.id.substring(0, 7).toUpperCase() || ''}
-        customerName={dispatchGateTarget ? customerMap.get(dispatchGateTarget.order.customerId) : null}
-        targetStatus="Completed"
-        gate={dispatchGateTarget?.gate || null}
-        isManagement={isAdminOrOwner}
-        onLogPayment={() => {
-          if (dispatchGateTarget) setLogPaymentOrder(dispatchGateTarget.order);
-        }}
-        onProceedConfirmed={async (reason) => {
-          if (!dispatchGateTarget || !supabase) return;
-          const actor = `${userProfile?.firstName || ''} ${userProfile?.lastName || ''}`.trim() || userProfile?.email || 'Staff';
-          await supabase.from('order_logs').insert({
-            order_id: dispatchGateTarget.order.id,
-            status: 'Dispatch Payment Gate Confirmed',
-            user_name: actor,
-            snapshot_data: { reason },
-          });
-          await applyOrderStatusChange(dispatchGateTarget.order.id, dispatchGateTarget.order.orderStatus, 'Completed');
-          toast({ title: 'Order Status Updated', description: 'Order has been set to "Completed".' });
-          refetch();
-        }}
-      />
+      {dispatchGateTarget && (
+        <DispatchPaymentGateDialog
+          open={!!dispatchGateTarget}
+          onOpenChange={(open) => { if (!open) setDispatchGateTarget(null); }}
+          orderShortId={dispatchGateTarget?.order.id.substring(0, 7).toUpperCase() || ''}
+          customerName={dispatchGateTarget ? customerMap.get(dispatchGateTarget.order.customerId) : null}
+          targetStatus="Completed"
+          gate={dispatchGateTarget?.gate || null}
+          isManagement={isAdminOrOwner}
+          onLogPayment={() => {
+            if (dispatchGateTarget) setLogPaymentOrder(dispatchGateTarget.order);
+          }}
+          onProceedConfirmed={async (reason) => {
+            if (!dispatchGateTarget || !supabase) return;
+            const actor = `${userProfile?.firstName || ''} ${userProfile?.lastName || ''}`.trim() || userProfile?.email || 'Staff';
+            await supabase.from('order_logs').insert({
+              order_id: dispatchGateTarget.order.id,
+              status: 'Dispatch Payment Gate Confirmed',
+              user_name: actor,
+              snapshot_data: { reason },
+            });
+            await applyOrderStatusChange(dispatchGateTarget.order.id, dispatchGateTarget.order.orderStatus, 'Completed');
+            toast({ title: 'Order Status Updated', description: 'Order has been set to "Completed".' });
+            refetch();
+          }}
+        />
+      )}
 
       <Card>
         <CardHeader className="flex flex-row items-center justify-between">
@@ -332,9 +345,15 @@ export default function OrdersPage() {
       {logPaymentOrder && (
         <LogPaymentDialog order={logPaymentOrder} open={!!logPaymentOrder} onOpenChange={(isOpen) => !isOpen && setLogPaymentOrder(null)} />
       )}
-      <CompleteCodPaymentDialog order={codPaymentOrder} open={!!codPaymentOrder} onOpenChange={(open) => !open && setCodPaymentOrder(null)} onSuccess={() => { refetch(); setCodPaymentOrder(null); }} />
-      <EditPaymentTermsDialog order={editPaymentOrder} open={!!editPaymentOrder} onOpenChange={(open) => !open && setEditPaymentOrder(null)} onSuccess={() => { refetch(); setEditPaymentOrder(null); }} />
-      <EarlySettlementDialog order={earlySettlementOrder} open={!!earlySettlementOrder} onOpenChange={(open) => !open && setEarlySettlementOrder(null)} onSuccess={() => { refetch(); setEarlySettlementOrder(null); }} />
+      {codPaymentOrder && (
+        <CompleteCodPaymentDialog order={codPaymentOrder} open={!!codPaymentOrder} onOpenChange={(open) => !open && setCodPaymentOrder(null)} onSuccess={() => { refetch(); setCodPaymentOrder(null); }} />
+      )}
+      {editPaymentOrder && (
+        <EditPaymentTermsDialog order={editPaymentOrder} open={!!editPaymentOrder} onOpenChange={(open) => !open && setEditPaymentOrder(null)} onSuccess={() => { refetch(); setEditPaymentOrder(null); }} />
+      )}
+      {earlySettlementOrder && (
+        <EarlySettlementDialog order={earlySettlementOrder} open={!!earlySettlementOrder} onOpenChange={(open) => !open && setEarlySettlementOrder(null)} onSuccess={() => { refetch(); setEarlySettlementOrder(null); }} />
+      )}
       {dueDateOrder && (
         <SetDueDateDialog open={!!dueDateOrder} onOpenChange={(open) => !open && setDueDateOrder(null)} orderId={dueDateOrder.id} onSuccess={() => { refetch(); setDueDateOrder(null); }} />
       )}

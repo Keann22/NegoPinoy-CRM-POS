@@ -5,6 +5,7 @@ import { ChevronDown, LogOut, Menu } from 'lucide-react';
 import { useAuth, useUser } from '@/lib/supabase/hooks';
 import { usePathname, useRouter } from 'next/navigation';
 import { Suspense, useEffect, useState, useMemo } from 'react';
+import dynamic from 'next/dynamic';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { cn } from '@/lib/utils';
@@ -27,13 +28,14 @@ import { StaffMessageFab } from '@/components/dashboard/staff-message-fab';
 import { EscalationModal } from '@/components/dashboard/escalation-modal';
 import { SendTodayReminder } from '@/components/dashboard/priority/send-today-reminder';
 import { RecountRequestPopup } from '@/components/dashboard/recount-request-popup';
-import { RtsDecisionPopup } from '@/components/dashboard/customer-returns/rts-decision-popup';
-import { BusSfPopup } from '@/components/dashboard/bus-shipping/bus-sf-popup';
-import { SupplierStockPopup } from '@/components/dashboard/supplier-stock/supplier-stock-popup';
-import { ShipHoldPopup } from '@/components/dashboard/ship-holds/ship-hold-popup';
-import { ChatFollowupPopup } from '@/components/dashboard/chatbot/chat-followup-popup';
 import { HandoverWatchPopup } from '@/components/dashboard/chatbot/handover-watch-popup';
 import { StaffTaskPopup } from '@/components/dashboard/tasks/staff-task-popup';
+
+const RtsDecisionPopup = dynamic(() => import('@/components/dashboard/customer-returns/rts-decision-popup').then((m) => m.RtsDecisionPopup), { ssr: false });
+const BusSfPopup = dynamic(() => import('@/components/dashboard/bus-shipping/bus-sf-popup').then((m) => m.BusSfPopup), { ssr: false });
+const SupplierStockPopup = dynamic(() => import('@/components/dashboard/supplier-stock/supplier-stock-popup').then((m) => m.SupplierStockPopup), { ssr: false });
+const ShipHoldPopup = dynamic(() => import('@/components/dashboard/ship-holds/ship-hold-popup').then((m) => m.ShipHoldPopup), { ssr: false });
+const ChatFollowupPopup = dynamic(() => import('@/components/dashboard/chatbot/chat-followup-popup').then((m) => m.ChatFollowupPopup), { ssr: false });
 import { MessengerAiCheckPopup } from '@/components/dashboard/messenger-ai/messenger-ai-check-popup';
 import { AiChecksNavBadge } from '@/components/dashboard/messenger-ai/ai-checks-nav-badge';
 import { ChatbotShadowScanTicker } from '@/components/dashboard/chatbot/chatbot-shadow-scan-ticker';
@@ -197,12 +199,16 @@ export default function DashboardLayout({
       <SendTodayReminder />
       {/* Owner asked Jas to count products: sticky until counted (Jas accounts only). */}
       <RecountRequestPopup />
-      <RtsDecisionPopup />
-      <BusSfPopup />
-      <SupplierStockPopup />
-      <ShipHoldPopup />
-      {/* Interested customers who went quiet: follow up inside Facebook's 24-hour window. */}
-      <ChatFollowupPopup />
+      {(isManagement || isSales) && (
+        <>
+          <RtsDecisionPopup />
+          <BusSfPopup />
+          <SupplierStockPopup />
+          <ShipHoldPopup />
+          {/* Interested customers who went quiet: follow up inside Facebook's 24-hour window. */}
+          <ChatFollowupPopup />
+        </>
+      )}
       <HandoverWatchPopup />
       <StaffTaskPopup />
       {/* Suspense: the pop-up reads the URL to stay hidden on the AI Checks tab. */}

@@ -9,7 +9,6 @@ import { Loader2, Printer, Download } from 'lucide-react';
 import { format, differenceInDays } from 'date-fns';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import * as xlsx from 'xlsx';
 
 type PackedOrder = {
   id: string;
@@ -126,7 +125,8 @@ export function PackedOrdersReport() {
     window.print();
   };
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
+    const xlsx = await import('xlsx');
     const exportData: any[] = [];
 
     orders.forEach(order => {

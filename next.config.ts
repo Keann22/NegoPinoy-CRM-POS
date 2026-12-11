@@ -36,7 +36,10 @@ const nextConfig: NextConfig = {
       },
     ],
   },
-  serverExternalPackages: ['genkit', '@genkit-ai/google-genai', '@genkit-ai/googleai', 'pdfjs-dist', 'canvas', 'tesseract.js', 'tesseract.js-core'],
+  experimental: {
+    optimizePackageImports: ['lucide-react', 'date-fns'],
+  },
+  serverExternalPackages: ['pdfjs-dist', 'canvas', 'tesseract.js', 'tesseract.js-core'],
   outputFileTracingIncludes: {
     '/api/payments/extract-ocr': ['./node_modules/tesseract.js-core/**/*.wasm'],
     '/api/inventory/scan-receipt': ['./node_modules/tesseract.js-core/**/*.wasm'],

@@ -1,7 +1,6 @@
 import { useState, useRef, useMemo } from 'react';
 import { useToast } from '@/hooks/use-toast';
 import { useSupabase } from '@/lib/supabase/hooks';
-import ExcelJS from 'exceljs';
 import { useUserProfile } from '@/hooks/useUserProfile';
 import { closeRtsCasesForDeliveredOrders, openCasesForCourierReturns } from '@/hooks/useCustomerReturns';
 import { extractCourierWaybills } from '@/lib/services/shipping/tracking-validation';
@@ -47,6 +46,7 @@ export function useCourierSync() {
     setLoading(true);
     setResults(null);
     try {
+      const ExcelJS = (await import('exceljs')).default;
       const workbook = new ExcelJS.Workbook();
       await workbook.xlsx.load(await file.arrayBuffer());
       const worksheet = workbook.worksheets[0];

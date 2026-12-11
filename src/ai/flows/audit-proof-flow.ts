@@ -19,7 +19,7 @@
  * that restriction.
  */
 
-import { z } from 'genkit';
+import { z } from 'zod';
 
 const AuditProofInputSchema = z.object({
   photoUrl: z

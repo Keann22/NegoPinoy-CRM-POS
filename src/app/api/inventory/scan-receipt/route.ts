@@ -18,7 +18,6 @@ export async function POST(request: Request) {
 
     // 1. Read the receipt into line items.
     const { engine, lines } = await readReceiptImage(imageBase64);
-    console.log(`[ScanReceipt] Read ${lines.length} line(s) via ${engine}`);
 
     // 2. The supplier-scoped products to match against.
     const { candidates, codeByProduct } = await buildCandidates(supabase, supplierId, tableItems);

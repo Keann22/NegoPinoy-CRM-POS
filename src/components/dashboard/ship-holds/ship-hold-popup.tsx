@@ -40,11 +40,14 @@ export function ShipHoldPopup() {
     fetchPickQuestions().then(setQuestions),
   ]).then(() => undefined), []);
   useEffect(() => {
-    fetchShipHoldPrompts().then(setPrompts);
-    fetchPickQuestions().then(setQuestions);
+    const initial = setTimeout(() => { void load(); }, 2200);
     const t = setInterval(load, REFRESH_MS);
     window.addEventListener(SHIP_HOLDS_CHANGED_EVENT, load);
-    return () => { clearInterval(t); window.removeEventListener(SHIP_HOLDS_CHANGED_EVENT, load); };
+    return () => {
+      clearTimeout(initial);
+      clearInterval(t);
+      window.removeEventListener(SHIP_HOLDS_CHANGED_EVENT, load);
+    };
   }, [load]);
   const { minimized, setMinimized } = usePopupSnooze('ship-holds', load);
 

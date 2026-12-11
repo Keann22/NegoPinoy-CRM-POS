@@ -163,16 +163,19 @@ export function useSupplierPrompts(options?: { onAnswered?: () => void; onBefore
 
   useEffect(() => {
     let cancelled = false;
-    fetchSupplierPrompts().then((list) => {
-      if (cancelled) return;
-      setPrompts(list);
-      setLoading(false);
-    });
+    const initial = setTimeout(() => {
+      fetchSupplierPrompts().then((list) => {
+        if (cancelled) return;
+        setPrompts(list);
+        setLoading(false);
+      });
+    }, 2000);
     const timer = setInterval(reload, PROMPT_REFRESH_MS);
     const onSync = () => { reload(); };
     window.addEventListener(PROMPTS_UPDATED_EVENT, onSync);
     return () => {
       cancelled = true;
+      clearTimeout(initial);
       clearInterval(timer);
       window.removeEventListener(PROMPTS_UPDATED_EVENT, onSync);
     };

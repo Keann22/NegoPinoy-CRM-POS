@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo, useState, useEffect } from 'react';
+import dynamic from 'next/dynamic';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { useSupabase } from '@/lib/supabase/hooks';
@@ -12,19 +13,22 @@ import { OrderPaymentHistoryCard } from '@/components/dashboard/orders/order-pay
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ArrowLeft, CheckCircle, Edit, FileText, Share2, Truck, Activity, CreditCard } from 'lucide-react';
-import { LogPaymentDialog } from '@/components/dashboard/log-payment-dialog';
 import { CopilotOrderBanner } from '@/components/dashboard/orders/copilot-order-banner';
-import { CancelOrderDialog } from '@/components/dashboard/orders/cancel-order-dialog';
-import { ShipHoldDialog } from '@/components/dashboard/ship-holds/ship-hold-dialog';
 import { useOrderCopilotActions } from '@/hooks/orders/useOrderCopilotActions';
-import { AddSpxSfDialog } from '@/components/dashboard/orders/AddSpxSfDialog';
 import { canAddSpxSf } from '@/lib/services/shipping/courier-cod';
-import { ShareReceiptDialog } from '@/components/dashboard/share-receipt-dialog';
-import { EditOrderDialog } from '@/components/dashboard/order-dialog';
-import { MarkShippedDialog } from '@/components/dashboard/mark-shipped-dialog';
-import { WaybillSummaryDialog } from '@/components/dashboard/waybill-summary-dialog';
-import { OrderTrailDialog } from '@/components/dashboard/order-trail-dialog';
 import { ReprintOrderButton } from '@/components/dashboard/orders/reprint-order-button';
+
+const LogPaymentDialog = dynamic(() => import('@/components/dashboard/log-payment-dialog').then((m) => m.LogPaymentDialog), { ssr: false });
+const CancelOrderDialog = dynamic(() => import('@/components/dashboard/orders/cancel-order-dialog').then((m) => m.CancelOrderDialog), { ssr: false });
+const ShipHoldDialog = dynamic(() => import('@/components/dashboard/ship-holds/ship-hold-dialog').then((m) => m.ShipHoldDialog), { ssr: false });
+const AddSpxSfDialog = dynamic(() => import('@/components/dashboard/orders/AddSpxSfDialog').then((m) => m.AddSpxSfDialog), { ssr: false });
+const ShareReceiptDialog = dynamic(() => import('@/components/dashboard/share-receipt-dialog').then((m) => m.ShareReceiptDialog), { ssr: false });
+const EditOrderDialog = dynamic(() => import('@/components/dashboard/order-dialog').then((m) => m.EditOrderDialog), { ssr: false });
+const MarkShippedDialog = dynamic(() => import('@/components/dashboard/mark-shipped-dialog').then((m) => m.MarkShippedDialog), { ssr: false });
+const WaybillSummaryDialog = dynamic(() => import('@/components/dashboard/waybill-summary-dialog').then((m) => m.WaybillSummaryDialog), { ssr: false });
+const OrderTrailDialog = dynamic(() => import('@/components/dashboard/order-trail-dialog').then((m) => m.OrderTrailDialog), { ssr: false });
+const DispatchPaymentGateDialog = dynamic(() => import('@/components/dashboard/orders/dispatch-payment-gate-dialog').then((m) => m.DispatchPaymentGateDialog), { ssr: false });
+import { RecordOrderRefundButton } from '@/components/dashboard/orders/record-order-refund-dialog';
 import { OrderMergeSplitButtons } from '@/components/dashboard/orders/order-merge-split-buttons';
 import { OrderShipActionButtons } from '@/components/dashboard/orders/order-ship-action-buttons';
 import { AssignTaskButton } from '@/components/dashboard/tasks/assign-task-button';
@@ -33,7 +37,6 @@ import { useUserProfile } from '@/hooks/useUserProfile';
 import { useOrderDetail } from '@/hooks/useOrderDetail';
 import { OrderItemsCard } from '@/components/dashboard/orders/order-items-card';
 import { OrderBoxesSummary } from '@/components/dashboard/orders/order-boxes-summary';
-import { DispatchPaymentGateDialog } from '@/components/dashboard/orders/dispatch-payment-gate-dialog';
 import { OrderActivityCard } from '@/components/dashboard/orders/order-activity-card';
 import { resolveOpenOrderIssues } from '@/lib/services/order-issues-service';
 import { UrgentOrderButton } from '@/components/dashboard/orders/urgent-order-button';
@@ -65,7 +68,7 @@ export default function OrderDetailPage() {
   const supabase = useSupabase();
 
   const { order, customer, orderItems: rawItems, payments: rawPayments, expenses, isLoading, refetch } = useOrderDetail(orderId);
-  const { shippingFee, processingFee, storeCreditIssued, refundedAmount } = expenses;
+  const { shippingFee, processingFee, storeCreditIssued, cancelledOrderCreditIssued, cancelAlreadyHandled, refundedAmount } = expenses;
   const { userProfile } = useUserProfile();
 
   // Dialog state
@@ -220,6 +223,16 @@ export default function OrderDetailPage() {
               >
                 <Activity className="mr-2 h-4 w-4" /> Activity & Notes
               </Button>
+              {isManagement && order.orderStatus === 'Cancelled' && !cancelAlreadyHandled && Number(order.amountPaid || 0) > refundedAmount + cancelledOrderCreditIssued + 0.009 && (
+                <RecordOrderRefundButton
+                  orderId={order.id}
+                  orderNumber={order.id.substring(0, 7).toUpperCase()}
+                  amountPaid={Number(order.amountPaid || 0)}
+                  alreadyRefunded={refundedAmount}
+                  alreadyCredited={cancelledOrderCreditIssued}
+                  onSuccess={refetch}
+                />
+              )}
               <ReprintOrderButton orderId={order.id} />
               <OrderMergeSplitButtons
                 order={order}
@@ -311,9 +324,9 @@ export default function OrderDetailPage() {
 
       <OrderActivityCard orderId={order.id} />
 
-      {order && <ShareReceiptDialog open={isShareReceiptOpen} onOpenChange={setIsShareReceiptOpen} order={order} customer={customer ? { fullName: customer.fullName, address: customer.address } : null} orderItems={rawItems} payments={activePayments} />}
-      {order && <MarkShippedDialog open={isMarkShippedOpen} onOpenChange={setIsMarkShippedOpen} orderId={order.id} currentTrackingNumber={order.tracking_number || ''} onSuccess={() => setIsMarkShippedOpen(false)} />}
-      {order && (
+      {order && isShareReceiptOpen && <ShareReceiptDialog open={isShareReceiptOpen} onOpenChange={setIsShareReceiptOpen} order={order} customer={customer ? { fullName: customer.fullName, address: customer.address } : null} orderItems={rawItems} payments={activePayments} />}
+      {order && isMarkShippedOpen && <MarkShippedDialog open={isMarkShippedOpen} onOpenChange={setIsMarkShippedOpen} orderId={order.id} currentTrackingNumber={order.tracking_number || ''} onSuccess={() => setIsMarkShippedOpen(false)} />}
+      {order && isEditOpen && (
         <EditOrderDialog
           open={isEditOpen}
           onOpenChange={(o) => { setIsEditOpen(o); if (!o) copilot.setEditPrefill(null); }}
@@ -323,8 +336,8 @@ export default function OrderDetailPage() {
           onOrderSaved={copilot.handleEditOrderSaved}
         />
       )}
-      {order && <ShipHoldDialog orderId={order.id} open={copilot.isHoldOpen} onOpenChange={copilot.setIsHoldOpen} prefill={copilot.holdPrefill} onSaved={refetch} />}
-      {order && (
+      {order && copilot.isHoldOpen && <ShipHoldDialog orderId={order.id} open={copilot.isHoldOpen} onOpenChange={copilot.setIsHoldOpen} prefill={copilot.holdPrefill} onSaved={refetch} />}
+      {order && copilot.isCancelOpen && (
         <CancelOrderDialog
           order={{ id: order.id, customerName: customer?.fullName ?? null, status: order.orderStatus, amountPaid: order.amountPaid, totalAmount: order.totalAmount }}
           open={copilot.isCancelOpen}
@@ -335,9 +348,9 @@ export default function OrderDetailPage() {
           onCancelled={() => refetch()}
         />
       )}
-      {order && <WaybillSummaryDialog open={isWaybillOpen} onOpenChange={setIsWaybillOpen} order={order} />}
-      {order && <OrderTrailDialog open={isTrailOpen} onOpenChange={setIsTrailOpen} orderId={order.id} />}
-      {order && (
+      {order && isWaybillOpen && <WaybillSummaryDialog open={isWaybillOpen} onOpenChange={setIsWaybillOpen} order={order} />}
+      {order && isTrailOpen && <OrderTrailDialog open={isTrailOpen} onOpenChange={setIsTrailOpen} orderId={order.id} />}
+      {order && isAddSpxSfOpen && (
         <AddSpxSfDialog
           open={isAddSpxSfOpen}
           onOpenChange={setIsAddSpxSfOpen}
@@ -346,7 +359,7 @@ export default function OrderDetailPage() {
           onSuccess={refetch}
         />
       )}
-      {order && (
+      {order && isLogPaymentOpen && (
         <LogPaymentDialog
           order={order}
           open={isLogPaymentOpen}
@@ -358,7 +371,7 @@ export default function OrderDetailPage() {
           onSuccess={refetch}
         />
       )}
-      {order && (
+      {order && dispatchGate && (
         <DispatchPaymentGateDialog
           open={!!dispatchGate}
           onOpenChange={(open) => { if (!open) setDispatchGate(null); }}

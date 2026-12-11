@@ -1,29 +1,33 @@
 'use client';
 
 import { Suspense, useState, useMemo, useCallback } from 'react';
+import dynamic from 'next/dynamic';
 import { useSearchParams } from 'next/navigation';
 import { DateRange } from 'react-day-picker';
 import { startOfMonth, endOfMonth } from 'date-fns';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { ProcessedOrdersReport } from '@/app/dashboard/reports/processed-orders-report';
-import { SalesReport } from '@/app/dashboard/reports/sales-report';
-import { PnlReport } from '@/app/dashboard/reports/pnl-report';
-import { LayawayReport } from '@/app/dashboard/reports/layaway-report';
-import { CashFlowReport } from '@/app/dashboard/reports/cashflow-report';
-import { AccountsReceivableReport } from '@/app/dashboard/reports/ar-report';
 import { useUserProfile } from '@/hooks/useUserProfile';
-import { SalesByProductReport } from '@/components/dashboard/reports/sales-by-product-report';
-import { ToOrderReport } from '@/components/dashboard/reports/to-order-report';
-import { SalesSummaryReport } from '@/components/dashboard/reports/sales-summary-report';
-import { CommissionReport } from '@/components/dashboard/reports/commission-report';
-import { StaleReservationsReport } from '@/components/dashboard/reports/stale-reservations-report';
-import { PackedOrdersReport } from '@/components/dashboard/reports/packed-orders-report';
-import { DiscrepancyReport } from '@/components/dashboard/reports/discrepancy-report';
-import { ComplianceReport } from '@/components/dashboard/reports/compliance-report';
-import { PurchasesReport } from '@/components/dashboard/reports/purchases-report';
-import { MissingTrackingReport } from '@/components/dashboard/reports/missing-tracking-report';
-import { SalesPerformanceReport } from '@/components/dashboard/reports/sales-performance-report';
 import { parseDateParam, formatDateParam } from '@/lib/services/report-orders-service';
+
+const ReportFallback = () => <div className="p-8 text-center text-sm text-muted-foreground">Loading report...</div>;
+
+const ProcessedOrdersReport = dynamic(() => import('@/app/dashboard/reports/processed-orders-report').then((m) => m.ProcessedOrdersReport), { ssr: false, loading: ReportFallback });
+const SalesReport = dynamic(() => import('@/app/dashboard/reports/sales-report').then((m) => m.SalesReport), { ssr: false, loading: ReportFallback });
+const PnlReport = dynamic(() => import('@/app/dashboard/reports/pnl-report').then((m) => m.PnlReport), { ssr: false, loading: ReportFallback });
+const LayawayReport = dynamic(() => import('@/app/dashboard/reports/layaway-report').then((m) => m.LayawayReport), { ssr: false, loading: ReportFallback });
+const CashFlowReport = dynamic(() => import('@/app/dashboard/reports/cashflow-report').then((m) => m.CashFlowReport), { ssr: false, loading: ReportFallback });
+const AccountsReceivableReport = dynamic(() => import('@/app/dashboard/reports/ar-report').then((m) => m.AccountsReceivableReport), { ssr: false, loading: ReportFallback });
+const SalesByProductReport = dynamic(() => import('@/components/dashboard/reports/sales-by-product-report').then((m) => m.SalesByProductReport), { ssr: false, loading: ReportFallback });
+const ToOrderReport = dynamic(() => import('@/components/dashboard/reports/to-order-report').then((m) => m.ToOrderReport), { ssr: false, loading: ReportFallback });
+const SalesSummaryReport = dynamic(() => import('@/components/dashboard/reports/sales-summary-report').then((m) => m.SalesSummaryReport), { ssr: false, loading: ReportFallback });
+const CommissionReport = dynamic(() => import('@/components/dashboard/reports/commission-report').then((m) => m.CommissionReport), { ssr: false, loading: ReportFallback });
+const StaleReservationsReport = dynamic(() => import('@/components/dashboard/reports/stale-reservations-report').then((m) => m.StaleReservationsReport), { ssr: false, loading: ReportFallback });
+const PackedOrdersReport = dynamic(() => import('@/components/dashboard/reports/packed-orders-report').then((m) => m.PackedOrdersReport), { ssr: false, loading: ReportFallback });
+const DiscrepancyReport = dynamic(() => import('@/components/dashboard/reports/discrepancy-report').then((m) => m.DiscrepancyReport), { ssr: false, loading: ReportFallback });
+const ComplianceReport = dynamic(() => import('@/components/dashboard/reports/compliance-report').then((m) => m.ComplianceReport), { ssr: false, loading: ReportFallback });
+const PurchasesReport = dynamic(() => import('@/components/dashboard/reports/purchases-report').then((m) => m.PurchasesReport), { ssr: false, loading: ReportFallback });
+const MissingTrackingReport = dynamic(() => import('@/components/dashboard/reports/missing-tracking-report').then((m) => m.MissingTrackingReport), { ssr: false, loading: ReportFallback });
+const SalesPerformanceReport = dynamic(() => import('@/components/dashboard/reports/sales-performance-report').then((m) => m.SalesPerformanceReport), { ssr: false, loading: ReportFallback });
 
 function ReportsContent() {
   const searchParams = useSearchParams();
