@@ -7,8 +7,9 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { AlertTriangle, CheckCircle2, Eye } from 'lucide-react';
+import { StatementMismatchCard } from './statement-mismatch-card';
 import type {
-  PaymentStatus,
+  SettleStatementMismatchInput,
   StatementDateAmountCandidate,
   VerifyPdfResponse,
 } from '@/types/payment-log.types';
@@ -41,13 +42,13 @@ export function VerifyStatementResults({
   result,
   onResetResult,
   onConfirmMatches,
-  onVerifyMismatchPayments,
+  onSettleMismatch,
   isMutating,
 }: {
   result: VerifyPdfResponse;
   onResetResult: () => void;
   onConfirmMatches: (candidates: StatementDateAmountCandidate[]) => Promise<string[] | null>;
-  onVerifyMismatchPayments: (paymentIds: string[], status: PaymentStatus) => Promise<void>;
+  onSettleMismatch: (input: SettleStatementMismatchInput) => Promise<boolean>;
   isMutating: boolean;
 }) {
   // Selection is per pair (payment + statement line). One statement line pays one
@@ -308,57 +309,20 @@ export function VerifyStatementResults({
               </h4>
             </div>
             <p className="text-xs text-muted-foreground">
-              These reference numbers appeared on the statement, but the recorded amount differs by more than ₱5 (e.g. penalty, shipping fee, or split payment).
+              These reference numbers are on the statement, but the logged amount differs by more than ₱1. Settle each one before it is verified: add the missing money to a payment, or verify it with a reason.
             </p>
             <div className="space-y-2">
               {visibleMismatches.map((m) => (
-                <div key={m.refNo} className="rounded-md border border-amber-200 bg-amber-50/40 p-2.5 text-xs space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <span className="font-mono font-semibold">Ref {m.refNo}</span>
-                      {m.statementDate && <span className="text-muted-foreground"> ({m.statementDate})</span>}
-                      <span className="ml-2">
-                        Statement: <strong>{peso(m.statementAmount)}</strong> vs Recorded:{' '}
-                        <strong className="text-destructive">{peso(m.recordedSum)}</strong>
-                      </span>
-                    </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-7 text-xs"
-                      disabled={isMutating}
-                      onClick={async () => {
-                        if (!window.confirm(`Mark ${m.payments.length} payment(s) for Ref ${m.refNo} as Verified anyway?`)) return;
-                        await onVerifyMismatchPayments(
-                          m.payments.map((p) => p.id),
-                          'Verified',
-                        );
-                        setResolvedMismatchRefs((prev) => new Set(prev).add(m.refNo));
-                      }}
-                    >
-                      Mark Verified
-                    </Button>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {m.payments.map((p) => (
-                      <span key={p.id} className="inline-flex items-center gap-1 rounded bg-background px-2 py-0.5 border">
-                        {p.orderId ? (
-                          <Link href={`/dashboard/orders/${p.orderId}`} className="font-semibold text-primary hover:underline">
-                            #{p.orderShortId}
-                          </Link>
-                        ) : `#${p.orderShortId}`}
-                        <span>{p.customerName}</span>
-                        <strong>{peso(p.amount)}</strong>
-                        {p.proofUrl && (
-                          <a href={p.proofUrl} target="_blank" rel="noreferrer" className="text-primary underline ml-1">
-                            proof
-                          </a>
-                        )}
-                      </span>
-                    ))}
-                  </div>
-                </div>
+                <StatementMismatchCard
+                  key={m.refNo}
+                  mismatch={m}
+                  isMutating={isMutating}
+                  onSettle={async (input) => {
+                    const ok = await onSettleMismatch(input);
+                    if (ok) setResolvedMismatchRefs((prev) => new Set(prev).add(m.refNo));
+                    return ok;
+                  }}
+                />
               ))}
             </div>
           </div>

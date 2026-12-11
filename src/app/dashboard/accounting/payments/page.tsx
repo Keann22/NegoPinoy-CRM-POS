@@ -17,6 +17,7 @@ import { VerifyStatementDialog } from '@/components/dashboard/accounting/verify-
 import { PaymentHistoryTable } from '@/components/dashboard/accounting/payment-history-table';
 import { PaymentLogToolbar } from '@/components/dashboard/accounting/payment-log-toolbar';
 import { usePaymentsLog } from '@/hooks/usePaymentsLog';
+import { useStatementMismatchSettle } from '@/hooks/useStatementMismatchSettle';
 import type { PaymentStatus, VerifyPdfResponse } from '@/types/payment-log.types';
 import { PAYMENT_REVIEW_START_LABEL } from '@/lib/services/payments/payment-review-cutoff';
 
@@ -30,6 +31,7 @@ export default function PaymentsPage() {
   );
 
   const log = usePaymentsLog(isManagement);
+  const mismatch = useStatementMismatchSettle(log.refresh);
 
   const [isVerifyDialogOpen, setIsVerifyDialogOpen] = useState(false);
   const [verifyFile, setVerifyFile] = useState<File | null>(null);
@@ -149,8 +151,8 @@ export default function PaymentsPage() {
               result={verifyResult}
               onResetResult={() => setVerifyResult(null)}
               onConfirmMatches={log.confirmStatementMatches}
-              onVerifyMismatchPayments={(ids, status) => log.bulkUpdateStatus(ids, status)}
-              isMutating={log.isMutating}
+              onSettleMismatch={mismatch.settleMismatch}
+              isMutating={log.isMutating || mismatch.isSettling}
             />
           </div>
 

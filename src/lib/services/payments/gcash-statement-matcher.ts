@@ -14,6 +14,7 @@ import {
 } from './payment-date-ocr';
 import type { StatementTransaction } from './gcash-statement-parser';
 import { buildClaimedRefs, statementLineHolder } from './statement-line-claims';
+import { STATEMENT_AMOUNT_TOLERANCE } from './statement-match-guard';
 import type {
   PaymentLogItem,
   StatementAmountMismatch,
@@ -63,7 +64,8 @@ export function matchStatementPayments(params: {
   suggestedMatches: StatementDateAmountCandidate[];
 } {
   const { transactions, allPayments } = params;
-  const AMOUNT_TOLERANCE = 5;
+  // Same ±₱1 as every other statement check: a bigger difference must be settled by the owner.
+  const AMOUNT_TOLERANCE = STATEMENT_AMOUNT_TOLERANCE;
   const livePayments = allPayments.filter((p) => p.order_status !== 'Cancelled');
 
   const groups = new Map<string, PaymentLogItem[]>();

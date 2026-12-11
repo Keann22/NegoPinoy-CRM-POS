@@ -102,3 +102,21 @@ export interface VerifyPdfResponse {
   statementRowCount: number;
   statementDateRange: { min: string | null; max: string | null };
 }
+
+/** Owner settles a "Ref found on statement, amount differs" card before it is verified. */
+export interface SettleStatementMismatchInput {
+  paymentIds: string[];
+  statementRef: string;
+  statementDate: string | null;
+  statementDesc: string;
+  statementAmount: number;
+  resolution: 'add_difference' | 'verify_with_reason';
+  addToPaymentId?: string | null;
+  reason?: string | null;
+}
+
+export interface SettleStatementMismatchResult {
+  verifiedIds: string[];
+  diff: number;
+  addedTo: { paymentId: string; orderId: string | null; amount: number; storeCredit: number } | null;
+}

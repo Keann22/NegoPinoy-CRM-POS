@@ -4,11 +4,20 @@ import { getTaskCaller } from '@/lib/services/staff-tasks/task-caller';
 import { fetchAllProofPayments } from '@/lib/services/payments/payment-log-queries';
 import { cleanNumericRef, isOwnPhoneNumberRef } from '@/lib/services/payments/payment-ref-utils';
 import { statementRefHolders } from '@/lib/services/payments/statement-line-claims';
+import {
+  checkStatementAmountMatch,
+  computeRecordedTotalForPayment,
+} from '@/lib/services/payments/statement-match-guard';
+import { MismatchSettleError, settleStatementMismatch } from '@/lib/services/payments/statement-mismatch-settle';
 import { changePaymentMethod, FIXABLE_METHODS } from '@/lib/services/payments/payment-method-fix';
 import { acceptPaymentReceiver } from '@/lib/services/payments/payment-receiver-accept';
 import { applyPaymentRejectionMoney, type PaymentBefore } from '@/lib/services/payments/payment-reject-money';
 import { PAYMENT_REVIEW_START_UTC } from '@/lib/services/payments/payment-review-cutoff';
-import type { PaymentLogCounts, PaymentStatus } from '@/types/payment-log.types';
+import type {
+  PaymentLogCounts,
+  PaymentStatus,
+  SettleStatementMismatchInput,
+} from '@/types/payment-log.types';
 
 function serviceClient() {
   return createClient(
@@ -74,6 +83,7 @@ type ManageBody =
   | { action: 'update_reference'; paymentId: string; referenceNumber: string | null }
   | { action: 'update_method'; paymentId: string; method: string }
   | { action: 'accept_receiver'; paymentId: string; verify?: boolean }
+  | ({ action: 'settle_statement_mismatch' } & SettleStatementMismatchInput)
   | {
       action: 'confirm_statement_matches';
       matches: {
@@ -184,6 +194,18 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: true, ...result });
     }
 
+    if (body.action === 'settle_statement_mismatch') {
+      try {
+        const result = await settleStatementMismatch(supabase, body, caller.name);
+        return NextResponse.json({ success: true, ...result });
+      } catch (err: unknown) {
+        if (err instanceof MismatchSettleError) {
+          return NextResponse.json({ error: err.message }, { status: 400 });
+        }
+        throw err;
+      }
+    }
+
     if (body.action === 'confirm_statement_matches') {
       const matches = body.matches || [];
       if (matches.length === 0) {
@@ -191,15 +213,53 @@ export async function POST(request: Request) {
       }
 
       const ids = matches.map((m) => m.paymentId);
-      const existingMap = new Map<string, { reference_number: string | null; notes: string | null }>();
+      const existingMap = new Map<
+        string,
+        {
+          amount: number | string | null;
+          reference_number: string | null;
+          notes: string | null;
+          transfer_id: string | null;
+        }
+      >();
       for (let i = 0; i < ids.length; i += 200) {
         const { data, error } = await supabase
           .from('payments')
-          .select('id, reference_number, notes')
+          .select('id, amount, reference_number, notes, transfer_id')
           .in('id', ids.slice(i, i + 200));
         if (error) throw error;
-        for (const r of (data || []) as { id: string; reference_number: string | null; notes: string | null }[]) {
+        for (const r of (data || []) as {
+          id: string;
+          amount: number | string | null;
+          reference_number: string | null;
+          notes: string | null;
+          transfer_id: string | null;
+        }[]) {
           existingMap.set(r.id, r);
+        }
+      }
+
+      const transferIds = Array.from(
+        new Set(
+          Array.from(existingMap.values())
+            .map((r) => r.transfer_id)
+            .filter((t): t is string => Boolean(t)),
+        ),
+      );
+      const transferTotals = new Map<string, number>();
+      for (let i = 0; i < transferIds.length; i += 200) {
+        const { data, error } = await supabase
+          .from('payments')
+          .select('transfer_id, amount')
+          .in('transfer_id', transferIds.slice(i, i + 200))
+          .neq('status', 'Rejected');
+        if (error) throw error;
+        for (const r of (data || []) as { transfer_id: string | null; amount: number | string | null }[]) {
+          if (!r.transfer_id) continue;
+          transferTotals.set(
+            r.transfer_id,
+            (transferTotals.get(r.transfer_id) || 0) + Number(r.amount || 0),
+          );
         }
       }
 
@@ -219,6 +279,17 @@ export async function POST(request: Request) {
         const current = existingMap.get(m.paymentId);
         if (!current) continue;
         if (donePayments.has(m.paymentId)) continue;
+
+        const recordedTotal = computeRecordedTotalForPayment(current, transferTotals);
+        const amountCheck = checkStatementAmountMatch({
+          statementAmount: m.statementAmount,
+          recordedTotal,
+        });
+        if (!amountCheck.ok) {
+          skipped.push({ paymentId: m.paymentId, reason: amountCheck.reason! });
+          donePayments.add(m.paymentId);
+          continue;
+        }
 
         const ref = cleanNumericRef(m.statementRef);
         const lineKey = ref || `${m.statementDate}|${m.statementTime || ''}|${m.statementAmount ?? ''}|${m.statementDesc}`;

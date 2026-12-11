@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input';
 import { FileSearch, FileUp, Loader2 } from 'lucide-react';
 import { VerifyStatementResults } from './verify-statement-results';
 import type {
-  PaymentStatus,
+  SettleStatementMismatchInput,
   StatementDateAmountCandidate,
   VerifyPdfResponse,
 } from '@/types/payment-log.types';
@@ -23,7 +23,7 @@ export function VerifyStatementDialog({
   result,
   onResetResult,
   onConfirmMatches,
-  onVerifyMismatchPayments,
+  onSettleMismatch,
   isMutating,
 }: {
   isOpen: boolean;
@@ -37,7 +37,7 @@ export function VerifyStatementDialog({
   result: VerifyPdfResponse | null;
   onResetResult: () => void;
   onConfirmMatches: (candidates: StatementDateAmountCandidate[]) => Promise<string[] | null>;
-  onVerifyMismatchPayments: (paymentIds: string[], status: PaymentStatus) => Promise<void>;
+  onSettleMismatch: (input: SettleStatementMismatchInput) => Promise<boolean>;
   isMutating: boolean;
 }) {
   return (
@@ -94,7 +94,7 @@ export function VerifyStatementDialog({
             result={result}
             onResetResult={onResetResult}
             onConfirmMatches={onConfirmMatches}
-            onVerifyMismatchPayments={onVerifyMismatchPayments}
+            onSettleMismatch={onSettleMismatch}
             isMutating={isMutating}
           />
         )}
