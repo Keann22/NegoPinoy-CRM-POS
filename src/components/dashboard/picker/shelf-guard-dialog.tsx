@@ -22,6 +22,8 @@ interface Props {
   onFindOrders: (pieces: number) => Promise<WaitingOrder[]>;
   onGiveAway: (pieces: number) => Promise<void>;
   onClose: () => void;
+  /** Other wording for the count prompt (Find by product: a count doesn't mark Found / OS). */
+  texts?: { found: string; short: string; notReceivedButton: string; notReceivedToast: { title: string; description: string } };
 }
 
 const TYPO_CONFIRM_THRESHOLD = 50;
@@ -31,7 +33,7 @@ const TYPO_CONFIRM_THRESHOLD = 50;
  * shelf should still have some, or Borrow while the shelf still has stock.
  * The count is blind: the system's number isn't shown.
  */
-export function ShelfGuardDialog({ prompt, onCount, onNotReceived, onBothEmpty, onLeaveReserved, onOverrideReserved, onFindOrders, onGiveAway, onClose }: Props) {
+export function ShelfGuardDialog({ prompt, onCount, onNotReceived, onBothEmpty, onLeaveReserved, onOverrideReserved, onFindOrders, onGiveAway, onClose, texts }: Props) {
   const { toast } = useToast();
   const [count, setCount] = useState('');
   const [confirmCount, setConfirmCount] = useState<number | null>(null);
@@ -69,7 +71,7 @@ export function ShelfGuardDialog({ prompt, onCount, onNotReceived, onBothEmpty, 
       if (outcome === 'reserved') return; // the "reserved for a replacement" dialog takes over
       toast({
         title: 'Count saved',
-        description: outcome === 'found' ? 'Marked Found.' : 'Not enough on the shelf: the rest is marked OS.',
+        description: outcome === 'found' ? texts?.found ?? 'Marked Found.' : texts?.short ?? 'Not enough on the shelf: the rest is marked OS.',
       });
     });
   };
@@ -149,8 +151,8 @@ export function ShelfGuardDialog({ prompt, onCount, onNotReceived, onBothEmpty, 
                 )}
               </div>
               <Button variant="outline" className="w-full justify-start h-auto py-2 text-left whitespace-normal" disabled={saving}
-                onClick={() => { onNotReceived(); toast({ title: 'Marked OS', description: 'Note it on Receiving ("Arrived but not on the list?") and message the owners to record the purchase.' }); }}>
-                From a new delivery that isn&apos;t received yet → mark OS
+                onClick={() => { onNotReceived(); toast(texts?.notReceivedToast ?? { title: 'Marked OS', description: 'Note it on Receiving ("Arrived but not on the list?") and message the owners to record the purchase.' }); }}>
+                {texts?.notReceivedButton ?? <>From a new delivery that isn&apos;t received yet → mark OS</>}
               </Button>
               <Button variant="ghost" className="w-full justify-start" disabled={saving} onClick={onClose}>
                 Not sure: let me check the item again (size, color)

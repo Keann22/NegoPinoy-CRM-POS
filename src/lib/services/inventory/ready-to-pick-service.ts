@@ -1,41 +1,18 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { fetchAllPages, layawayItemsPaid } from '../procurement-demand-service';
+import { fetchAllPages } from '../procurement-demand-service';
 import { getUnpickedQtyMap, shelfNumberOf } from './shelf-stock-service';
 import { getDeferredPicks, getOpenPickSkips } from '../shipping/pick-skip-service';
 import { PICK_SKIP_REASONS } from '@/types/pick-skips.types';
 import { allocateShelfUnits, coverageOrderCompare, type CoverageOrder } from '@/lib/priority/shelf-coverage';
 import { cleanProductImages, resolveProductImages } from '@/lib/product-images';
+import { isEligibleOrder, isOrderPaid, paidRatioOf, parseRecipe } from '@/lib/inventory/pick-eligibility';
 import type { ReadyToPickItem, ReadyToPickMissing, ReadyToPickOrder, ReadyToPickParked, ReadyToPickResponse } from '@/types/ready-to-pick.types';
 
-const MIN_LAYAWAY_PAID_RATIO = 0.9;
 const CHUNK = 200;
-
-type RecipeComp = { componentId: string; qtyPerBundle: number };
-
-function parseRecipe(recipe: unknown): RecipeComp[] {
-  if (!Array.isArray(recipe)) return [];
-  return recipe
-    .map((c: any) => ({
-      componentId: String(c?.productId || c?.component_id || ''),
-      qtyPerBundle: Math.max(1, Number(c?.quantity) || 1),
-    }))
-    .filter((c) => c.componentId.length > 0);
-}
 
 function productLabel(p: { name?: string | null; variant_name?: string | null } | undefined): string {
   if (!p?.name) return 'Unknown item';
   return p.variant_name && !p.name.includes(p.variant_name) ? `${p.name} [${p.variant_name}]` : p.name;
-}
-
-function paidRatioOf(o: any): number {
-  const total = Number(o.total_amount || 0);
-  if (total <= 0) return 0;
-  return Number(o.amount_paid || 0) / total;
-}
-
-function isOrderPaid(o: any): boolean {
-  if (o.balance_due != null && Number(o.balance_due) < 1) return true;
-  return o.payment_method === 'Lay-away' && layawayItemsPaid(o);
 }
 
 interface ParkableOrder {
@@ -78,12 +55,6 @@ async function parkOrders<T extends ParkableOrder>(supabase: SupabaseClient, ord
   }
   shipLater.sort((a, b) => String(a.shipOn).localeCompare(String(b.shipOn)));
   return { keep, shipLater, askedSales };
-}
-
-function isEligibleOrder(o: any): boolean {
-  if (o.payment_method !== 'Lay-away') return true;
-  if (isOrderPaid(o)) return true;
-  return paidRatioOf(o) >= MIN_LAYAWAY_PAID_RATIO;
 }
 
 async function fetchInChunks<T>(ids: string[], run: (chunk: string[]) => Promise<T[]>): Promise<T[]> {

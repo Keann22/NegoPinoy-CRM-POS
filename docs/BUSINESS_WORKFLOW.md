@@ -1173,6 +1173,38 @@ How it works (built 2026-11-20):
 - **Free to sell still counts ship-later orders** (it comes from `stock_level`,
   which orders lower when they're made). Not changed yet.
 
+## Find by product: finish orders from a phone (owner, 2026-12-12; built 2026-12-12)
+
+- **Why:** picking lived on paper in Tess's piles (1 / 2 / 3 / 4+ items), so helpers couldn't
+  jump in, and the room is overflowing. Anyone holding an item (owners, Jas, helpers) can
+  look it up on the Picker page (**Find by product**, under Scan Order) and finish the orders
+  it completes.
+- **Only taps that finish an order.** One tap (**Finish**) when the item is a Processing
+  order's only line, or a Picked (with issue) order's only missing item. Everything else is
+  **Open in Picker** (the normal Picker). No partial picks on Processing orders: Edit Order,
+  Merge and Split lose or refuse them, and loose picked pieces get lost in the room.
+- **Order of the list:** Send today (2 PM pickup) first, then OK to ship / Urgent, then paid,
+  then oldest. Ready to Pick / Priority List shelf sharing is unchanged (paid, then oldest).
+- **Not ready yet** (collapsed, with the reason): lay-away under 90% paid (items not paid),
+  ship-on-a-date hold until 3 days before, unanswered Don't pick yet, Pending Payment,
+  Waiting for Stock, On-Hold status. Other holds (ship with other orders, waiting for payment,
+  adding more) stay pickable with an "On hold" tag (pack it while it waits).
+- **The shelf number is a hint, not a gate (owner: physical stock vs the system is ~60%
+  right).** Orders show even at shelf 0. When the shelf number is short, Finish asks for the
+  **blind 3C count** (same as the Picker's Found, saves at once); a delivery waiting on
+  Receiving is asked about first ("from a delivery not received yet?" → stop, receive it first).
+  Replacement reservations block as in the Picker (owners can override with a reason).
+- **Who:** inventory staff, owners and admins; not sales.
+- **The pieces go with the printed form to packing.** Never printed → **Print form** right
+  away (the packer scans its QR; no "Reprint" banner, and "Yes, it printed" marks it printed);
+  a list "Finished on a phone, form not printed yet" stays until it is. Already printed → pull
+  its form from the pile.
+- **Two people, one order:** the database refuses a Finish if the order changed since the list
+  loaded (status, lines, qty, missing items), and the Picker's Submit refuses if the order
+  was picked meanwhile ("picked on another phone").
+- Owners test it first for a few days, then Jas and the helpers. Plan and checks:
+  docs/handover/2026-12-12_picker_by_product_phase1_plan.md.
+
 ## Ready to pack means the shelf has it (owner, 2026-11-26; built 2026-11-26)
 
 - Found 2026-11-26: the Priority List's **Ready to pack** had 180 orders, but 60 of

@@ -15,20 +15,8 @@ import { ReportDamagedDialog } from '@/components/dashboard/supplier-returns/rep
 import { ShelfGuardDialog } from '@/components/dashboard/picker/shelf-guard-dialog';
 import { useShelfGuard } from '@/hooks/picker/useShelfGuard';
 import { OrderTasksList } from '@/components/dashboard/tasks/order-tasks-list';
-
-function formatMemoryAge(dateStr?: string): string {
-  if (!dateStr) return '';
-  const diffMs = Date.now() - new Date(dateStr).getTime();
-  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-  const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
-  if (diffDays === 0) {
-    if (diffHours <= 1) return 'earlier today';
-    return `${diffHours} hours ago`;
-  }
-  if (diffDays === 1) return 'yesterday';
-  if (diffDays < 7) return `${diffDays} days ago`;
-  return new Date(dateStr).toLocaleDateString('en-PH', { month: 'short', day: 'numeric' });
-}
+import { PickerByProductPanel } from '@/components/dashboard/picker/picker-by-product-panel';
+import { formatMemoryAge } from '@/lib/picker/format-memory-age';
 
 export default function PickerApp() {
   const {
@@ -52,7 +40,8 @@ export default function PickerApp() {
     unmarkedRows,
     handleQtyDraftChange,
     commitOutOfStockQty,
-    handleSubmitPicking
+    handleSubmitPicking,
+    openOrder
   } = usePicker();
 
   const allRows = pickGroups.flatMap((g) => g.rows);
@@ -132,6 +121,9 @@ export default function PickerApp() {
           </CardContent>
         </Card>
       )}
+
+      {/* Holding an item: find it and finish the orders it completes (owner, 2026-12-12). */}
+      {!scanning && !scannedOrderId && !loading && <PickerByProductPanel onOpenOrder={(id) => { void openOrder(id); }} />}
 
       {scanning && (
         <Card className="max-w-md mx-auto w-full">

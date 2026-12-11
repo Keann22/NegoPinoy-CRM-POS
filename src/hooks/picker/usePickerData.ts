@@ -271,12 +271,21 @@ export function usePickerData(
       const hasIssues = flaggedRows.length > 0;
       const newStatus = hasIssues ? 'Picked (with issue)' : 'Picked';
 
-      const { error: orderError } = await supabase
-        .from('orders')
-        .update({ status: newStatus })
-        .eq('id', scannedOrderId);
+      // Only if the order is still as it was when opened: another phone may have finished
+      // it (Find by product) or someone else submitted it meanwhile (2026-12-12).
+      let statusUpdate = supabase.from('orders').update({ status: newStatus }).eq('id', scannedOrderId);
+      if (orderDetails?.status) statusUpdate = statusUpdate.eq('status', orderDetails.status);
+      const { data: updatedRows, error: orderError } = await statusUpdate.select('id');
 
       if (orderError) throw orderError;
+      if (!updatedRows || updatedRows.length === 0) {
+        toast({
+          title: 'This order was just picked on another phone',
+          description: 'Nothing was saved. Reload the order and check what is left.',
+          variant: 'destructive',
+        });
+        return;
+      }
 
       await handleStockStatusTransition(supabase, scannedOrderId, orderDetails?.status, newStatus);
 

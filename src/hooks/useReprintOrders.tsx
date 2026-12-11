@@ -32,6 +32,8 @@ type Job = {
   orders: Order[];
   changes: Record<string, OrderItemChange[]>;
   compact: boolean;
+  /** The order's first print (e.g. finished on a phone): no "Reprint" banner. */
+  firstPrint: boolean;
   confirmClear?: ReprintConfirmClear;
 };
 
@@ -54,7 +56,7 @@ export function useReprintOrders() {
     async (
       orderIds: string[],
       changes: Record<string, OrderItemChange[]> = {},
-      options: { compact?: boolean; confirmClear?: ReprintConfirmClear } = {}
+      options: { compact?: boolean; firstPrint?: boolean; confirmClear?: ReprintConfirmClear } = {}
     ) => {
       if (!supabase || orderIds.length === 0) return false;
       setBusy(true);
@@ -65,6 +67,7 @@ export function useReprintOrders() {
           orders,
           changes,
           compact: Boolean(options.compact),
+          firstPrint: Boolean(options.firstPrint),
           confirmClear: options.confirmClear,
         });
         return true;
@@ -123,7 +126,7 @@ export function useReprintOrders() {
           <div id="reprint-area" className="font-sans text-sm text-black bg-white">
             {job.orders.map((order, idx) => (
               <div key={order.id} className={job.compact ? 'mb-2.5 break-inside-avoid' : 'mb-4 break-inside-avoid'}>
-                <OrderFormPrint order={order} reprint={{ changes: job.changes[order.id] }} compact={job.compact} />
+                <OrderFormPrint order={order} reprint={job.firstPrint ? undefined : { changes: job.changes[order.id] }} compact={job.compact} />
                 {idx < job.orders.length - 1 && (
                   <div className={job.compact ? 'mt-2.5 border-b-2 border-dashed border-gray-600 w-full' : 'mt-4 border-b-[3px] border-dashed border-gray-600 w-full'} />
                 )}

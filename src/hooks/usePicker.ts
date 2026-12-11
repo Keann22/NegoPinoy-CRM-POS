@@ -79,6 +79,8 @@ export function usePicker() {
     unmarkedRows,
     handleQtyDraftChange,
     commitOutOfStockQty,
-    handleSubmitPicking
+    handleSubmitPicking,
+    // Opens an order as if its QR was scanned (Find by product → Open in Picker).
+    openOrder: handleScanSuccess
   };
 }
