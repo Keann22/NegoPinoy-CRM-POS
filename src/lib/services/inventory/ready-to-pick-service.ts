@@ -1,33 +1,41 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { fetchAllPages } from '../procurement-demand-service';
 import { getUnpickedQtyMap, shelfNumberOf } from './shelf-stock-service';
 import { getDeferredPicks, getOpenPickSkips } from '../shipping/pick-skip-service';
-import { PICK_SKIP_REASONS } from '@/types/pick-skips.types';
+import { getShipContexts } from '../order-ship-context-service';
 import { allocateShelfUnits, coverageOrderCompare, type CoverageOrder } from '@/lib/priority/shelf-coverage';
-import { cleanProductImages, resolveProductImages } from '@/lib/product-images';
+import { resolveProductImages } from '@/lib/product-images';
 import { isEligibleOrder, isOrderPaid, paidRatioOf, parseRecipe } from '@/lib/inventory/pick-eligibility';
-import type { ReadyToPickItem, ReadyToPickMissing, ReadyToPickOrder, ReadyToPickParked, ReadyToPickResponse } from '@/types/ready-to-pick.types';
-
-const CHUNK = 200;
+import { compareReadyToPickPriority } from '@/lib/inventory/ready-to-pick-priority';
+import { phtDate } from '@/lib/priority/priority-rules';
+import { groupBy, loadEvents, summarizeEvents } from '../priority-list-helpers';
+import {
+  fetchOkToShipAnswers,
+  fetchOpenOrderIssues,
+  fetchOrderItemsForOrders,
+  fetchProductsWithComponentsAndParents,
+  fetchReadyPickOrders,
+  type ReadyOrderRow,
+} from './ready-to-pick-queries';
+import { SHIP_HOLD_KINDS } from '@/types/ship-holds.types';
+import type {
+  ReadyToPickItem,
+  ReadyToPickMissing,
+  ReadyToPickOrder,
+  ReadyToPickParked,
+  ReadyToPickResponse,
+} from '@/types/ready-to-pick.types';
 
 function productLabel(p: { name?: string | null; variant_name?: string | null } | undefined): string {
   if (!p?.name) return 'Unknown item';
   return p.variant_name && !p.name.includes(p.variant_name) ? `${p.name} [${p.variant_name}]` : p.name;
 }
 
-interface ParkableOrder {
-  id: string;
-  status: string;
-  sales_person_name: string | null;
-  customers?: { full_name: string | null } | { full_name: string | null }[] | null;
-}
-
-function customerNameOf(o: Pick<ParkableOrder, 'customers'>): string {
+function customerNameOf(o: Pick<ReadyOrderRow, 'customers'>): string {
   const customer = Array.isArray(o.customers) ? o.customers[0] : o.customers;
   return String(customer?.full_name || 'Unknown').replace(/\s+/g, ' ').trim();
 }
 
-function parkedBase(o: ParkableOrder): Omit<ReadyToPickParked, 'note'> {
+function parkedBase(o: ReadyOrderRow): Omit<ReadyToPickParked, 'note'> {
   return {
     id: String(o.id),
     orderNo: String(o.id).slice(0, 7).toUpperCase(),
@@ -41,11 +49,11 @@ function parkedBase(o: ParkableOrder): Omit<ReadyToPickParked, 'note'> {
  * Orders left off the list for now (owner, 2026-11-25): a "ship on a date" hold
  * that's too early to pick, or a "Hindi pa ipi-pick" question sales hasn't answered.
  */
-async function parkOrders<T extends ParkableOrder>(supabase: SupabaseClient, orders: T[]) {
+async function parkOrders(supabase: SupabaseClient, orders: ReadyOrderRow[]) {
   const [deferred, skips] = await Promise.all([getDeferredPicks(supabase), getOpenPickSkips(supabase)]);
   const shipLater: ReadyToPickParked[] = [];
   const askedSales: ReadyToPickParked[] = [];
-  const keep: T[] = [];
+  const keep: ReadyOrderRow[] = [];
   for (const o of orders) {
     const d = deferred.get(String(o.id));
     const q = skips.get(String(o.id));
@@ -57,13 +65,7 @@ async function parkOrders<T extends ParkableOrder>(supabase: SupabaseClient, ord
   return { keep, shipLater, askedSales };
 }
 
-async function fetchInChunks<T>(ids: string[], run: (chunk: string[]) => Promise<T[]>): Promise<T[]> {
-  const out: T[] = [];
-  for (let i = 0; i < ids.length; i += CHUNK) {
-    out.push(...(await run(ids.slice(i, i + CHUNK))));
-  }
-  return out;
-}
+import { PICK_SKIP_REASONS } from '@/types/pick-skips.types';
 
 /**
  * Live list of Picked (with issue) and Processing orders that can truly be
@@ -81,75 +83,60 @@ async function fetchInChunks<T>(ids: string[], run: (chunk: string[]) => Promise
  * - Never includes supplier names or cost prices (safe for staff screens).
  */
 export async function getReadyToPickOrders(supabase: SupabaseClient): Promise<ReadyToPickResponse> {
-  const orders = await fetchAllPages<any>((from, to) =>
-    supabase
-      .from('orders')
-      .select('id, status, order_date, created_at, payment_method, total_amount, subtotal, total_discount, amount_paid, balance_due, sales_person_name, notes, customers(full_name)')
-      .in('status', ['Picked (with issue)', 'Processing'])
-      .order('id')
-      .range(from, to)
-  );
+  const orders = await fetchReadyPickOrders(supabase);
 
   const parked = await parkOrders(supabase, orders.filter(isEligibleOrder));
   const { shipLater, askedSales } = parked;
   const eligible = parked.keep;
-  const empty: ReadyToPickResponse = { generatedAt: new Date().toISOString(), pickedWithIssue: [], pickedWithIssuePartial: [], processing: [], contendedCount: 0, shipLater, askedSales };
+  const empty: ReadyToPickResponse = {
+    generatedAt: new Date().toISOString(),
+    pickedWithIssue: [],
+    pickedWithIssuePartial: [],
+    processing: [],
+    contendedCount: 0,
+    shipLater,
+    askedSales,
+  };
   if (eligible.length === 0) return empty;
 
-  const pwiIds = eligible.filter((o) => o.status === 'Picked (with issue)').map((o) => o.id as string);
-  const procIds = eligible.filter((o) => o.status === 'Processing').map((o) => o.id as string);
+  const eligibleIds = eligible.map((o) => String(o.id));
+  const pwiIds = eligible.filter((o) => o.status === 'Picked (with issue)').map((o) => o.id);
+  const procIds = eligible.filter((o) => o.status === 'Processing').map((o) => o.id);
 
-  const [openIssues, procLines] = await Promise.all([
-    fetchInChunks(pwiIds, (chunk) =>
-      fetchAllPages<any>((from, to) =>
-        supabase
-          .from('order_issues')
-          .select('id, order_id, product_id, out_of_stock_qty')
-          .eq('status', 'open')
-          .not('product_id', 'is', null)
-          .in('order_id', chunk)
-          .order('id')
-          .range(from, to)
-      )
-    ),
-    fetchInChunks(procIds, (chunk) =>
-      fetchAllPages<any>((from, to) =>
-        supabase
-          .from('order_items')
-          .select('id, order_id, product_id, quantity, is_packed')
-          .in('order_id', chunk)
-          .order('id')
-          .range(from, to)
-      )
-    ),
+  const [openIssues, procLines, eventsResult, okAnswers, shipContexts] = await Promise.all([
+    fetchOpenOrderIssues(supabase, pwiIds),
+    fetchOrderItemsForOrders(supabase, procIds),
+    loadEvents(supabase, eligibleIds),
+    fetchOkToShipAnswers(supabase, eligibleIds),
+    getShipContexts(supabase, eligibleIds),
   ]);
+
+  const now = new Date();
+  const todayPht = phtDate(now);
+  const eventsByOrder = groupBy(eventsResult.rows, (e) => e.order_id);
+  const okToShipByOrder = new Map<string, { byName: string | null; at: string }>();
+  for (const a of okAnswers) {
+    const prev = okToShipByOrder.get(a.order_id);
+    if (!prev || prev.at < a.done_at) {
+      okToShipByOrder.set(a.order_id, { byName: a.done_by_name || null, at: a.done_at });
+    }
+  }
 
   // Picked (with issue) orders with no open order_issues: check their unpacked order_items instead.
   const pwiWithIssues = new Set(openIssues.map((i) => String(i.order_id)));
   const pwiNoIssueIds = pwiIds.filter((id) => !pwiWithIssues.has(id));
-  const pwiFallbackLines = pwiNoIssueIds.length > 0
-    ? await fetchInChunks(pwiNoIssueIds, (chunk) =>
-        fetchAllPages<any>((from, to) =>
-          supabase
-            .from('order_items')
-            .select('id, order_id, product_id, quantity, is_packed')
-            .in('order_id', chunk)
-            .order('id')
-            .range(from, to)
-        )
-      )
-    : [];
+  const pwiFallbackLines = pwiNoIssueIds.length > 0 ? await fetchOrderItemsForOrders(supabase, pwiNoIssueIds) : [];
 
   // Deduplicate open issues per order + product (same rule as shelf-stock-service).
   const maxIssueByKey = new Map<string, { orderId: string; productId: string; qty: number }>();
   for (const i of openIssues) {
+    if (!i.product_id) continue;
     const key = `${i.order_id}::${i.product_id}`;
     const qty = Math.max(1, Number(i.out_of_stock_qty) || 1);
     const cur = maxIssueByKey.get(key);
     if (!cur || qty > cur.qty) maxIssueByKey.set(key, { orderId: String(i.order_id), productId: String(i.product_id), qty });
   }
 
-  // Raw needed lines per order before bundle expansion.
   const rawByOrder = new Map<string, { productId: string; qty: number }[]>();
   const addRaw = (orderId: string, productId: string | null, qty: number) => {
     if (!productId || qty <= 0) return;
@@ -169,61 +156,7 @@ export async function getReadyToPickOrders(supabase: SupabaseClient): Promise<Re
   );
   if (initialProductIds.length === 0) return empty;
 
-  const initialProducts = await fetchInChunks(initialProductIds, (chunk) =>
-    fetchAllPages<any>((from, to) =>
-      supabase
-        .from('products')
-        .select('id, name, variant_name, shelf_stock, stock_level, shelf_location, assembly_recipe, images, parent_id')
-        .in('id', chunk)
-        .order('id')
-        .range(from, to)
-    )
-  );
-
-  const productMap = new Map<string, any>(initialProducts.map((p) => [String(p.id), p]));
-  const missingCompIds = new Set<string>();
-  for (const p of initialProducts) {
-    for (const c of parseRecipe(p.assembly_recipe)) {
-      if (!productMap.has(c.componentId)) missingCompIds.add(c.componentId);
-    }
-  }
-  if (missingCompIds.size > 0) {
-    const compProducts = await fetchInChunks(Array.from(missingCompIds), (chunk) =>
-      fetchAllPages<any>((from, to) =>
-        supabase
-          .from('products')
-          .select('id, name, variant_name, shelf_stock, stock_level, shelf_location, assembly_recipe, images, parent_id')
-          .in('id', chunk)
-          .order('id')
-          .range(from, to)
-      )
-    );
-    compProducts.forEach((p) => productMap.set(String(p.id), p));
-  }
-
-  // Fetch parent images for variants that don't have their own photos.
-  const missingParentIds = new Set<string>();
-  for (const p of productMap.values()) {
-    if (cleanProductImages(p.images).length === 0 && p.parent_id && !productMap.has(String(p.parent_id))) {
-      missingParentIds.add(String(p.parent_id));
-    }
-  }
-  const parentImagesMap = new Map<string, string[]>();
-  if (missingParentIds.size > 0) {
-    const parentProducts = await fetchInChunks(Array.from(missingParentIds), (chunk) =>
-      fetchAllPages<any>((from, to) =>
-        supabase
-          .from('products')
-          .select('id, images')
-          .in('id', chunk)
-          .order('id')
-          .range(from, to)
-      )
-    );
-    for (const parent of parentProducts) {
-      parentImagesMap.set(String(parent.id), cleanProductImages(parent.images));
-    }
-  }
+  const { productMap, parentImagesMap } = await fetchProductsWithComponentsAndParents(supabase, initialProductIds);
 
   const imagesOf = (productId: string): string[] => {
     const p = productMap.get(productId);
@@ -247,15 +180,12 @@ export async function getReadyToPickOrders(supabase: SupabaseClient): Promise<Re
     return shelfNumberOf(p, unpickedMap.get(productId) || 0);
   };
 
-  // Shelf shared out paid first, then oldest (allocateShelfUnits). An order not
-  // picked yet takes pieces only if the shelf covers all of it. A Picked (with
-  // issue) order's OS items are each covered on their own (owner, 2026-12-04):
-  // the ones on the shelf can be re-picked now while the rest wait.
   const expand = (productId: string, qty: number, into: Map<string, number>) => {
     const recipe = parseRecipe(productMap.get(productId)?.assembly_recipe);
     if (recipe.length > 0) recipe.forEach((c) => into.set(c.componentId, (into.get(c.componentId) || 0) + qty * c.qtyPerBundle));
     else into.set(productId, (into.get(productId) || 0) + qty);
   };
+
   const orderById = new Map(eligible.map((o) => [String(o.id), o]));
   const coverage: CoverageOrder[] = [];
   const unitsByOrder = new Map<string, { productId: string; qty: number; needs: Map<string, number> }[]>();
@@ -301,21 +231,41 @@ export async function getReadyToPickOrders(supabase: SupabaseClient): Promise<Re
       })
       .sort((a, b) => a.name.localeCompare(b.name));
 
-  const cardOf = (o: (typeof eligible)[number], items: ReadyToPickItem[], stillMissing?: ReadyToPickMissing[]): ReadyToPickOrder => ({
-    id: String(o.id),
-    orderNo: String(o.id).slice(0, 7).toUpperCase(),
-    status: o.status,
-    orderDate: String(o.order_date || o.created_at),
-    customerName: customerNameOf(o),
-    paymentMethod: String(o.payment_method || ''),
-    isPaid: isOrderPaid(o),
-    paidPercent: Math.min(100, Math.round(paidRatioOf(o) * 100)),
-    salesPersonName: o.sales_person_name ? String(o.sales_person_name) : null,
-    notes: o.notes ? String(o.notes).trim() || null : null,
-    noOpenIssue: o.status === 'Picked (with issue)' && !pwiWithIssues.has(String(o.id)),
-    items,
-    ...(stillMissing ? { stillMissing, osItemCount: (unitsByOrder.get(String(o.id)) || []).length } : {}),
-  });
+  const cardOf = (o: ReadyOrderRow, items: ReadyToPickItem[], stillMissing?: ReadyToPickMissing[]): ReadyToPickOrder => {
+    const id = String(o.id);
+    const ev = summarizeEvents(eventsByOrder.get(id) || [], now);
+    const h = shipContexts.get(id)?.hold ?? null;
+    return {
+      id,
+      orderNo: id.slice(0, 7).toUpperCase(),
+      status: o.status as ReadyToPickOrder['status'],
+      orderDate: String(o.order_date || o.created_at),
+      customerName: customerNameOf(o),
+      paymentMethod: String(o.payment_method || ''),
+      isPaid: isOrderPaid(o),
+      paidPercent: Math.min(100, Math.round(paidRatioOf(o) * 100)),
+      salesPersonName: o.sales_person_name ? String(o.sales_person_name) : null,
+      notes: o.notes ? String(o.notes).trim() || null : null,
+      noOpenIssue: o.status === 'Picked (with issue)' && !pwiWithIssues.has(id),
+      isPrinted: Boolean(o.is_printed),
+      sendToday: ev.sendToday && ev.sendToday.date <= todayPht ? ev.sendToday : null,
+      sendTomorrow: ev.sendToday && ev.sendToday.date > todayPht ? ev.sendToday : null,
+      urgent: ev.urgent,
+      reserved: ev.reserved,
+      okToShip: okToShipByOrder.get(id) ?? null,
+      shipHold: h
+        ? {
+            reason: h.reason,
+            bus: h.bus,
+            kindLabel: h.detail ? SHIP_HOLD_KINDS[h.detail.kind].label : null,
+            checkOn: h.detail?.checkOn ?? null,
+          }
+        : null,
+      followUps: ev.followUps,
+      items,
+      ...(stillMissing ? { stillMissing, osItemCount: (unitsByOrder.get(id) || []).length } : {}),
+    };
+  };
 
   const fillable: ReadyToPickOrder[] = [];
   const partial: ReadyToPickOrder[] = [];
@@ -345,15 +295,14 @@ export async function getReadyToPickOrders(supabase: SupabaseClient): Promise<Re
       partial.push(cardOf(o, toItems(pickNow), stillMissing));
       continue;
     }
-    // Every piece is on the shelf, but paid/older orders get them first.
     if (Array.from(c.needs.entries()).every(([id, qty]) => shelfOf(id) >= qty)) contendedCount += 1;
   }
 
   return {
-    generatedAt: new Date().toISOString(),
-    pickedWithIssue: fillable.filter((o) => o.status === 'Picked (with issue)'),
-    pickedWithIssuePartial: partial,
-    processing: fillable.filter((o) => o.status === 'Processing'),
+    generatedAt: now.toISOString(),
+    pickedWithIssue: fillable.filter((o) => o.status === 'Picked (with issue)').sort(compareReadyToPickPriority),
+    pickedWithIssuePartial: partial.sort(compareReadyToPickPriority),
+    processing: fillable.filter((o) => o.status === 'Processing').sort(compareReadyToPickPriority),
     contendedCount,
     shipLater,
     askedSales,

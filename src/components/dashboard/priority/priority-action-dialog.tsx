@@ -17,7 +17,7 @@ import {
 export type PriorityAction = 'followup' | 'hold' | 'send_today' | 'block' | 'urgent' | 'reserve';
 
 interface Props {
-  row: PriorityRow | null;
+  row: Pick<PriorityRow, 'id' | 'customerName'> | null;
   action: PriorityAction | null;
   /** Admin / jas: may put a mark on today's list after the cutoff. */
   canOverride?: boolean;
@@ -118,8 +118,8 @@ export function PriorityActionDialog({ row, action, canOverride = false, onClose
       toast({ title });
       onSaved();
       onClose();
-    } catch (error: any) {
-      toast({ variant: 'destructive', title: 'Could not save', description: error.message });
+    } catch (error: unknown) {
+      toast({ variant: 'destructive', title: 'Could not save', description: error instanceof Error ? error.message : String(error) });
     } finally {
       setIsSaving(false);
     }

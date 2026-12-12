@@ -19,6 +19,14 @@ export interface ReadyToPickOrder {
   salesPersonName: string | null;
   notes: string | null;
   noOpenIssue: boolean;
+  isPrinted: boolean;
+  sendToday: { date: string; note: string | null; byName: string | null; at: string } | null;
+  sendTomorrow: { date: string; note: string | null; byName: string | null; at: string } | null;
+  urgent: { note: string | null; byName: string | null; at: string } | null;
+  reserved: { note: string | null; byName: string | null; at: string } | null;
+  okToShip: { byName: string | null; at: string } | null;
+  shipHold: { reason: string; bus: boolean; kindLabel: string | null; checkOn: string | null } | null;
+  followUps: number;
   /** What to pick now (sets split into their parts). */
   items: ReadyToPickItem[];
   /** Picked (with issue), only part on the shelf: OS items still missing (not picked now). */

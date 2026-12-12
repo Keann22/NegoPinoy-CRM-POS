@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { Printer, RefreshCw, Search } from 'lucide-react';
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -12,7 +13,9 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/hooks/use-toast';
+import { useReadyToPick } from '@/hooks/useReadyToPick';
 import { useUserProfile } from '@/hooks/useUserProfile';
+import { isRushPickOrder } from '@/lib/inventory/ready-to-pick-priority';
 import { JAS_EMAILS, LAYER_LABELS, OWNER_LABELS, layerOf, type MissingItem, type PriorityGroup, type PriorityOwner, type PriorityRow } from '@/lib/priority/priority-rules';
 import { PriorityRowCard, type RowAction } from '@/components/dashboard/priority/priority-row-card';
 import { PriorityPrintList } from '@/components/dashboard/priority/priority-print-list';
@@ -22,35 +25,34 @@ import { OsDecisionDialog } from '@/components/dashboard/priority/os-decision-di
 import { PriorityNoteDialog } from '@/components/dashboard/priority/priority-note-dialog';
 import { CarryOverList } from '@/components/dashboard/priority/carryover-list';
 import { ReturnsToActList } from '@/components/dashboard/priority/returns-to-act-list';
+import { ReadyToPickList } from '@/components/dashboard/tasks/ready-to-pick-list';
+import type { ReadyToPickPriorityAction } from '@/components/dashboard/tasks/ready-to-pick-priority-actions';
 import { ShipHoldDialog } from '@/components/dashboard/ship-holds/ship-hold-dialog';
 import { SHIP_HOLDS_CHANGED_EVENT, releaseShipHold } from '@/hooks/useShipHolds';
-
-type Tab = PriorityGroup | 'to_follow' | 'returns';
-const RETURNS_HINT = 'Customer returns waiting on someone: owners decide, the warehouse checks parcels, replacements and refunds get done. Tap one to open the Returns page.';
-const TO_FOLLOW_HINT = 'Items customers are still owed from an earlier order. Add them when the customer orders again (the New Order form reminds you).';
-
-const STATUS_ORDER = [
-  'Processing',
-  'Pending Payment',
-  'Waiting for Stock',
-  'Picked',
-  'Picked (with issue)',
-  'Photo',
-  'Packed',
-  'For Shipping',
-  'On-Hold',
-];
-
-const GROUPS: { key: PriorityGroup; label: string; hint: string }[] = [
-  { key: 'send_today', label: 'Send today', hint: "Must be booked for the 2 PM pickup (done = moved to For Pick-up by the SPX upload). If one can't go, tap \"Can't send today\" so sales knows why." },
-  { key: 'ready', label: 'Ready to pack', hint: 'Paid (or COD / installment) and every item is picked or on the shelf (shared out paid first, then oldest) — pick, pack and book.' },
-  { key: 'waiting', label: 'Waiting for items', hint: 'Something is OS or not on the shelf. The owner shows who has to move next: sales decides, the buyer buys, or it is on the way.' },
-  { key: 'prep', label: 'Prep now', hint: 'Lay-aways 80%+ paid. Check stock now so nothing is missing when the last payment comes in.' },
-  { key: 'stale', label: 'No activity 30d+', hint: 'Nobody has touched these in 30+ days. Sales: confirm with the customer if we still send it, or cancel the order.' },
-  { key: 'hold', label: 'On hold', hint: 'Customer asked to wait, the order is On-Hold, or it is packed but sales marked it not for shipping yet (Packed Orders → Waiting to be Shipped, or marked for bus). Dated holds come back on their date; not-for-shipping ones leave when the order is verified for shipping.' },
-];
+import type { ReadyToPickOrder } from '@/types/ready-to-pick.types';
+import {
+  isValidPriorityTab,
+  PRIORITY_GROUPS,
+  RETURNS_HINT,
+  STATUS_ORDER,
+  TO_FOLLOW_HINT,
+  type PriorityTab,
+} from '@/components/dashboard/priority/priority-tabs-config';
 
 export default function PriorityListPage() {
+  return (
+    <Suspense fallback={<div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-32 w-full" />)}</div>}>
+      <PriorityListContent />
+    </Suspense>
+  );
+}
+
+function PriorityListContent() {
+  const searchParams = useSearchParams();
+  const initialTabParam = searchParams.get('tab');
+  const validTabParam = isValidPriorityTab(initialTabParam) ? initialTabParam : null;
+  const hasExplicitTabRef = useRef(Boolean(validTabParam));
+
   const { toast } = useToast();
   const { userProfile } = useUserProfile();
   const roles = (userProfile?.roles || []).map((r) => String(r).toLowerCase());
@@ -59,10 +61,11 @@ export default function PriorityListPage() {
   const canMark = isAdmin || isJas || roles.includes('sales');
   const canBlock = isAdmin || roles.includes('inventory');
 
+  const readyToPick = useReadyToPick(true);
   const [rows, setRows] = useState<PriorityRow[]>([]);
   const [eventsReady, setEventsReady] = useState(true);
   const [isLoading, setIsLoading] = useState(true);
-  const [group, setGroup] = useState<Tab>('ready');
+  const [group, setGroup] = useState<PriorityTab>(validTabParam ?? 'ready');
   const [toFollowCount, setToFollowCount] = useState<number | null>(null);
   const [returnsCount, setReturnsCount] = useState<{ total: number; late: number } | null>(null);
   const onReturnsCount = useCallback((total: number, late: number) => setReturnsCount({ total, late }), []);
@@ -76,9 +79,16 @@ export default function PriorityListPage() {
   const [urgentOnly, setUrgentOnly] = useState(false);
   const [okOnly, setOkOnly] = useState(false);
   const [search, setSearch] = useState('');
-  const [dialog, setDialog] = useState<{ row: PriorityRow; action: PriorityAction } | null>(null);
+  const [dialog, setDialog] = useState<{ row: Pick<PriorityRow, 'id' | 'customerName'>; action: PriorityAction } | null>(null);
   const [shipHoldOrderId, setShipHoldOrderId] = useState<string | null>(null);
   const loadedOnce = useRef(false);
+
+  useEffect(() => {
+    if (validTabParam) {
+      hasExplicitTabRef.current = true;
+      setGroup(validTabParam);
+    }
+  }, [validTabParam]);
 
   const load = useCallback(async () => {
     setIsLoading(true);
@@ -90,21 +100,31 @@ export default function PriorityListPage() {
       setEventsReady(data.eventsReady);
       if (!loadedOnce.current) {
         loadedOnce.current = true;
-        if (data.rows.some((r: PriorityRow) => r.group === 'send_today')) setGroup('send_today');
+        if (!hasExplicitTabRef.current && data.rows.some((r: PriorityRow) => r.group === 'send_today')) setGroup('send_today');
       }
-    } catch (error: any) {
-      toast({ variant: 'destructive', title: 'Could not load the priority list', description: error.message });
+    } catch (error: unknown) {
+      toast({
+        variant: 'destructive',
+        title: 'Could not load the priority list',
+        description: error instanceof Error ? error.message : String(error),
+      });
     } finally {
       setIsLoading(false);
     }
   }, [toast]);
 
+  const reloadReadyToPick = readyToPick.reload;
+  const reloadAll = useCallback(async () => {
+    await Promise.all([load(), reloadReadyToPick()]);
+  }, [load, reloadReadyToPick]);
+
   useEffect(() => { load(); }, [load]);
   // A hold answered from the pop-up changes this list too.
   useEffect(() => {
-    window.addEventListener(SHIP_HOLDS_CHANGED_EVENT, load);
-    return () => window.removeEventListener(SHIP_HOLDS_CHANGED_EVENT, load);
-  }, [load]);
+    const onHoldsChanged = () => { void reloadAll(); };
+    window.addEventListener(SHIP_HOLDS_CHANGED_EVENT, onHoldsChanged);
+    return () => window.removeEventListener(SHIP_HOLDS_CHANGED_EVENT, onHoldsChanged);
+  }, [reloadAll]);
 
   const releaseHold = async (row: PriorityRow) => {
     const holdId = row.shipHold?.detail?.id;
@@ -118,7 +138,7 @@ export default function PriorityListPage() {
   };
 
   // One-tap actions (no dialog): remove a hold, remove a send-today mark.
-  const quickEvent = async (row: PriorityRow, kind: 'hold_cleared' | 'send_today_cancelled' | 'urgent_cleared' | 'reserve_cleared', done: string) => {
+  const quickEvent = async (row: { id: string }, kind: 'hold_cleared' | 'send_today_cancelled' | 'urgent_cleared' | 'reserve_cleared', done: string) => {
     const res = await fetch('/api/priority/events', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -127,7 +147,7 @@ export default function PriorityListPage() {
     const data = await res.json();
     if (!res.ok) return toast({ variant: 'destructive', title: 'Could not save', description: data.error });
     toast({ title: done });
-    load();
+    void reloadAll();
   };
 
   const onAction = (row: PriorityRow, action: RowAction) => {
@@ -141,20 +161,35 @@ export default function PriorityListPage() {
     setDialog({ row, action });
   };
 
+  const onReadyToPickAction = (order: ReadyToPickOrder, action: ReadyToPickPriorityAction) => {
+    if (action === 'unmark') return void quickEvent(order, 'send_today_cancelled', 'Removed from send today');
+    if (action === 'unurgent') return void quickEvent(order, 'urgent_cleared', 'No longer urgent');
+    if (action === 'unreserve') return void quickEvent(order, 'reserve_cleared', 'Reservation removed');
+    if (action === 'ship_hold') return setShipHoldOrderId(order.id);
+    setDialog({ row: { id: order.id, customerName: order.customerName }, action });
+  };
+
   // Rank is the order's place in its whole group, so everyone means the same
   // order when they say "#3", whatever filter they have on.
   const ranked = useMemo(() => {
     const byGroup = new Map<PriorityGroup, { row: PriorityRow; rank: number }[]>();
-    GROUPS.forEach((g) => byGroup.set(g.key, []));
+    PRIORITY_GROUPS.forEach((g) => byGroup.set(g.key, []));
     rows.forEach((row) => {
-      const list = byGroup.get(row.group)!;
-      list.push({ row, rank: list.length + 1 });
+      const list = byGroup.get(row.group);
+      if (list) list.push({ row, rank: list.length + 1 });
     });
     return byGroup;
   }, [rows]);
 
+  const readyToPickStats = useMemo(() => {
+    const d = readyToPick.data;
+    if (!d) return null;
+    const all = [...d.pickedWithIssue, ...(d.pickedWithIssuePartial ?? []), ...d.processing];
+    return { total: all.length, rush: all.filter(isRushPickOrder).length };
+  }, [readyToPick.data]);
+
   const tabRows = useMemo(
-    () => (group === 'to_follow' || group === 'returns' ? [] : ranked.get(group) || []),
+    () => (group === 'ready_to_pick' || group === 'to_follow' || group === 'returns' ? [] : ranked.get(group) || []),
     [ranked, group]
   );
 
@@ -196,7 +231,7 @@ export default function PriorityListPage() {
 
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase().replace(/^#/, '');
-    if (group === 'to_follow' || group === 'returns') return [];
+    if (group === 'ready_to_pick' || group === 'to_follow' || group === 'returns') return [];
     return tabRows.filter(({ row }) =>
       (owner === 'all' || row.owner === owner) &&
       (salesPerson === 'all' || row.salesPersonName === salesPerson) &&
@@ -210,8 +245,8 @@ export default function PriorityListPage() {
   }, [tabRows, group, owner, salesPerson, statusFilter, printFilter, lateOnly, urgentOnly, okOnly, search]);
 
   const lateCount = (g: PriorityGroup) => (ranked.get(g) || []).filter(({ row }) => row.daysLate > 0).length;
-  const hint = group === 'to_follow' ? TO_FOLLOW_HINT : group === 'returns' ? RETURNS_HINT : GROUPS.find((g) => g.key === group)!.hint;
-  const isSideTab = group === 'to_follow' || group === 'returns';
+  const hint = group === 'to_follow' ? TO_FOLLOW_HINT : group === 'returns' ? RETURNS_HINT : PRIORITY_GROUPS.find((g) => g.key === group)!.hint;
+  const isSideTab = group === 'ready_to_pick' || group === 'to_follow' || group === 'returns';
 
   return (
     <div className="space-y-4">
@@ -223,8 +258,8 @@ export default function PriorityListPage() {
               Orders we owe customers, ranked. Each one shows who has to act next and when it is due.
             </CardDescription>
           </div>
-          <Button variant="outline" size="sm" onClick={load} disabled={isLoading}>
-            <RefreshCw className={`mr-2 h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />Refresh
+          <Button variant="outline" size="sm" onClick={() => void reloadAll()} disabled={isLoading || readyToPick.isLoading}>
+            <RefreshCw className={`mr-2 h-4 w-4 ${isLoading || readyToPick.isLoading ? 'animate-spin' : ''}`} />Refresh
           </Button>
         </CardHeader>
       </Card>
@@ -237,9 +272,24 @@ export default function PriorityListPage() {
         </Alert>
       )}
 
-      <Tabs value={group} onValueChange={(v) => setGroup(v as Tab)}>
+      <Tabs value={group} onValueChange={(v) => setGroup(v as PriorityTab)}>
         <TabsList className="h-auto w-full flex-wrap justify-start">
-          {GROUPS.map((g) => {
+          {PRIORITY_GROUPS.map((g) => {
+            if (g.key === 'ready_to_pick') {
+              return (
+                <TabsTrigger key={g.key} value={g.key} className="gap-1.5">
+                  {g.label}
+                  {readyToPickStats != null && (
+                    <span className="tabular-nums text-muted-foreground">{readyToPickStats.total}</span>
+                  )}
+                  {!!readyToPickStats?.rush && (
+                    <span className="rounded bg-red-600 px-1.5 text-[11px] font-semibold text-white tabular-nums">
+                      {readyToPickStats.rush} rush
+                    </span>
+                  )}
+                </TabsTrigger>
+              );
+            }
             const total = ranked.get(g.key)?.length || 0;
             const late = lateCount(g.key);
             return (
@@ -260,13 +310,14 @@ export default function PriorityListPage() {
       </Tabs>
       <p className="text-sm text-muted-foreground">{hint}</p>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative w-full sm:w-64">
-          <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-          <Input className="pl-8" placeholder={isSideTab ? 'Customer or item' : 'Order # or customer'} value={search} onChange={(e) => setSearch(e.target.value)} />
-        </div>
-        {!isSideTab && (<>
-        <Select value={owner} onValueChange={(v) => setOwner(v as any)}>
+      {group !== 'ready_to_pick' && (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-full sm:w-64">
+            <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+            <Input className="pl-8" placeholder={isSideTab ? 'Customer or item' : 'Order # or customer'} value={search} onChange={(e) => setSearch(e.target.value)} />
+          </div>
+          {!isSideTab && (<>
+        <Select value={owner} onValueChange={(v) => setOwner(v as 'all' | PriorityOwner)}>
           <SelectTrigger className="w-[150px]"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All owners</SelectItem>
@@ -313,11 +364,12 @@ export default function PriorityListPage() {
           <Printer className="mr-2 h-4 w-4" />Print list
         </Button>
         </>)}
-      </div>
+        </div>
+      )}
       {!isSideTab && (
         <PriorityPrintList
           items={visible}
-          title={GROUPS.find((g) => g.key === group)?.label || ''}
+          title={PRIORITY_GROUPS.find((g) => g.key === group)?.label || ''}
           filters={[
             okOnly && 'OK to ship only',
             urgentOnly && 'Urgent only',
@@ -335,7 +387,15 @@ export default function PriorityListPage() {
       <div className={group === 'returns' ? '' : 'hidden'}>
         <ReturnsToActList search={group === 'returns' ? search : ''} onCount={onReturnsCount} />
       </div>
-      {group === 'returns' ? null : group === 'to_follow' ? (
+      {group === 'ready_to_pick' ? (
+        <ReadyToPickList
+          embedded
+          external={readyToPick}
+          canMark={canMark && eventsReady}
+          onPriorityAction={onReadyToPickAction}
+          onMutated={() => void load()}
+        />
+      ) : group === 'returns' ? null : group === 'to_follow' ? (
         <CarryOverList canCancel={canMark} search={search} onCount={setToFollowCount} />
       ) : isLoading && rows.length === 0 ? (
         <div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-32 w-full" />)}</div>
@@ -363,10 +423,10 @@ export default function PriorityListPage() {
         </div>
       )}
 
-      <PriorityActionDialog row={dialog?.row || null} action={dialog?.action || null} canOverride={isAdmin || isJas} onClose={() => setDialog(null)} onSaved={load} />
-      <PriorityNoteDialog row={noteRow} onClose={() => setNoteRow(null)} onSaved={load} />
+      <PriorityActionDialog row={dialog?.row || null} action={dialog?.action || null} canOverride={isAdmin || isJas} onClose={() => setDialog(null)} onSaved={reloadAll} />
+      <PriorityNoteDialog row={noteRow} onClose={() => setNoteRow(null)} onSaved={reloadAll} />
       <ShipHoldDialog orderId={shipHoldOrderId} open={!!shipHoldOrderId} onOpenChange={(o) => { if (!o) setShipHoldOrderId(null); }} />
-      <OsDecisionDialog row={decide?.row || null} item={decide?.item || null} onClose={() => setDecide(null)} onSaved={load} />
+      <OsDecisionDialog row={decide?.row || null} item={decide?.item || null} onClose={() => setDecide(null)} onSaved={reloadAll} />
     </div>
   );
 }

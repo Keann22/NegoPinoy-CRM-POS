@@ -78,7 +78,7 @@ export const BLOCK_REASONS = {
 } as const;
 export type BlockReason = keyof typeof BLOCK_REASONS;
 
-export type PriorityGroup = 'send_today' | 'ready' | 'waiting' | 'prep' | 'stale' | 'hold';
+export type PriorityGroup = 'send_today' | 'ready_to_pick' | 'ready' | 'waiting' | 'prep' | 'stale' | 'hold';
 export type PriorityOwner = 'warehouse' | 'sales' | 'buyer' | 'none';
 /**
  * not_on_shelf: not picked yet and the shelf can't cover it, nothing bought yet (no OS report needed).
@@ -93,7 +93,7 @@ export const OS_DECISIONS = {
   remove: 'Remove the item (customer cancelled it)',
 } as const;
 export type OsDecision = keyof typeof OS_DECISIONS;
-export type PriorityStep = 'send_today' | 'send_upload' | 'pack' | 'book' | 'prep' | 'stale' | 'hold' | 'ship_hold' | 'ship_hold_pack' | 'ship_later' | 'recheck' | MissingState;
+export type PriorityStep = 'send_today' | 'send_upload' | 'pick' | 'move_to_processing' | 'pack' | 'book' | 'prep' | 'stale' | 'hold' | 'ship_hold' | 'ship_hold_pack' | 'ship_later' | 'recheck' | MissingState;
 
 export interface MissingItem {
   productId: string;
@@ -211,7 +211,9 @@ export interface PriorityRow extends PriorityOrderInput {
 export const STEP_LABELS: Record<PriorityStep, string> = {
   send_today: 'Send today — pick, pack & book before 2 PM',
   send_upload: 'Send today — packed, waiting for SPX upload',
-  pack: 'Pick, pack & book',
+  pick: 'Pick from shelf (Ready to pick)',
+  move_to_processing: 'Paid & in stock — sales to set status to Processing',
+  pack: 'Pack & book',
   book: 'Packed — book with SPX',
   decide: 'OS — sales to decide (wait, send the rest, or remove)',
   remove_item: 'Decided — sales to remove the item from the order (Edit order)',
@@ -388,6 +390,17 @@ function classify(o: PriorityOrderInput, now: Date) {
   if (['Packed', 'For Shipping'].includes(o.status)) {
     const stepSince = o.packedAt || o.paidAt;
     return { group: 'ready' as const, owner: 'warehouse' as const, step: 'book' as const, stepSince, dueAt: addDays(stepSince, PRIORITY_RULES.bookDays) };
+  }
+
+  if (o.status === 'Processing') {
+    if (o.itemCount > 0) {
+      return { group: 'ready_to_pick' as const, owner: 'warehouse' as const, step: 'pick' as const, stepSince: o.paidAt, dueAt: addDays(o.paidAt, PRIORITY_RULES.packDays) };
+    }
+    return { group: 'waiting' as const, owner: 'warehouse' as const, step: 'recheck' as const, stepSince: o.paidAt, dueAt: addDays(o.paidAt, PRIORITY_RULES.arrivedDays) };
+  }
+
+  if (['Pending Payment', 'Waiting for Stock'].includes(o.status)) {
+    return { group: 'waiting' as const, owner: 'sales' as const, step: 'move_to_processing' as const, stepSince: o.paidAt, dueAt: addDays(o.paidAt, PRIORITY_RULES.decideDays) };
   }
 
   return { group: 'ready' as const, owner: 'warehouse' as const, step: 'pack' as const, stepSince: o.paidAt, dueAt: addDays(o.paidAt, PRIORITY_RULES.packDays) };

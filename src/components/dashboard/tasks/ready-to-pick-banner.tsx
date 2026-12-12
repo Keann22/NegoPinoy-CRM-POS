@@ -7,7 +7,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { useReadyToPick } from '@/hooks/useReadyToPick';
 import { useUserProfile } from '@/hooks/useUserProfile';
 
-/** Temporary shortcut inside Tasks for Jas, warehouse staff, and owners to clear Picked (with issue) orders with stock. */
+/** Shortcut inside Tasks for Jas, warehouse staff, and owners to jump straight to Priority List → Ready to pick. */
 export function ReadyToPickBanner() {
   const { userProfile } = useUserProfile();
   const roles = (userProfile?.roles || []).map((r) => String(r).toLowerCase());
@@ -42,8 +42,8 @@ export function ReadyToPickBanner() {
           </div>
         </div>
         <Button asChild size="sm">
-          <Link href="/dashboard/tasks/ready-to-pick">
-            Open List <ArrowRight className="ml-1.5 h-4 w-4" />
+          <Link href="/dashboard/priority?tab=ready_to_pick">
+            Open in Priority List <ArrowRight className="ml-1.5 h-4 w-4" />
           </Link>
         </Button>
       </CardContent>
