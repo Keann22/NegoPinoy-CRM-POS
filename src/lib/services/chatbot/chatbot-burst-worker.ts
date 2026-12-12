@@ -9,6 +9,7 @@ import { ChatbotError } from './chatbot-knowledge-service';
 import { generateChatbotReply } from './chatbot-reply-engine';
 import { persistChatbotLifeNotes } from './chatbot-life-notes';
 import { retrieveChatbotContext } from './chatbot-retrieval-service';
+import { maybeDispatchAutoReply } from './chatbot-auto-dispatch';
 import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
 import { handleChatbotCopilotHandoff } from '@/lib/services/messenger-ai/messenger-chatbot-bridge';
 import {
@@ -16,6 +17,7 @@ import {
   classifyMetaThread,
   earlierTranscriptText,
   isMetaSystemOrNoise,
+  isStickerImageUrl,
   pickRecentCustomerImageUrl,
   pickUnansweredCustomerLogs,
   isTransferTriggerMessage,
@@ -57,66 +59,6 @@ async function enrichEmptyCustomerFields(
 }
 
 /**
- * Future 1-switch Meta Send dispatcher.
- * Meta Send permission is currently pending (`autoSendEnabled` defaults to false),
- * so this ONLY runs when ALL 5 safety gates pass.
- */
-async function maybeDispatchAutoReply(
-  supabase: SupabaseClient,
-  params: {
-    settings: ChatbotSettings;
-    ruleMode: 'draft_only' | 'auto_send';
-    ruleMinConfidence: number;
-    confidence: number;
-    shouldEscalate: boolean;
-    sessionPaused: boolean;
-    lastCustomerMsgAt: string | null;
-    psid: string;
-    customerName: string | null;
-    replyId: string;
-    text: string;
-  }
-): Promise<void> {
-  if (!params.settings.autoSendEnabled) return;
-  if (params.ruleMode !== 'auto_send') return;
-  if (params.shouldEscalate || params.confidence < params.ruleMinConfidence) return;
-  if (params.sessionPaused) return;
-  if (!params.lastCustomerMsgAt) return;
-
-  const ageMs = Date.now() - new Date(params.lastCustomerMsgAt).getTime();
-  if (ageMs > 23.5 * 60 * 60 * 1000) return;
-
-  const { data, error } = await supabase.functions.invoke('facebook-webhook', {
-    body: { action: 'send_reply', psid: params.psid, text: params.text },
-  });
-
-  if (error) {
-    await supabase.from('chatbot_replies').update({ delivery_error: error.message }).eq('id', params.replyId);
-    return;
-  }
-
-  const fbMid = (data as { fbData?: { message_id?: string } } | null)?.fbData?.message_id ?? null;
-  const botMeta = { sent_by_bot: true, chatbot_reply_id: params.replyId, delivery: 'sent', fb_mid: fbMid };
-  const { error: logErr } = await supabase.from('conversation_logs').insert({
-    customer_psid: params.psid,
-    customer_name: params.customerName,
-    message_text: params.text,
-    sender_type: 'agent',
-    chatbot_processed_at: new Date().toISOString(),
-    metadata: botMeta,
-  });
-  if (logErr?.code === '23505' && fbMid) {
-    // The sync saved Facebook's echo first (unique fb_mid). Mark that row as the bot's,
-    // or the bot would read its own reply as a human takeover and pause itself.
-    await supabase
-      .from('conversation_logs')
-      .update({ metadata: botMeta, chatbot_processed_at: new Date().toISOString() })
-      .eq('metadata->>fb_mid', fbMid);
-  }
-  await supabase.from('chatbot_replies').update({ status: 'auto_sent', fb_mid: fbMid }).eq('id', params.replyId);
-}
-
-/**
  * Scans unprocessed Messenger activity, detects Meta AI transfers vs human takeovers,
  * pairs Shadow Mode staff replies, and generates Wais na Nanay draft replies.
  */
@@ -129,8 +71,10 @@ export async function scanTransferredInquiries(
     /** Stop starting new chats after this long (a serverless call is cut off at 60 s). */
     timeBudgetMs?: number;
     quietSeconds?: number;
+    quietGraceSeconds?: number;
     lookbackHours?: number;
     targetPsid?: string;
+    prioritizePsid?: string;
     bypassPause?: boolean;
   } = {}
 ): Promise<{
@@ -165,6 +109,12 @@ export async function scanTransferredInquiries(
       0,
       opts.maxCandidates ?? maxThreads * 3
     );
+    if (opts.prioritizePsid) {
+      candidatePsids = [
+        opts.prioritizePsid,
+        ...candidatePsids.filter((p) => p !== opts.prioritizePsid),
+      ].slice(0, opts.maxCandidates ?? maxThreads * 3);
+    }
   }
 
   const { count: todayCount } = await supabase
@@ -266,7 +216,7 @@ export async function scanTransferredInquiries(
     const latestEventAt = unprocLogs[unprocLogs.length - 1]?.created_at ?? cls.latestCustomerMessageAt;
     if (!opts.targetPsid && latestEventAt && quietSec > 0) {
       const elapsedSec = (Date.now() - new Date(latestEventAt).getTime()) / 1000;
-      if (elapsedSec < quietSec) continue;
+      if (elapsedSec + (opts.quietGraceSeconds ?? 0) < quietSec) continue;
     }
 
     // What to answer: on a transfer, the customer's messages our page hasn't answered yet
@@ -276,7 +226,14 @@ export async function scanTransferredInquiries(
       hasTransferInUnproc || opts.targetPsid
         ? pickUnansweredCustomerLogs(logsChron)
         : unprocLogs
-            .filter((l) => l.sender_type === 'customer' && !isMetaSystemOrNoise(l.message_text) && !isTrivialCustomerMessage(l.message_text))
+            .filter((l) => {
+              const imgUrl = typeof l.metadata?.image_url === 'string' ? l.metadata.image_url : null;
+              return (
+                l.sender_type === 'customer' &&
+                !isMetaSystemOrNoise(l.message_text) &&
+                !isTrivialCustomerMessage(l.message_text, imgUrl)
+              );
+            })
             .slice(-6);
 
     if (customerLines.length === 0) {
@@ -375,12 +332,15 @@ export async function scanTransferredInquiries(
         psid,
         customerId: ctx.customer?.id ?? null,
         customerName: custName,
-        customerMessages: customerLines.map((l) => ({
-          id: l.id,
-          text: String(l.message_text || ''),
-          createdAt: l.created_at,
-          imageUrl: l.metadata?.image_url ? String(l.metadata.image_url) : null,
-        })),
+        customerMessages: customerLines.map((l) => {
+          const rawImg = l.metadata?.image_url ? String(l.metadata.image_url) : null;
+          return {
+            id: l.id,
+            text: String(l.message_text || ''),
+            createdAt: l.created_at,
+            imageUrl: rawImg && !isStickerImageUrl(rawImg) ? rawImg : null,
+          };
+        }),
         chatExcerpt: latestCustomerText,
         attachmentUrl,
         generated,
@@ -396,6 +356,8 @@ export async function scanTransferredInquiries(
         shouldEscalate: generated.shouldEscalate,
         sessionPaused: isManualPaused,
         lastCustomerMsgAt: cls.latestCustomerMessageAt,
+        checkHumanSinceAt: logsChron[logsChron.length - 1]?.created_at ?? cls.latestCustomerMessageAt,
+        classifiedLogIds: logsChron.map((l) => l.id),
         psid,
         customerName: custName,
         replyId: String(insertedReply.id),

@@ -7,13 +7,14 @@ import { Card } from '@/components/ui/card';
 import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/badge';
 import { useToast } from '@/hooks/use-toast';
+import type { ChatbotSettings, ChatbotTopic, ChatbotTopicRule, MessengerDeliveryStatus } from '@/types';
 import { HandoverWatchSettingsCard } from './handover-watch-settings-card';
-import type { ChatbotSettings, ChatbotTopic, ChatbotTopicRule } from '@/types';
 
 interface Props {
   settings: ChatbotSettings;
   rules: ChatbotTopicRule[];
   todayAiCallCount: number;
+  deliveryStatus?: MessengerDeliveryStatus;
   busyId: string | null;
   onSaveSettings: (patch: Partial<ChatbotSettings>) => Promise<void>;
   onUpdateRule: (
@@ -26,6 +27,7 @@ export function ChatbotSettingsPanel({
   settings,
   rules,
   todayAiCallCount,
+  deliveryStatus,
   busyId,
   onSaveSettings,
   onUpdateRule,
@@ -63,11 +65,14 @@ export function ChatbotSettingsPanel({
     }
   };
 
+  const pancakeReady = Boolean(deliveryStatus?.pancakeConfigured);
+
   const handleToggleAutoSend = async (next: boolean) => {
     if (next) {
-      const ok = window.confirm(
-        'Meta Send permission warning: Only enable Master Auto-Send AFTER Facebook approves pages_messaging and Test Meta Send succeeds. Continue?'
-      );
+      const promptMsg = pancakeReady
+        ? 'Master Auto-Send warning: Only enable Master Auto-Send AFTER Test Send via Pancake API succeeds and shadow accuracy checks pass. Continue?'
+        : 'Meta Send permission warning: Only enable Master Auto-Send AFTER Facebook approves pages_messaging and Test Send succeeds. Continue?';
+      const ok = window.confirm(promptMsg);
       if (!ok) return;
     }
     await onSaveSettings({ autoSendEnabled: next });
@@ -80,15 +85,19 @@ export function ChatbotSettingsPanel({
       const res = await fetch('/api/chatbot/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'test_meta_send', psid: testPsid.trim() }),
+        body: JSON.stringify({ action: 'test_send', psid: testPsid.trim() }),
       });
       const json = await res.json();
-      if (!res.ok || !json.success) throw new Error(json.error || 'Meta Send failed');
-      toast({ title: 'Meta Send succeeded!', description: 'Message delivered to test PSID.' });
+      if (!res.ok || !json.success) throw new Error(json.error || 'Messenger send failed');
+      const via = json.channel === 'pancake' ? 'Pancake API' : 'Meta Graph API';
+      toast({
+        title: `Test Send succeeded via ${via}!`,
+        description: json.messageId ? `Delivered (mid: ${String(json.messageId).slice(0, 28)})` : 'Message delivered to test PSID.',
+      });
     } catch (err) {
       toast({
         variant: 'destructive',
-        title: 'Meta Send check failed (expected while pending)',
+        title: 'Test Send failed',
         description: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -98,17 +107,34 @@ export function ChatbotSettingsPanel({
 
   return (
     <div className="space-y-4">
-      {/* Meta Pending Banner */}
-      <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
-        <Lock className="w-4 h-4 shrink-0 mt-0.5" />
-        <div>
-          <div className="font-bold">Meta Send Permission Pending — Draft &amp; Copy Mode Active</div>
-          <p className="mt-0.5">
-            No customer replies are sent to Facebook automatically while <b>Master Auto-Send</b> is OFF.
-            Staff copy drafts from the Shadow Queue or Live Chat into Meta Business Suite.
-          </p>
+      {/* Delivery Channel Status Banner */}
+      {pancakeReady ? (
+        <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-900 dark:text-emerald-200">
+          <Send className="w-4 h-4 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-bold">
+              Pancake API Ready (Page {deliveryStatus?.pancakePageId}) — {settings.autoSendEnabled ? 'Master Auto-Send ON' : 'Draft & Copy Mode Active'}
+            </div>
+            <p className="mt-0.5">
+              Replies send through Pancake&apos;s official API (no extra per-message Pancake fee; webhook{' '}
+              {deliveryStatus?.webhookSecretConfigured ? 'secret configured' : 'secret not set yet'}). Keep{' '}
+              <b>Master Auto-Send</b> OFF until Test Send and shadow accuracy checks pass.
+            </p>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+          <Lock className="w-4 h-4 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-bold">Pancake Token Not Set Yet — Draft &amp; Copy Mode Active</div>
+            <p className="mt-0.5">
+              Add <code>PANCAKE_PAGE_ACCESS_TOKEN</code> (and <code>PANCAKE_WEBHOOK_SECRET</code>) in Vercel /{' '}
+              <code>.env.local</code>, or wait for Meta <code>pages_messaging</code> approval. No customer replies are
+              sent automatically while <b>Master Auto-Send</b> is OFF.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Master Switches */}
       <Card className="p-4 space-y-3">
@@ -152,7 +178,9 @@ export function ChatbotSettingsPanel({
               <div className="text-xs font-semibold flex items-center gap-1">
                 <ShieldAlert className="w-3.5 h-3.5 text-rose-600" /> Master Auto-Send
               </div>
-              <div className="text-[11px] text-muted-foreground">Keep OFF until Meta approves send</div>
+              <div className="text-[11px] text-muted-foreground">
+                {pancakeReady ? 'Keep OFF until Test Send & shadow checks pass' : 'Keep OFF until Meta approves send'}
+              </div>
             </div>
             <Switch checked={settings.autoSendEnabled} onCheckedChange={(v) => void handleToggleAutoSend(v)} />
           </div>
@@ -231,11 +259,12 @@ export function ChatbotSettingsPanel({
         </div>
       </Card>
 
-      {/* Meta Diagnostic */}
+      {/* Messenger Send Diagnostic */}
       <Card className="p-4 space-y-2">
-        <div className="font-bold text-sm">Meta Send Diagnostic (Owner Test PSID Only)</div>
+        <div className="font-bold text-sm">Messenger Test Send (Owner Test PSID Only)</div>
         <p className="text-xs text-muted-foreground">
-          Use this once Meta approves <code>pages_messaging</code> to verify live delivery before turning on Master Auto-Send.
+          Active channel: <b>{pancakeReady ? `Pancake API (Page ${deliveryStatus?.pancakePageId})` : 'Meta Graph API (fallback)'}</b>.
+          Send 1 test message to your own PSID before enabling Master Auto-Send.
         </p>
         <div className="flex gap-2 max-w-md">
           <input

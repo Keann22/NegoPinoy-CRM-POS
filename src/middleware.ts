@@ -6,8 +6,9 @@ import { isStaffUser } from '@/lib/auth/staff-roles';
 // app_metadata, which only the server can set). Most API routes use the service-role
 // key, which skips database permissions, so this check is what keeps them private.
 //
-// Open paths check their own secret instead (Vercel cron sends CRON_SECRET).
-const OPEN_PATHS = ['/api/cron/'];
+// Open paths check their own secret instead (Vercel cron sends CRON_SECRET),
+// or gate themselves (demo login checks NEXT_PUBLIC_DEMO_MODE === 'true').
+const OPEN_PATHS = ['/api/cron/', '/api/demo/login', '/api/webhooks/pancake'];
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;

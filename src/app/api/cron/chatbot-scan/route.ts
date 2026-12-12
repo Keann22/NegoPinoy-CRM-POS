@@ -1,8 +1,10 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { acquireScanLease, releaseScanLease } from '@/lib/services/chatbot/chatbot-auto-scan';
 import { scanTransferredInquiries } from '@/lib/services/chatbot/chatbot-burst-worker';
 import { loadChatbotSettingsAndRules } from '@/lib/services/chatbot/chatbot-settings-service';
 import { runThrottledHandoverWatchScan } from '@/lib/services/chatbot/handover-watch-service';
+import { verifyPancakeWebhookSecret } from '@/lib/services/pancake/pancake-webhook-parser';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -15,12 +17,17 @@ const supabase = createClient(
 /**
  * Scheduled scan for Meta-transferred customer inquiries.
  * Protected by CRON_SECRET (listed under OPEN_PATHS in src/middleware.ts).
- * Only executes when `chatbot_settings.shadow_scan_enabled` is true.
+ * Only executes when `shadow_scan_enabled` or `auto_send_enabled` is true.
  */
 export async function GET(req: Request) {
   try {
-    const secret = process.env.CRON_SECRET;
-    if (secret && req.headers.get('authorization') !== `Bearer ${secret}`) {
+    const secret = process.env.CRON_SECRET?.trim();
+    if (!secret) {
+      return NextResponse.json({ error: 'CRON_SECRET not configured' }, { status: 503 });
+    }
+    const authHeader = req.headers.get('authorization') || '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    if (!verifyPancakeWebhookSecret(bearer, secret)) {
       return NextResponse.json({ error: 'Not allowed' }, { status: 401 });
     }
 
@@ -35,22 +42,32 @@ export async function GET(req: Request) {
       });
     }
 
-    if (!settings.shadowScanEnabled) {
-      return NextResponse.json({ skipped: true, reason: 'shadow_scan_enabled is false' });
+    if (!settings.shadowScanEnabled && !settings.autoSendEnabled) {
+      return NextResponse.json({ skipped: true, reason: 'shadow_scan_enabled and auto_send_enabled are false' });
     }
 
-    const result = await scanTransferredInquiries(supabase, {
-      maxThreads: Math.min(15, Math.max(1, Number(params.get('max')) || 8)),
-      lookbackHours: Math.min(168, Math.max(1, Number(params.get('hours')) || 48)),
-    });
-    await runThrottledHandoverWatchScan(supabase).catch(() => undefined);
+    const lease = await acquireScanLease(supabase, 65);
+    if (!lease) {
+      return NextResponse.json({ skipped: true, reason: 'recent scan already in progress' });
+    }
 
-    await supabase
-      .from('chatbot_settings')
-      .update({ last_auto_scan_at: new Date().toISOString() })
-      .eq('id', 1);
+    try {
+      const result = await scanTransferredInquiries(supabase, {
+        maxThreads: Math.min(15, Math.max(1, Number(params.get('max')) || 8)),
+        lookbackHours: Math.min(168, Math.max(1, Number(params.get('hours')) || 48)),
+        timeBudgetMs: 42_000,
+      });
+      await runThrottledHandoverWatchScan(supabase).catch(() => undefined);
 
-    return NextResponse.json(result);
+      await supabase
+        .from('chatbot_settings')
+        .update({ last_auto_scan_at: new Date().toISOString() })
+        .eq('id', 1);
+
+      return NextResponse.json(result);
+    } finally {
+      await releaseScanLease(supabase, lease);
+    }
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : String(err) },

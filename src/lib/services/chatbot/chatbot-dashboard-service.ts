@@ -8,6 +8,7 @@ import type {
 } from '@/types';
 import { ChatbotError, saveVerifiedFaq } from './chatbot-knowledge-service';
 import { loadChatbotSettingsAndRules, mapReplyRow } from './chatbot-settings-service';
+import { getMessengerDeliveryStatus } from './messenger-send-service';
 
 const PHT_OFFSET_MS = 8 * 60 * 60 * 1000;
 
@@ -59,6 +60,7 @@ export async function getChatbotDashboardData(supabase: SupabaseClient): Promise
     replies: (repliesRes.data || []).map((r) => mapReplyRow(r as Record<string, unknown>)),
     accuracyByTopic,
     todayAiCallCount: Number(todayRes.count || 0),
+    deliveryStatus: getMessengerDeliveryStatus(),
   };
 }
 

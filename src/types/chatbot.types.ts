@@ -263,12 +263,20 @@ export interface GoldKnowledgeItem {
   hasEmbedding: boolean;
 }
 
+export interface MessengerDeliveryStatus {
+  channel: 'pancake' | 'meta';
+  pancakeConfigured: boolean;
+  pancakePageId: string | null;
+  webhookSecretConfigured: boolean;
+}
+
 export interface ChatbotDashboardData {
   settings: ChatbotSettings;
   rules: ChatbotTopicRule[];
   replies: ChatbotReply[];
   accuracyByTopic: ChatbotTopicAccuracy[];
   todayAiCallCount: number;
+  deliveryStatus?: MessengerDeliveryStatus;
 }
 
 export interface ChatbotSimulateTurn {

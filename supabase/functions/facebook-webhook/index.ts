@@ -176,7 +176,7 @@ Deno.serve(async (req: Request) => {
           }
         }
 
-        const { psid, text } = body;
+        const { psid, text, isAutomated } = body;
         if (!psid || !text?.trim()) {
           return new Response(JSON.stringify({ error: "Missing psid or text" }), {
             status: 400,
@@ -197,7 +197,8 @@ Deno.serve(async (req: Request) => {
         let fbData = await fbRes.json();
 
         // If Meta Business Suite AI Agent owns the thread (code 10 / subcode 2018300), send with HUMAN_AGENT tag
-        if (!fbRes.ok || fbData.error) {
+        // only for manual staff replies; Meta forbids HUMAN_AGENT on automated bot messages.
+        if ((!fbRes.ok || fbData.error) && isAutomated !== true) {
           console.log("Retrying send_reply with HUMAN_AGENT tag after RESPONSE error:", fbData.error?.message);
           fbRes = await fetch(graphUrl, {
             method: "POST",
@@ -319,10 +320,14 @@ async function processWebhookBody(body: any) {
       }
       
       const senderName: string | null = isEcho ? null : (event.sender?.name ?? null);
+      const fbMid: string | null =
+        typeof event.message.mid === "string" && event.message.mid.trim()
+          ? event.message.mid.trim()
+          : null;
 
       try {
         console.log(`Handling message for PSID: ${psid}, isEcho: ${isEcho}, text: "${text}"`);
-        await handleMessage(psid, text, senderName, isEcho, imageUrl);
+        await handleMessage(psid, text, senderName, isEcho, imageUrl, fbMid);
         console.log(`Successfully processed message for PSID: ${psid}`);
       } catch (err) {
         console.error(`handleMessage execution error for PSID ${psid}:`, err);
@@ -442,7 +447,26 @@ async function fetchFacebookName(psid: string): Promise<string | null> {
   }
 }
 
-async function handleMessage(psid: string, messageText: string, senderName: string | null, isEcho: boolean = false, imageUrl: string | null = null) {
+async function handleMessage(
+  psid: string,
+  messageText: string,
+  senderName: string | null,
+  isEcho: boolean = false,
+  imageUrl: string | null = null,
+  fbMid: string | null = null
+) {
+  if (fbMid) {
+    const { data: existingMid } = await supabase
+      .from("conversation_logs")
+      .select("id")
+      .eq("metadata->>fb_mid", fbMid)
+      .limit(1);
+    if (existingMid && existingMid.length > 0) {
+      console.log(`Skipping duplicate fb_mid=${fbMid} for PSID ${psid}.`);
+      return;
+    }
+  }
+
   // 1. ALWAYS ensure the customer record exists first to satisfy foreign key constraints!
   const { data: existingCust, error: fetchErr } = await supabase
     .from("customers")
@@ -482,47 +506,91 @@ async function handleMessage(psid: string, messageText: string, senderName: stri
 
   // --- ADMIN/AGENT REPLIES ---
   if (isEcho) {
-    // Dedup check: if an agent already inserted this reply from the CRM within the last 15 seconds, skip duplicate
-    const fifteenSecsAgo = new Date(Date.now() - 15000).toISOString();
+    // Dedup check: if an agent/bot already inserted this reply from CRM or Pancake within ±45s, skip duplicate
+    const echoCutoff = new Date(Date.now() - 45000).toISOString();
     const { data: recentReply } = await supabase
       .from("conversation_logs")
-      .select("id")
+      .select("id, metadata")
       .eq("customer_psid", psid)
       .eq("sender_type", "agent")
       .eq("message_text", messageText)
-      .gte("created_at", fifteenSecsAgo)
-      .limit(1);
+      .gte("created_at", echoCutoff)
+      .limit(5);
 
-    if (recentReply && recentReply.length > 0) {
+    const hasNonFailedOtherSource = (recentReply ?? []).some(
+      (row: any) => row.metadata?.delivery !== "failed" && row.metadata?.source !== "meta_webhook"
+    );
+    if (hasNonFailedOtherSource) {
       console.log(`Skipping duplicate echo for CRM-sent reply to PSID ${psid}.`);
       return;
     }
 
     console.log(`Logging Admin/Agent reply to conversation_logs for PSID ${psid}...`);
-    await supabase.from("conversation_logs").insert([
-      { 
-        customer_psid: psid, 
-        customer_name: customerName ?? existingCust?.full_name ?? null, 
-        message_text: messageText, 
+    const echoMetadata: Record<string, unknown> = {
+      source: "meta_webhook",
+      ...(fbMid ? { fb_mid: fbMid } : {}),
+      ...(imageUrl ? { image_url: imageUrl } : {}),
+    };
+    const { error: echoInsErr } = await supabase.from("conversation_logs").insert([
+      {
+        customer_psid: psid,
+        customer_name: customerName ?? existingCust?.full_name ?? null,
+        message_text: messageText,
         sender_type: "agent",
-        metadata: imageUrl ? { image_url: imageUrl } : null
+        metadata: echoMetadata,
       },
-    ]).throwOnError();
+    ]);
+    if (echoInsErr && echoInsErr.code !== "23505") {
+      throw echoInsErr;
+    }
     return; // Stop processing further AI/CRM extraction for admin outgoing messages
+  }
+
+  // Cross-source customer dedup when Pancake webhook already ingested this message
+  const isPlaceholder =
+    messageText === "[Sent a photo]" ||
+    messageText === "[Sent a sticker]" ||
+    messageText.startsWith("[Sent an attachment:");
+  if (!isPlaceholder) {
+    const custCutoff = new Date(Date.now() - 45000).toISOString();
+    const { data: recentCust } = await supabase
+      .from("conversation_logs")
+      .select("id, metadata")
+      .eq("customer_psid", psid)
+      .eq("sender_type", "customer")
+      .eq("message_text", messageText)
+      .gte("created_at", custCutoff)
+      .limit(5);
+    const hasPancakeOrOtherMid = (recentCust ?? []).some(
+      (row: any) => row.metadata?.source === "pancake_webhook"
+    );
+    if (hasPancakeOrOtherMid) {
+      console.log(`Skipping cross-source duplicate customer message for PSID ${psid}.`);
+      return;
+    }
   }
 
   // Log incoming customer message FIRST so that even if FTS or CRM extraction fails, the message is ALWAYS saved!
   const resolvedName = customerName ?? existingCust?.full_name ?? null;
   console.log(`Inserting incoming customer message into conversation_logs for ${resolvedName ?? psid}...`);
-  await supabase.from("conversation_logs").insert([
-    { 
-      customer_psid: psid, 
-      customer_name: resolvedName, 
-      message_text: messageText, 
+  const custMetadata: Record<string, unknown> = {
+    source: "meta_webhook",
+    ...(fbMid ? { fb_mid: fbMid } : {}),
+    ...(imageUrl ? { image_url: imageUrl } : {}),
+  };
+  const { error: custInsErr } = await supabase.from("conversation_logs").insert([
+    {
+      customer_psid: psid,
+      customer_name: resolvedName,
+      message_text: messageText,
       sender_type: "customer",
-      metadata: imageUrl ? { image_url: imageUrl } : null
+      metadata: custMetadata,
     },
-  ]).throwOnError();
+  ]);
+  if (custInsErr) {
+    if (custInsErr.code === "23505") return;
+    throw custInsErr;
+  }
 
   // Extract CRM context dynamically (non-blocking)
   try {

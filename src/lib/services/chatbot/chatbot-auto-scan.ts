@@ -16,12 +16,15 @@ export type ChatbotAutoScanResult =
   | ({ ran: true } & Awaited<ReturnType<typeof scanTransferredInquiries>>);
 
 /**
- * Takes the scan turn if the last scan was over 2 minutes ago. A single UPDATE
+ * Takes the scan turn if the last scan was over `intervalSeconds` ago. A single UPDATE
  * with the time check in its WHERE, so two dashboards can't both win.
  */
-async function claimScanTurn(supabase: SupabaseClient): Promise<boolean> {
+export async function claimScanTurn(
+  supabase: SupabaseClient,
+  intervalSeconds = CHATBOT_AUTO_SCAN_INTERVAL_SECONDS
+): Promise<boolean> {
   const now = new Date();
-  const cutoff = new Date(now.getTime() - CHATBOT_AUTO_SCAN_INTERVAL_SECONDS * 1000).toISOString();
+  const cutoff = new Date(now.getTime() - intervalSeconds * 1000).toISOString();
   const { data, error } = await supabase
     .from('chatbot_settings')
     .update({ last_auto_scan_at: now.toISOString() })
@@ -36,20 +39,82 @@ async function claimScanTurn(supabase: SupabaseClient): Promise<boolean> {
 }
 
 /**
+ * Acquires a short-lived in-flight scan lease (`scan_lease_until`) so concurrent
+ * webhook, cron, and dashboard triggers never scan the same threads simultaneously.
+ * Falls back to `claimScanTurn` if the `scan_lease_until` column is not yet migrated.
+ */
+export async function acquireScanLease(
+  supabase: SupabaseClient,
+  leaseSeconds = 65
+): Promise<string | null> {
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const leaseUntil = new Date(now.getTime() + leaseSeconds * 1000).toISOString();
+  const { data, error } = await supabase
+    .from('chatbot_settings')
+    .update({ scan_lease_until: leaseUntil })
+    .eq('id', 1)
+    .or(`scan_lease_until.is.null,scan_lease_until.lt."${nowIso}"`)
+    .select('id');
+
+  if (error) {
+    if (error.code === '42703' || error.message.includes('scan_lease_until')) {
+      const won = await claimScanTurn(supabase, leaseSeconds);
+      return won ? 'fallback' : null;
+    }
+    console.warn('[ChatbotAutoScan] lease failed:', error.message);
+    return null;
+  }
+  return (data || []).length > 0 ? leaseUntil : null;
+}
+
+export async function releaseScanLease(
+  supabase: SupabaseClient,
+  leaseToken: string | null
+): Promise<void> {
+  if (!leaseToken || leaseToken === 'fallback') return;
+  const { error } = await supabase
+    .from('chatbot_settings')
+    .update({ scan_lease_until: null })
+    .eq('id', 1)
+    .eq('scan_lease_until', leaseToken);
+  if (error) {
+    console.warn('[ChatbotAutoScan] lease release warning:', error.message);
+  }
+}
+
+/**
  * Shadow mode: drafts replies for chats Meta's AI handed over (nothing is sent
  * while auto-send is off), and pairs earlier drafts with the reply sales sent.
  * Runs from open dashboards, like the Copilot auto-scan (no background job).
  */
 export async function runThrottledChatbotScan(supabase: SupabaseClient): Promise<ChatbotAutoScanResult> {
   const { settings } = await loadChatbotSettingsAndRules(supabase);
-  if (!settings.shadowScanEnabled) return { ran: false, reason: 'shadow_off' };
-  if (!(await claimScanTurn(supabase))) return { ran: false, reason: 'not_due' };
+  if (!settings.shadowScanEnabled && !settings.autoSendEnabled) return { ran: false, reason: 'shadow_off' };
 
-  const result = await scanTransferredInquiries(supabase, {
-    maxThreads: AUTO_SCAN_MAX_THREADS,
-    maxCandidates: AUTO_SCAN_MAX_CANDIDATES,
-    timeBudgetMs: 35_000,
-    lookbackHours: AUTO_SCAN_LOOKBACK_HOURS,
-  });
-  return { ran: true, ...result };
+  if (
+    settings.lastAutoScanAt &&
+    Date.now() - new Date(settings.lastAutoScanAt).getTime() < CHATBOT_AUTO_SCAN_INTERVAL_SECONDS * 1000
+  ) {
+    return { ran: false, reason: 'not_due' };
+  }
+
+  const lease = await acquireScanLease(supabase, 65);
+  if (!lease) return { ran: false, reason: 'not_due' };
+
+  try {
+    if (lease !== 'fallback' && !(await claimScanTurn(supabase))) {
+      return { ran: false, reason: 'not_due' };
+    }
+
+    const result = await scanTransferredInquiries(supabase, {
+      maxThreads: AUTO_SCAN_MAX_THREADS,
+      maxCandidates: AUTO_SCAN_MAX_CANDIDATES,
+      timeBudgetMs: 35_000,
+      lookbackHours: AUTO_SCAN_LOOKBACK_HOURS,
+    });
+    return { ran: true, ...result };
+  } finally {
+    await releaseScanLease(supabase, lease);
+  }
 }

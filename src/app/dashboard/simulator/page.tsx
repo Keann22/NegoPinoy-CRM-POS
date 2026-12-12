@@ -172,6 +172,7 @@ export default function SimulatorPage() {
           settings={data.settings}
           rules={data.rules}
           todayAiCallCount={data.todayAiCallCount}
+          deliveryStatus={data.deliveryStatus}
           busyId={busyId}
           onSaveSettings={saveSettings}
           onUpdateRule={updateRule}

@@ -252,12 +252,22 @@ export function useChat(initialPsid?: string | null) {
     const deduped: ConversationLog[] = [];
     for (const msg of sorted) {
       const prev = deduped[deduped.length - 1];
+      const prevImg = typeof prev?.metadata?.image_url === 'string' ? prev.metadata.image_url : '';
+      const msgImg = typeof msg.metadata?.image_url === 'string' ? msg.metadata.image_url : '';
+      const distinctPhotos = Boolean(prevImg && msgImg && prevImg !== msgImg);
       if (
         prev &&
+        !distinctPhotos &&
+        prev.sender_type === msg.sender_type &&
         prev.message_text === msg.message_text &&
-        Math.abs(new Date(msg.created_at).getTime() - new Date(prev.created_at).getTime()) <
-          30000
+        Math.abs(new Date(msg.created_at).getTime() - new Date(prev.created_at).getTime()) < 30000
       ) {
+        if (
+          (prev.metadata?.delivery === 'failed' && msg.metadata?.delivery !== 'failed') ||
+          (!prevImg && msgImg && prev.metadata?.delivery !== 'failed')
+        ) {
+          deduped[deduped.length - 1] = msg;
+        }
         continue;
       }
       deduped.push(msg);
@@ -284,74 +294,54 @@ export function useChat(initialPsid?: string | null) {
     onLogsRefresh: fetchLogs,
   });
 
-  // Send a manual reply from CRM
+  // Send a manual reply from CRM (via server-side Pancake / Meta route)
   const sendReply = useCallback(
     async (messageText: string) => {
-      if (!selectedPsid || !messageText.trim() || !supabase) return;
+      if (!selectedPsid || !messageText.trim()) return;
       const trimmedText = messageText.trim();
 
       try {
-        const payload = {
-          customer_psid: selectedPsid,
-          customer_name: dossier.customerDetail?.full_name || activeThread?.fullName || null,
-          message_text: trimmedText,
-          sender_type: 'agent',
-        };
-
-        const { data, error } = await supabase
-          .from('conversation_logs')
-          .insert([payload])
-          .select()
-          .single();
-
-        if (error) throw error;
-
-        if (data) {
-          setChatLogs((prev) => [data as ConversationLog, ...prev]);
-        }
-
-        const { data: sendData, error: fnError } = await supabase.functions.invoke('facebook-webhook', {
-          body: {
-            action: 'send_reply',
+        const res = await fetch('/api/chat/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
             psid: selectedPsid,
             text: trimmedText,
-          },
+            customerName: dossier.customerDetail?.full_name || activeThread?.fullName || null,
+          }),
         });
-
-        // Record whether Facebook actually delivered it, so a refused reply never looks sent
-        const logRow = data as ConversationLog | null;
-        const metadata: Record<string, unknown> = { ...(logRow?.metadata ?? {}) };
-        if (fnError) {
-          const reason = await readFunctionError(fnError);
-          metadata.delivery = 'failed';
-          metadata.delivery_error = reason;
+        const json = (await res.json()) as {
+          ok?: boolean;
+          error?: string | null;
+          logWarning?: string | null;
+          logRow?: ConversationLog | null;
+        };
+        if (json.logRow) {
+          setChatLogs((prev) => {
+            const existingCustomer =
+              json.logRow!.customers ??
+              prev.find((l) => l.customer_psid === selectedPsid && l.customers)?.customers ??
+              null;
+            const enrichedRow: ConversationLog = existingCustomer
+              ? { ...json.logRow!, customers: existingCustomer }
+              : json.logRow!;
+            return [enrichedRow, ...prev.filter((l) => l.id !== enrichedRow.id)];
+          });
+        }
+        if (!res.ok || !json.ok) {
+          const reason = json.error || 'Delivery failed';
           toast({
             variant: 'destructive',
             title: 'Not sent to Messenger',
-            description: `The customer did not get this reply. Send it from Messenger / Business Suite instead. (${reason})`,
+            description: `The customer did not get this reply. Send it from Messenger / Pancake instead. (${reason})`,
             duration: 15000,
           });
-        } else {
-          metadata.delivery = 'sent';
-          const mid = (sendData as { fbData?: { message_id?: string } } | null)?.fbData?.message_id;
-          if (mid) metadata.fb_mid = mid;
-        }
-        if (logRow?.id) {
-          setChatLogs((prev) => prev.map((l) => (l.id === logRow.id ? { ...l, metadata } : l)));
-          let { error: markErr } = await supabase
-            .from('conversation_logs')
-            .update({ metadata })
-            .eq('id', logRow.id);
-          if (markErr?.code === '23505') {
-            // The sync already saved Facebook's echo of this reply with the same fb_mid
-            // (unique index): keep the delivery status, drop the duplicate id.
-            const { fb_mid: _dupMid, ...withoutMid } = metadata;
-            ({ error: markErr } = await supabase
-              .from('conversation_logs')
-              .update({ metadata: withoutMid })
-              .eq('id', logRow.id));
-          }
-          if (markErr) console.warn('Could not save delivery status:', markErr.message);
+        } else if (json.logWarning) {
+          toast({
+            title: 'Sent to Messenger (log sync pending)',
+            description: 'The customer received your reply, but saving the local chat log hit a delay.',
+          });
+          void fetchLogs(true);
         }
       } catch (err) {
         console.error('Failed to send reply:', err);
@@ -362,7 +352,7 @@ export function useChat(initialPsid?: string | null) {
         });
       }
     },
-    [selectedPsid, dossier.customerDetail?.full_name, activeThread?.fullName, supabase, toast]
+    [selectedPsid, dossier.customerDetail?.full_name, activeThread?.fullName, toast, fetchLogs]
   );
 
   return {

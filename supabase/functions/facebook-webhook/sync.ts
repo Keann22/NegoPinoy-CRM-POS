@@ -448,7 +448,7 @@ async function processConversations(
     // 3. Check existing recent messages for this PSID
     const { data: existingLogs } = await supabase
       .from("conversation_logs")
-      .select("id, message_text, created_at, metadata")
+      .select("id, sender_type, message_text, created_at, metadata")
       .eq("customer_psid", psid)
       .order("created_at", { ascending: false })
       .limit(200);
@@ -501,7 +501,8 @@ async function processConversations(
         // once, so 3 screenshots sent together aren't collapsed into one.
         const webhookRow = existingList.find(
           (log: any) =>
-            !log.metadata?.fb_mid &&
+            (!log.metadata?.fb_mid || log.metadata?.source === "pancake_webhook") &&
+            log.sender_type === senderType &&
             !consumedLogIds.has(log.id) &&
             log.message_text === text &&
             Math.abs(new Date(log.created_at).getTime() - msgTimeMs) < 120000,
@@ -513,7 +514,7 @@ async function processConversations(
       } else {
         alreadyExists = existingList.some((log: any) => {
           if (log.metadata?.fb_mid && log.metadata.fb_mid === fbMid) return true;
-          if (log.message_text === text) {
+          if (log.sender_type === senderType && log.metadata?.delivery !== "failed" && log.message_text === text) {
             const logTimeMs = new Date(log.created_at).getTime();
             if (Math.abs(logTimeMs - msgTimeMs) < 120000) return true;
           }
@@ -534,7 +535,7 @@ async function processConversations(
               metadata: imageUrl ? { fb_mid: fbMid, image_url: imageUrl } : { fb_mid: fbMid },
             },
           ])
-          .select("id, message_text, created_at, metadata")
+          .select("id, sender_type, message_text, created_at, metadata")
           .single();
 
         if (inserted) {

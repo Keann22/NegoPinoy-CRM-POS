@@ -6,6 +6,7 @@ import {
   updateChatbotSettings,
   updateChatbotTopicRule,
 } from '@/lib/services/chatbot/chatbot-settings-service';
+import { getMessengerDeliveryStatus, sendMessengerReply } from '@/lib/services/chatbot/messenger-send-service';
 import { getTaskCaller } from '@/lib/services/staff-tasks/task-caller';
 
 export const dynamic = 'force-dynamic';
@@ -21,7 +22,8 @@ export async function GET() {
     if (!caller || !caller.isManagement) {
       return NextResponse.json({ error: 'Owners only' }, { status: 403 });
     }
-    return NextResponse.json(await loadChatbotSettingsAndRules(supabase));
+    const data = await loadChatbotSettingsAndRules(supabase);
+    return NextResponse.json({ ...data, deliveryStatus: getMessengerDeliveryStatus() });
   } catch (err) {
     return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 });
   }
@@ -67,22 +69,31 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Owners only' }, { status: 403 });
     }
 
-    const body = (await req.json()) as { action?: 'test_meta_send'; psid?: string; text?: string };
-    if (body.action !== 'test_meta_send' || !body.psid?.trim()) {
-      return NextResponse.json({ error: 'Specify action=test_meta_send and a test PSID.' }, { status: 400 });
+    const body = (await req.json()) as {
+      action?: 'test_send' | 'test_meta_send';
+      psid?: string;
+      text?: string;
+    };
+    if ((body.action !== 'test_send' && body.action !== 'test_meta_send') || !body.psid?.trim()) {
+      return NextResponse.json({ error: 'Specify action=test_send and a test PSID.' }, { status: 400 });
     }
 
     const testText =
       body.text?.trim() ||
-      '[NegoPinoy Test] Meta Send permission check — if you received this, 1-switch Auto-Send is ready.';
-    const { data, error } = await supabase.functions.invoke('facebook-webhook', {
-      body: { action: 'send_reply', psid: body.psid.trim(), text: testText },
+      '[NegoPinoy Test] Messenger delivery check — if you received this, Test Send works.';
+    const res = await sendMessengerReply(supabase, {
+      psid: body.psid.trim(),
+      text: testText,
+      isAutomated: false,
     });
 
-    if (error) {
-      return NextResponse.json({ success: false, error: error.message }, { status: 400 });
+    if (!res.ok) {
+      return NextResponse.json(
+        { success: false, channel: res.channel, error: res.error || 'Messenger send failed' },
+        { status: 400 }
+      );
     }
-    return NextResponse.json({ success: true, data });
+    return NextResponse.json({ success: true, channel: res.channel, messageId: res.messageId });
   } catch (err) {
     return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 });
   }
