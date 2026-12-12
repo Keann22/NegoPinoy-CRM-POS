@@ -363,6 +363,12 @@ Receipts:
   mixed-variety lines at the same price, `Not a product`, and `Not in our list`)
   right inside each slip (replacing the standalone "From receipts: match these" box).
   Owners can also preview or copy/download the slip image from Snap Receipt (**Staff Slip**).
+- **Inline Receiving inside Delivery Slips (2026-12-11):**
+  staff can also enter counted quantities, variant splits, shortage reasons, and `3C`/`4A` destination directly inside each Delivery Slip on `/dashboard/inventory/receive` (showing the same 48-hour picker count warnings and replacement reservations as Pending Incoming Items, with **Fill Blanks with Expected** and **Receive All Entered**), without leaving the slip to re-find items below. Once received on the slip, the item clears from Pending Incoming Items. Owner **Staff Slip** previews remain read-only.
+  **Review fixes (same day):** Fill Blanks only fills lines left blank (it used to overwrite a count staff had typed, e.g. 4 of 5, with 5, so the shortage was never reported), and a qty it filled that nobody changed asks "Did you count every piece?" before it goes into stock (staff copy the expected number when they see it). **The same purchase line can't be received twice:** it shows on both the slip and Pending Incoming, on any of Jas's accounts, so each receive says how many pieces its screen showed as left; if someone received some since, the whole receive is refused ("refresh and enter only what is left") before anything is saved, and two receives at the same moment can't both go through. More than expected is still allowed (supplier sent extra), but the slip and Pending Incoming warn and ask "Did the supplier really send extra?" first.
+  **Close short** (both screens) now says what it does: the pieces not delivered are dropped from the purchase and NOT added to stock (it used to say "marked complete"). It counts the whole purchase line, which can cover several slip lines. The short-delivery alert still closes by itself, but first gets a note "Closed short by Jas: N pcs not delivered", and if nothing had been received yet (no prior alert), owners get a bell notification and resolved audit note. Deleting a recorded purchase line (Trash on Pending Incoming) is owners/admins only; staff use Close Short. A slip line whose rest waits per variant points to Pending Incoming Items (no such case in the data on 2026-12-11).
+  **Fill Blanks with Expected** stays only on Delivery Slips (never on Pending Incoming Items, which lists in-transit online orders across all buying days), and Pending Incoming keeps typed counts on remaining lines if a `409` refresh happens.
+  **Only owners, admins and inventory** can receive stock or close short (sales and cashier accounts could through the API; the Receiving page was never in their menu). The "picker found more, held" banner is gone: held counts stopped on 2026-11-26 and none are open. Warehouse pickers say 3C / 4A.
 - **Fixing a wrong match on a slip** (built 2026-12-04, `ac120a2` + fixes): staff tap
   **Change** (matched, nothing received yet), **Re-match** (Removed) or **Undo** (Not a
   product) to re-open the line. Nothing received can be changed. Undoing a match
@@ -1252,6 +1258,16 @@ How it works (built 2026-11-20):
   orders (e.g. #D74BA4C: 3 of its 10 OS items on the shelf after older orders).
 - **The Procurement Sheet's Need to Buy is not changed** (owner chose not to subtract
   the shelf there), so a covered item can still be listed there.
+- **Ready to Pick merged into Priority List (owner, 2026-12-12):** To remove the duplicate
+  picking view and show pickers which orders are priority, `Tasks → Ready to Pick` now lives
+  as the **Ready to pick** tab on **Priority List** (`/dashboard/priority?tab=ready_to_pick`),
+  and `/dashboard/tasks/ready-to-pick` redirects there. Shelf allocation stays strictly
+  paid-first then oldest, while display order sorts **Send today → Urgent / OK to ship →
+  Fully paid → Others** (with `Send today`, `Urgent`, `OK to ship`, `Followed up`, and
+  `Printed` badges on cards and printouts). **Ready to pack** now holds only already-picked
+  orders (`Picked`, `Photo`, `Packed`, `For Shipping`), while unpicked `Processing` orders go
+  to **Ready to pick** and paid-in-stock `Pending Payment` / `Waiting for Stock` orders go to
+  **Waiting for items** for sales to move to `Processing`.
 
 ## Notes for a person or team (owner, 2026-11-25; built 2026-11-25)
 
@@ -1869,3 +1885,4 @@ How it works (built 2026-12-01):
   - Expense category: `Customer Refund (cancelled order)`. Excluded from P&L and Owner Dashboard `Net Profit` operating expenses (`isExcludedFromOperatingExpenses`, since `Cancelled` orders are already excluded from sales) and **included** in Cash Flow (by `expense_date`) as cash out.
 - **Customer Store Credit Cash-Out:**
   - On `/dashboard/customers/[id]` (`CustomerDetailHeader`), `Refund Store Credit` (`RefundStoreCreditDialog`) atomically locks the customer row, verifies `store_credit >= amount` (no zero-clamping), deducts the refunded amount in `store_credit_entries` (`reason = 'store_credit_refund'`), and logs an expense under `Customer Refund (store credit cash-out)` plus `audit_logs` in one transaction.
+  - Excluded from P&L and Owner Dashboard `Net Profit` operating expenses (to avoid double-counting when the customer's prior overpayment/return was already booked) and **included** in Cash Flow (by `expense_date`) as cash out. (Distinct from `Customer Refund (store credit)` on returns, which is P&L-only / non-cash.)
