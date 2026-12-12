@@ -38,7 +38,10 @@ export function useCustomersList(
   }, [userProfile, isSalesOnly, reloadTick]);
 
   useEffect(() => {
-    if (!userProfile || personaFilter !== 'all') return;
+    if (!userProfile || personaFilter !== 'all') {
+      setIsLoading(false);
+      return;
+    }
     let isMounted = true;
     const fetchCustomers = async () => {
       setIsLoading(true);

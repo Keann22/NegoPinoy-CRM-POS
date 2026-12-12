@@ -88,6 +88,12 @@ export function useOrderDialog(props: UseOrderDialogProps) {
         },
     });
 
+    // Declare before reset effects so useFieldArray subscribes before initial mount resets fire.
+    const { fields, append, remove } = useFieldArray({
+        control: form.control,
+        name: "orderItems"
+    });
+
     const handleOpenChange = (isOpen: boolean) => {
         if (!isOpen) {
             if (!isEditing) {
@@ -262,11 +268,6 @@ export function useOrderDialog(props: UseOrderDialogProps) {
         });
         wasInstallmentActive.current = installmentActive;
     }, [installmentActive, form, productPriceCache]);
-
-    const { fields, append, remove } = useFieldArray({
-        control: form.control,
-        name: "orderItems"
-    });
 
     const { subtotal, totalDiscount } = form.watch('orderItems').reduce((acc, item) => {
         const itemPrice = item.sellingPriceAtSale || 0;
