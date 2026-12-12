@@ -92,9 +92,24 @@ export async function answerTask(
       .is('released_at', null)
       .maybeSingle();
     if (error) throw error;
-    if (hold) await releaseShipHold(supabase, hold.id as string, caller.name);
-    await resolvePickSkips(supabase, [order.id], 'pick_now', caller.name);
-    const parts = ['OK to ship', hold ? 'hold released' : null, note || null].filter(Boolean);
+    const releasedIds = hold ? await releaseShipHold(supabase, hold.id as string, caller.name) : [];
+    const pickSkipTargetIds = Array.from(new Set([order.id, ...releasedIds]));
+    const resolvedSkipIds = await resolvePickSkips(supabase, pickSkipTargetIds, 'pick_now', caller.name);
+    if (resolvedSkipIds.length > 0) {
+      await supabase.from('order_logs').insert(
+        resolvedSkipIds.map((id) => ({
+          order_id: id,
+          status: 'Pick It Now',
+          user_name: caller.name,
+          snapshot_data: { answered: 'Sales: OK to ship (task answer)', note: note || null },
+        })),
+      );
+    }
+    const parts = [
+      'OK to ship',
+      hold ? 'hold released' : resolvedSkipIds.length > 0 ? 'pick it now' : null,
+      note || null,
+    ].filter(Boolean);
     await markDone(supabase, taskId, caller, { note: parts.join(' · ') });
     const told = await tellWarehouseOkToShip(supabase, row, { id: caller.id, name: caller.name }, note || null);
     const warehouse = told.told.length || told.created ? ' The warehouse was told.' : '';

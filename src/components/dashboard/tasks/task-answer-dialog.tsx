@@ -8,6 +8,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
 import { reloadMyTasks, TASKS_CHANGED_EVENT } from '@/hooks/useStaffTasks';
+import { SHIP_HOLDS_CHANGED_EVENT } from '@/hooks/useShipHolds';
 import { WAIT_HOURS } from '@/lib/services/staff-tasks/task-dates';
 import type { StaffTask, TaskAnswer } from '@/types/staff-tasks.types';
 
@@ -50,6 +51,9 @@ async function postAnswer(taskId: string, answer: TaskAnswer, note: string): Pro
   if (!res.ok) throw new Error(json.error || 'Not saved');
   await reloadMyTasks();
   window.dispatchEvent(new Event(TASKS_CHANGED_EVENT));
+  if (answer === 'ok_to_ship' || answer === 'cancel') {
+    window.dispatchEvent(new Event(SHIP_HOLDS_CHANGED_EVENT));
+  }
   return String(json.outcome || 'Saved');
 }
 

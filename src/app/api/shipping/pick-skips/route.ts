@@ -1,8 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { createClient as createSessionClient } from '@/lib/supabase/server';
-import { isStaffUser } from '@/lib/auth/staff-roles';
-import { isManagementUser } from '@/lib/services/purchase-summary-service';
+import { getTaskCaller } from '@/lib/services/staff-tasks/task-caller';
 import {
   PickSkipError, answerPickSkip, createPickSkip, getDeferredPicks, listPickQuestions,
 } from '@/lib/services/shipping/pick-skip-service';
@@ -14,17 +12,7 @@ export const runtime = 'nodejs';
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
 const ANSWERS: PickSkipAnswer[] = ['pick_now', 'waiting'];
 
-async function getCaller() {
-  const session = await createSessionClient();
-  const { data: { user } } = await session.auth.getUser();
-  if (!user || !isStaffUser(user)) return null;
-  const meta = (user.user_metadata || {}) as { first_name?: string; last_name?: string };
-  return {
-    id: user.id,
-    name: `${meta.first_name || ''} ${meta.last_name || ''}`.trim() || user.email || 'Staff',
-    isManagement: isManagementUser(user),
-  };
-}
+const getCaller = getTaskCaller;
 
 function fail(err: unknown) {
   if (err instanceof PickSkipError) return NextResponse.json({ error: err.message }, { status: 400 });

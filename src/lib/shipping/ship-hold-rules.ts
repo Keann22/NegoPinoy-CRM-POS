@@ -97,39 +97,93 @@ export interface DelegatedTaskCheckRow {
   assignee_ids: string[] | null;
   assigned_by_id: string | null;
   created_at: string;
+  progress?: string | null;
 }
+
+/** Task wording that triggers AssignTaskDialog's "not ready to ship" warning. */
+export const TASK_SHIP_WORDS = /ipadala|padala|i-?book|ship/i;
 
 /**
  * True when any order in `orderIds` already has an open regular task delegated to
- * another staff member (not a self-reminder, not assigned to `callerId`) within the
- * last `OWNER_AFTER_DAYS` days. Used to clear owner-escalated hold pop-up cards
- * while the SA works on the task, while re-escalating if still open after 3 days.
+ * a Sales Agent (not a self-reminder, not assigned to `callerId`, and not marked
+ * `progress === 'problem'`) within the last `OWNER_AFTER_DAYS` days. Used to clear
+ * owner-escalated hold pop-up cards while the SA works on the task, while
+ * re-escalating if still open after 3 days.
  */
 export function hasRecentDelegatedTask(
   orderIds: string[],
   openTasks: DelegatedTaskCheckRow[],
   callerId: string | undefined,
   nowMs = Date.now(),
+  salesUserIds?: ReadonlySet<string>,
 ): boolean {
   if (orderIds.length === 0 || openTasks.length === 0) return false;
   const orderSet = new Set(orderIds);
   const cutoffMs = nowMs - OWNER_AFTER_DAYS * 86400000;
   return openTasks.some((t) => {
     if (!t.order_id || !orderSet.has(t.order_id)) return false;
+    if (t.progress === 'problem') return false;
     const createdMs = new Date(t.created_at).getTime();
     if (Number.isNaN(createdMs) || createdMs <= cutoffMs) return false;
     const assignees = t.assignee_ids || [];
     if (assignees.length === 0) return false;
     if (t.assigned_by_id && assignees.includes(t.assigned_by_id)) return false;
     if (callerId && assignees.includes(callerId)) return false;
+    if (salesUserIds && !assignees.some((id) => salesUserIds.has(id))) return false;
     return true;
   });
 }
 
+/** Unique sales agent names from a possibly comma-separated display string. */
+export function parseSalesAgentNames(salesPersonName: string | null | undefined): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const part of (salesPersonName || '').split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    out.push(trimmed);
+  }
+  return out;
+}
+
 /** First sales agent name from a possibly comma-separated display string, or null. */
 export function firstSalesAgentName(salesPersonName: string | null | undefined): string | null {
-  const first = (salesPersonName || '').split(',')[0]?.trim();
-  return first || null;
+  return parseSalesAgentNames(salesPersonName)[0] ?? null;
+}
+
+/**
+ * Match pre-filled assignee display names against `people` (from `useTaskPeople`).
+ * Excludes `excludeKey` (e.g. `myKey` when delegating) and requires `>= 3` chars
+ * on both sides before falling back to prefix matching.
+ */
+export function matchDefaultAssigneeKeys(
+  names: string[],
+  people: { key: string; name: string }[],
+  excludeKey?: string | null,
+): string[] {
+  if (names.length === 0 || people.length === 0) return [];
+  const candidates = excludeKey ? people.filter((p) => p.key !== excludeKey) : people;
+  const matched: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of names) {
+    const target = raw.trim().toLowerCase();
+    if (!target) continue;
+    const exact = candidates.find((p) => p.name.trim().toLowerCase() === target);
+    const hit = exact ?? (target.length >= 3
+      ? candidates.find((p) => {
+          const pname = p.name.trim().toLowerCase();
+          return pname.length >= 3 && (target.startsWith(pname) || pname.startsWith(target));
+        })
+      : undefined);
+    if (hit && !seen.has(hit.key)) {
+      seen.add(hit.key);
+      matched.push(hit.key);
+    }
+  }
+  return matched;
 }
 
 export type SendBackTaskDraftInput =
@@ -146,6 +200,7 @@ export type SendBackTaskDraftInput =
 export interface SendBackTaskDraft {
   order: { id: string; label: string };
   assigneeName: string | null;
+  assigneeNames: string[];
   defaultMessage: string;
 }
 
@@ -155,10 +210,12 @@ export interface SendBackTaskDraft {
  * not show a false-positive ready-to-ship warning.
  */
 export function buildSendBackTaskDraft(input: SendBackTaskDraftInput): SendBackTaskDraft | null {
+  const assigneeNames = parseSalesAgentNames(input.salesPersonName);
   if (input.kind === 'pick_question') {
     return {
       order: { id: input.orderId, label: `${input.shortId} · ${input.customerName}` },
-      assigneeName: firstSalesAgentName(input.salesPersonName),
+      assigneeName: assigneeNames[0] ?? null,
+      assigneeNames,
       defaultMessage: 'Not picked yet — please set a new date or tell us what to do with this order.',
     };
   }
@@ -172,7 +229,8 @@ export function buildSendBackTaskDraft(input: SendBackTaskDraftInput): SendBackT
     : `Held order (ask date was ${shortPhtDate(input.checkOn)})${groupPart} — please set a new date or tell us what to do.`;
   return {
     order: { id: primary.id, label: `${primary.shortId} · ${input.customerName}` },
-    assigneeName: firstSalesAgentName(input.salesPersonName),
+    assigneeName: assigneeNames[0] ?? null,
+    assigneeNames,
     defaultMessage,
   };
 }

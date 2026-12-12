@@ -14,6 +14,7 @@ import type { OrderShipContext } from '@/lib/services/order-ship-context-service
 import { shipsBeforePaid } from '@/lib/priority/priority-rules';
 import { OrderSearch } from '@/components/dashboard/order-search';
 import { dueFromPick, phtDateString, type DuePick } from '@/lib/services/staff-tasks/task-dates';
+import { TASK_SHIP_WORDS, matchDefaultAssigneeKeys } from '@/lib/shipping/ship-hold-rules';
 import { useUser } from '@/lib/supabase/hooks';
 import { cn } from '@/lib/utils';
 
@@ -36,9 +37,6 @@ const peso = (n: number) => {
   const cents = Math.round(v * 100) % 100 !== 0;
   return `₱${v.toLocaleString('en-PH', { minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: 2 })}`;
 };
-
-/** A task that tells staff to send or book the order. */
-const SHIP_WORDS = /ipadala|padala|i-?book|ship/i;
 
 /**
  * Why "OK to ship" may be wrong for this order (found 2026-11-24: #020106B
@@ -66,13 +64,15 @@ interface Props {
   onOpenChange: (open: boolean) => void;
   /** Opened from an order: it's attached and can't be changed. */
   order?: TaskOrderRef | null;
-  onCreated?: (info?: { who: string; message: string }) => void;
+  onCreated?: (info?: { who: string; message: string }) => void | Promise<void>;
   /** "Task for me" (owner, 2026-11-25): starts with yourself picked. */
   forSelf?: boolean;
   /** Optional prefilled task text (e.g. from Packed Orders → Ask Sales). */
   defaultMessage?: string;
   /** Optional staff name to pre-select when opening. */
   defaultAssigneeName?: string | null;
+  /** Optional list of staff names to pre-select when opening (e.g. multi-SA ship-together group). */
+  defaultAssigneeNames?: string[] | null;
   /** Optional default deadline preset when opening (e.g. 'today'). */
   defaultDue?: DuePick;
 }
@@ -86,6 +86,7 @@ export function AssignTaskDialog({
   forSelf = false,
   defaultMessage = '',
   defaultAssigneeName = null,
+  defaultAssigneeNames = null,
   defaultDue,
 }: Props) {
   const { toast } = useToast();
@@ -100,35 +101,40 @@ export function AssignTaskDialog({
   const [pickedKeys, setPickedKeys] = useState<string[] | null>(null);
   const [message, setMessage] = useState(defaultMessage);
   const [pickedOrder, setPickedOrder] = useState<TaskOrderRef | null>(null);
-  const [due, setDue] = useState<DuePick>('none');
+  const [due, setDue] = useState<DuePick>(defaultDue || 'none');
   const [dueDate, setDueDate] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (!open) return;
-    if (defaultMessage) setMessage(defaultMessage);
-    if (defaultDue) setDue(defaultDue);
+    if (open) {
+      setPickedKeys(null);
+      setPickedOrder(null);
+      setMessage(defaultMessage);
+      setDue(defaultDue || 'none');
+      setDueDate('');
+    } else {
+      setPickedKeys(null);
+      setPickedOrder(null);
+      setMessage('');
+      setDue('none');
+      setDueDate('');
+    }
   }, [open, defaultMessage, defaultDue]);
 
-  const matchedDefaultKey = (() => {
-    if (!defaultAssigneeName) return null;
-    const target = defaultAssigneeName.trim().toLowerCase();
-    const exact = allPeople.find((p) => p.name.trim().toLowerCase() === target);
-    if (exact) return exact.key;
-    const prefix = allPeople.find((p) => {
-      const pname = p.name.trim().toLowerCase();
-      return pname.length >= 3 && (target.startsWith(pname) || pname.startsWith(target));
-    });
-    return prefix?.key || null;
-  })();
+  const assigneeNamesInput = defaultAssigneeNames && defaultAssigneeNames.length > 0
+    ? defaultAssigneeNames
+    : defaultAssigneeName
+      ? [defaultAssigneeName]
+      : [];
+  const matchedDefaultKeys = matchDefaultAssigneeKeys(assigneeNamesInput, allPeople, forSelf ? null : myKey);
 
-  // Nobody tapped yet: "Task for me" starts with you picked; otherwise optional default assignee.
-  const personKeys = pickedKeys ?? (forSelf && myKey ? [myKey] : matchedDefaultKey ? [matchedDefaultKey] : []);
+  // Nobody tapped yet: "Task for me" starts with you picked; otherwise optional default assignee(s).
+  const personKeys = pickedKeys ?? (forSelf && myKey ? [myKey] : matchedDefaultKeys);
   const onlyMe = personKeys.length === 1 && personKeys[0] === myKey;
 
   const order = fixedOrder || pickedOrder;
   const shipContext = useOrderShipContext(open ? order?.id : null);
-  const warnings = shipContext && SHIP_WORDS.test(message) ? shipWarnings(shipContext) : [];
+  const warnings = shipContext && TASK_SHIP_WORDS.test(message) ? shipWarnings(shipContext) : [];
   const canSave = personKeys.length > 0 && message.trim().length > 0 && (due !== 'date' || !!dueDate);
 
   const close = (next: boolean) => {
@@ -147,7 +153,7 @@ export function AssignTaskDialog({
       toast(onlyMe
         ? { title: 'Added to your tasks', description: 'It stays on your dashboard until you tap Done.' }
         : { title: `Task sent to ${who}`, description: 'They get a pop-up. You get a bell when it\'s done.' });
-      onCreated?.({ who, message: message.trim() });
+      await onCreated?.({ who, message: message.trim() });
       close(false);
     } catch (e) {
       toast({ variant: 'destructive', title: 'Task not sent', description: e instanceof Error ? e.message : String(e) });

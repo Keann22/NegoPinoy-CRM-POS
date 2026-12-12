@@ -8,7 +8,7 @@ import {
   SHIP_HOLD_KINDS, type NewShipHold, type ShipHoldAnswer, type ShipHoldDetail, type ShipHoldFormData,
   type ShipHoldKind, type ShipHoldPrompt, type ShipVia,
 } from '@/types/ship-holds.types';
-import { loadRecentOpenTasksForOrders, resolvePickSkips } from './pick-skip-service';
+import { loadRecentOpenTasksForOrders, loadSalesUserIds, resolvePickSkips } from './pick-skip-service';
 
 /*
  * Structured "not for shipping yet" holds (owner, 2026-11-24, phase 2).
@@ -282,12 +282,15 @@ export async function listShipHoldPrompts(
   const escalatedOrderIds = caller.isManagement
     ? candidates.filter((c) => !c.mine).flatMap((c) => c.detail.orders.map((o) => o.id))
     : [];
-  const recentTasks = escalatedOrderIds.length > 0
-    ? await loadRecentOpenTasksForOrders(supabase, escalatedOrderIds, nowMs)
-    : [];
+  const [recentTasks, salesUserIds] = escalatedOrderIds.length > 0
+    ? await Promise.all([
+        loadRecentOpenTasksForOrders(supabase, escalatedOrderIds, nowMs),
+        loadSalesUserIds(supabase),
+      ])
+    : [[], undefined];
 
   const out: ShipHoldPrompt[] = candidates
-    .filter((c) => c.mine || !hasRecentDelegatedTask(c.detail.orders.map((o) => o.id), recentTasks, caller.id, nowMs))
+    .filter((c) => c.mine || !hasRecentDelegatedTask(c.detail.orders.map((o) => o.id), recentTasks, caller.id, nowMs, salesUserIds))
     .map(({ mine: _mine, ...p }) => p);
   // Complete groups first, then the oldest check date.
   return out.sort((a, b) => (a.reason === b.reason ? a.detail.checkOn.localeCompare(b.detail.checkOn) : a.reason === 'complete' ? -1 : 1));

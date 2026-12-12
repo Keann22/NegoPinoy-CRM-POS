@@ -1,4 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { staffRoleNames } from '@/lib/auth/staff-roles';
+import { staffAccounts } from '@/lib/services/staff-tasks/task-people';
 import {
   ASK_AGAIN_HOURS, NOT_PICKED_STATUSES, OWNER_AFTER_DAYS, PICK_LEAD_DAYS, addDaysPht,
   hasRecentDelegatedTask, pickStartsOn, shortOrderId, type DelegatedTaskCheckRow,
@@ -88,13 +90,16 @@ export async function createPickSkip(
   await logOrder(supabase, input.orderId, 'Not Picked Yet', actorName, { reason: PICK_SKIP_REASONS[input.reason].label, note: note || null });
 }
 
-/** Close the open questions on these orders (sales set a hold, said pick it, or the order moved on). */
-export async function resolvePickSkips(supabase: SupabaseClient, orderIds: string[], resolution: string, actorName: string): Promise<void> {
-  if (orderIds.length === 0) return;
-  const { error } = await supabase.from(TABLE)
+/** Close the open questions on these orders (sales set a hold, said pick it, or the order moved on). Returns resolved order IDs. */
+export async function resolvePickSkips(supabase: SupabaseClient, orderIds: string[], resolution: string, actorName: string): Promise<string[]> {
+  const uniqueIds = Array.from(new Set(orderIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return [];
+  const { data, error } = await supabase.from(TABLE)
     .update({ resolved_at: new Date().toISOString(), resolved_by_name: actorName, resolution })
-    .in('order_id', orderIds).is('resolved_at', null);
+    .in('order_id', uniqueIds).is('resolved_at', null)
+    .select('order_id');
   if (error) throw error;
+  return Array.from(new Set(((data || []) as { order_id: string }[]).map((r) => r.order_id)));
 }
 
 export async function answerPickSkip(supabase: SupabaseClient, id: string, answer: PickSkipAnswer, actorName: string): Promise<void> {
@@ -113,6 +118,22 @@ export async function answerPickSkip(supabase: SupabaseClient, id: string, answe
 }
 
 /**
+ * Load user IDs of non-management Sales Agents so owner hold/pick-question cards
+ * only clear when delegated to an SA (not when assigned to Warehouse/Inventory).
+ */
+export async function loadSalesUserIds(supabase: SupabaseClient): Promise<Set<string>> {
+  const accounts = await staffAccounts(supabase);
+  const ids = new Set<string>();
+  for (const u of accounts) {
+    const roles = staffRoleNames(u);
+    if (roles.includes('Sales') && !roles.includes('Owner') && !roles.includes('Admin')) {
+      ids.add(u.id);
+    }
+  }
+  return ids;
+}
+
+/**
  * Load open regular staff tasks created within `OWNER_AFTER_DAYS` for `orderIds`
  * so owner-escalated pop-up cards can clear while an SA is working on a delegated task.
  */
@@ -128,7 +149,7 @@ export async function loadRecentOpenTasksForOrders(
   for (let i = 0; i < uniqueIds.length; i += 150) {
     const { data, error } = await supabase
       .from('staff_tasks')
-      .select('order_id, assignee_ids, assigned_by_id, created_at')
+      .select('order_id, assignee_ids, assigned_by_id, created_at, progress')
       .in('order_id', uniqueIds.slice(i, i + 150))
       .eq('status', 'open')
       .is('kind', null)
@@ -187,12 +208,15 @@ export async function listPickQuestions(
   const escalatedOrderIds = caller.isManagement
     ? candidates.filter((c) => !c.mine).map((c) => c.orderId)
     : [];
-  const recentTasks = escalatedOrderIds.length > 0
-    ? await loadRecentOpenTasksForOrders(supabase, escalatedOrderIds, nowMs)
-    : [];
+  const [recentTasks, salesUserIds] = escalatedOrderIds.length > 0
+    ? await Promise.all([
+        loadRecentOpenTasksForOrders(supabase, escalatedOrderIds, nowMs),
+        loadSalesUserIds(supabase),
+      ])
+    : [[], undefined];
 
   const out: PickQuestion[] = candidates
-    .filter((c) => c.mine || !hasRecentDelegatedTask([c.orderId], recentTasks, caller.id, nowMs))
+    .filter((c) => c.mine || !hasRecentDelegatedTask([c.orderId], recentTasks, caller.id, nowMs, salesUserIds))
     .map(({ mine: _mine, ...q }) => q);
   return out.sort((a, b) => a.at.localeCompare(b.at));
 }

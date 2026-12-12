@@ -8,6 +8,7 @@ import { useToast } from '@/hooks/use-toast';
 import { usePopupSnooze } from '@/hooks/usePopupSnooze';
 import { useUserProfile } from '@/hooks/useUserProfile';
 import { SHIP_HOLDS_CHANGED_EVENT, answerShipHold, fetchShipHoldPrompts } from '@/hooks/useShipHolds';
+import { TASKS_CHANGED_EVENT } from '@/hooks/useStaffTasks';
 import { answerPickSkip, fetchPickQuestions } from '@/hooks/usePickSkips';
 import { buildSendBackTaskDraft, shortPhtDate, type SendBackTaskDraft } from '@/lib/shipping/ship-hold-rules';
 import type { PickQuestion, PickSkipAnswer } from '@/types/pick-skips.types';
@@ -48,10 +49,12 @@ export function ShipHoldPopup() {
     const initial = setTimeout(() => { void load(); }, 2200);
     const t = setInterval(load, REFRESH_MS);
     window.addEventListener(SHIP_HOLDS_CHANGED_EVENT, load);
+    window.addEventListener(TASKS_CHANGED_EVENT, load);
     return () => {
       clearTimeout(initial);
       clearInterval(t);
       window.removeEventListener(SHIP_HOLDS_CHANGED_EVENT, load);
+      window.removeEventListener(TASKS_CHANGED_EVENT, load);
     };
   }, [load]);
   const { minimized, setMinimized } = usePopupSnooze('ship-holds', load);
@@ -108,10 +111,10 @@ export function ShipHoldPopup() {
         open={!!assignTarget}
         onOpenChange={(o) => { if (!o) setAssignTarget(null); }}
         order={assignTarget?.order || null}
-        defaultAssigneeName={assignTarget?.assigneeName || null}
+        defaultAssigneeNames={assignTarget?.assigneeNames || null}
         defaultMessage={assignTarget?.defaultMessage || ''}
         defaultDue="today"
-        onCreated={() => { void load(); }}
+        onCreated={() => load()}
       />
     </>
   );
@@ -159,7 +162,7 @@ export function ShipHoldPopup() {
                 busy={busyId === q.id}
                 onAnswer={(a) => answerQuestion(q, a)}
                 onSetDate={() => openEdit(q.orderId, 'date')}
-                onSendBackToSa={isManagement ? () => {
+                onSendBackToSa={isManagement && (q.overdue || !q.salesPersonName) ? () => {
                   const draft = buildSendBackTaskDraft({
                     kind: 'pick_question',
                     orderId: q.orderId,
@@ -178,7 +181,7 @@ export function ShipHoldPopup() {
                 busy={busyId === p.id}
                 onAnswer={(a, checkOn) => answer(p, a, checkOn)}
                 onEdit={() => openEdit(p.detail.orders[0]?.id || null)}
-                onSendBackToSa={isManagement && p.detail.orders[0] ? () => {
+                onSendBackToSa={isManagement && p.detail.orders[0] && (p.overdue || !p.salesPersonName) ? () => {
                   const draft = buildSendBackTaskDraft({
                     kind: 'ship_hold',
                     reason: p.reason,
