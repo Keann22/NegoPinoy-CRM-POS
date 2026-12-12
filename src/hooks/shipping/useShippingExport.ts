@@ -1,4 +1,5 @@
 import { format } from 'date-fns';
+import { useToast } from '@/hooks/use-toast';
 import type { ShippingOrder } from '../useForShipping';
 import { exportBoxCods, freeShippingNote, owedNow } from '@/lib/services/shipping/courier-cod';
 
@@ -39,6 +40,7 @@ export const mapToSPXAddress = (region: string, province: string, city: string, 
 };
 
 export function useShippingExport(orders: ShippingOrder[], setLoading: (val: boolean) => void) {
+  const { toast } = useToast();
   const handleExportExcel = async () => {
     if (orders.length === 0) return;
     
@@ -141,20 +143,22 @@ export function useShippingExport(orders: ShippingOrder[], setLoading: (val: boo
         }
       });
 
-      const [XLSX, { saveAs }] = await Promise.all([
-        import('xlsx'),
-        import('file-saver'),
-      ]);
+      const XLSX = await import('xlsx');
       const ws = XLSX.utils.aoa_to_sheet(rows);
       const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, "Sheet1");
-      
-      const excelBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
-      const blob = new Blob([excelBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-      saveAs(blob, `For_Shipping_${format(new Date(), 'yyyyMMdd_HHmm')}.xlsx`);
+      XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+
+      XLSX.writeFile(wb, `For_Shipping_${format(new Date(), 'yyyyMMdd_HHmm')}.xlsx`, {
+        bookType: 'xlsx',
+      });
       
     } catch (error) {
-      console.error("Failed to generate Excel file:", error);
+      console.error('Failed to generate Excel file:', error);
+      toast({
+        variant: 'destructive',
+        title: 'Download Failed',
+        description: error instanceof Error ? error.message : 'Failed to generate Excel file.',
+      });
     } finally {
       setLoading(false);
     }
