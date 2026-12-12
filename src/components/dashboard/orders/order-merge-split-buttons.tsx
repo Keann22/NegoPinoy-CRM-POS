@@ -1,11 +1,12 @@
 'use client';
 
 import { MergeOrderDetailButton } from './merge-order-detail-button';
+import { MovePaymentDetailButton } from './move-payment-detail-button';
 import { SplitOrderDetailButton } from './split-order-detail-button';
 import { extractBoxTrackingNumber } from '@/lib/services/orders/order-merge-rules';
 import type { Order, OrderItem } from '@/types/order.types';
 
-/** Merge Orders + Split Items on Order Detail (Sales and Owners, the customer's own agent). */
+/** Merge Orders, Split Items, and Move Payment on Order Detail (Sales and Owners, the customer's own agent). */
 export function OrderMergeSplitButtons({
   order,
   orderItems,
@@ -45,6 +46,14 @@ export function OrderMergeSplitButtons({
         trackingNumber={trackingNumber}
         canSplit={canEdit}
         onSplit={onMerged}
+      />
+      <MovePaymentDetailButton
+        orderId={order.id}
+        orderStatus={order.orderStatus}
+        amountPaid={order.amountPaid ?? 0}
+        trackingNumber={trackingNumber}
+        canMove={canEdit}
+        onMoved={onMerged}
       />
     </>
   );
