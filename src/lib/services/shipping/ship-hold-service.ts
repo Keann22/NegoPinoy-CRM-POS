@@ -1,14 +1,14 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
-  ASK_AGAIN_HOURS, OPEN_ORDER_STATUSES, OWNER_AFTER_DAYS, addDaysPht, holdComplete, orderReadiness, phtToday, shortOrderId,
-  shortPhtDate,
+  ASK_AGAIN_HOURS, OPEN_ORDER_STATUSES, OWNER_AFTER_DAYS, addDaysPht, hasRecentDelegatedTask, holdComplete,
+  orderReadiness, phtToday, shortOrderId, shortPhtDate,
 } from '@/lib/shipping/ship-hold-rules';
 import { listOpenRegularTasksForOrder, type TaskCaller } from '@/lib/services/staff-tasks/staff-task-service';
 import {
   SHIP_HOLD_KINDS, type NewShipHold, type ShipHoldAnswer, type ShipHoldDetail, type ShipHoldFormData,
   type ShipHoldKind, type ShipHoldPrompt, type ShipVia,
 } from '@/types/ship-holds.types';
-import { resolvePickSkips } from './pick-skip-service';
+import { loadRecentOpenTasksForOrders, resolvePickSkips } from './pick-skip-service';
 
 /*
  * Structured "not for shipping yet" holds (owner, 2026-11-24, phase 2).
@@ -231,10 +231,11 @@ export async function answerShipHold(
 /**
  * Pop-up cards: the group is complete (packed and paid) or the check-again date
  * came. For the orders' sales agent; owners also get those with no agent and
- * those unanswered for 3 days.
+ * those unanswered for 3 days (unless an open regular task was already delegated
+ * for any order in the group within 3 days).
  */
 export async function listShipHoldPrompts(
-  supabase: SupabaseClient, caller: { name: string; isManagement: boolean },
+  supabase: SupabaseClient, caller: { id?: string; name: string; isManagement: boolean },
 ): Promise<ShipHoldPrompt[]> {
   const { holds, orders } = await loadActive(supabase);
   const details = buildDetails(holds, orders);
@@ -243,7 +244,7 @@ export async function listShipHoldPrompts(
   const ownerCutoff = addDaysPht(-OWNER_AFTER_DAYS);
   const nowMs = Date.now();
   const seen = new Set<string>();
-  const out: ShipHoldPrompt[] = [];
+  const candidates: (ShipHoldPrompt & { mine: boolean })[] = [];
 
   for (const h of holds) {
     const detail = details.get(h.order_id);
@@ -264,7 +265,7 @@ export async function listShipHoldPrompts(
 
     const first = groupHolds.find((x) => x.id === detail.id) || h;
     const mainOrder = orders.get(first.order_id);
-    out.push({
+    candidates.push({
       id: detail.id,
       reason,
       detail,
@@ -274,8 +275,20 @@ export async function listShipHoldPrompts(
       heldSince: first.created_at,
       holdText: mainOrder?.not_for_shipping_reason || null,
       overdue: !mine && overdue,
+      mine,
     });
   }
+
+  const escalatedOrderIds = caller.isManagement
+    ? candidates.filter((c) => !c.mine).flatMap((c) => c.detail.orders.map((o) => o.id))
+    : [];
+  const recentTasks = escalatedOrderIds.length > 0
+    ? await loadRecentOpenTasksForOrders(supabase, escalatedOrderIds, nowMs)
+    : [];
+
+  const out: ShipHoldPrompt[] = candidates
+    .filter((c) => c.mine || !hasRecentDelegatedTask(c.detail.orders.map((o) => o.id), recentTasks, caller.id, nowMs))
+    .map(({ mine: _mine, ...p }) => p);
   // Complete groups first, then the oldest check date.
   return out.sort((a, b) => (a.reason === b.reason ? a.detail.checkOn.localeCompare(b.detail.checkOn) : a.reason === 'complete' ? -1 : 1));
 }

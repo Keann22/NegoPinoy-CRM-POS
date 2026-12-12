@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { cancelOrder, OrderCancelError } from '@/lib/services/orders/order-cancel-service';
 import { releaseShipHold } from '@/lib/services/shipping/ship-hold-service';
+import { resolvePickSkips } from '@/lib/services/shipping/pick-skip-service';
 import { shortOrderId } from '@/lib/shipping/ship-hold-rules';
 import type { TaskAnswer } from '@/types/staff-tasks.types';
 import { getRow, markDone, TaskError, TASKS_PAGE, type TaskCaller } from './staff-task-service';
@@ -92,6 +93,7 @@ export async function answerTask(
       .maybeSingle();
     if (error) throw error;
     if (hold) await releaseShipHold(supabase, hold.id as string, caller.name);
+    await resolvePickSkips(supabase, [order.id], 'pick_now', caller.name);
     const parts = ['OK to ship', hold ? 'hold released' : null, note || null].filter(Boolean);
     await markDone(supabase, taskId, caller, { note: parts.join(' · ') });
     const told = await tellWarehouseOkToShip(supabase, row, { id: caller.id, name: caller.name }, note || null);

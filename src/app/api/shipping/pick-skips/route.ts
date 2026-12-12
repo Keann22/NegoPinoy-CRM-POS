@@ -20,6 +20,7 @@ async function getCaller() {
   if (!user || !isStaffUser(user)) return null;
   const meta = (user.user_metadata || {}) as { first_name?: string; last_name?: string };
   return {
+    id: user.id,
     name: `${meta.first_name || ''} ${meta.last_name || ''}`.trim() || user.email || 'Staff',
     isManagement: isManagementUser(user),
   };

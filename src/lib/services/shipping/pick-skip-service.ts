@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
-  ASK_AGAIN_HOURS, NOT_PICKED_STATUSES, OWNER_AFTER_DAYS, PICK_LEAD_DAYS, addDaysPht, pickStartsOn, shortOrderId,
+  ASK_AGAIN_HOURS, NOT_PICKED_STATUSES, OWNER_AFTER_DAYS, PICK_LEAD_DAYS, addDaysPht,
+  hasRecentDelegatedTask, pickStartsOn, shortOrderId, type DelegatedTaskCheckRow,
 } from '@/lib/shipping/ship-hold-rules';
 import {
   PICK_SKIP_REASONS, type PickDeferral, type PickQuestion, type PickSkipAnswer, type PickSkipInfo, type PickSkipReason,
@@ -112,11 +113,39 @@ export async function answerPickSkip(supabase: SupabaseClient, id: string, answe
 }
 
 /**
+ * Load open regular staff tasks created within `OWNER_AFTER_DAYS` for `orderIds`
+ * so owner-escalated pop-up cards can clear while an SA is working on a delegated task.
+ */
+export async function loadRecentOpenTasksForOrders(
+  supabase: SupabaseClient,
+  orderIds: string[],
+  nowMs: number,
+): Promise<DelegatedTaskCheckRow[]> {
+  const uniqueIds = Array.from(new Set(orderIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return [];
+  const cutoffIso = new Date(nowMs - OWNER_AFTER_DAYS * 86400000).toISOString();
+  const out: DelegatedTaskCheckRow[] = [];
+  for (let i = 0; i < uniqueIds.length; i += 150) {
+    const { data, error } = await supabase
+      .from('staff_tasks')
+      .select('order_id, assignee_ids, assigned_by_id, created_at')
+      .in('order_id', uniqueIds.slice(i, i + 150))
+      .eq('status', 'open')
+      .is('kind', null)
+      .gt('created_at', cutoffIso);
+    if (error) throw error;
+    out.push(...((data || []) as DelegatedTaskCheckRow[]));
+  }
+  return out;
+}
+
+/**
  * Pop-up cards: open questions on orders still not picked. For the order's
- * sales agent; owners also get those with no agent and those 3+ days old.
+ * sales agent; owners also get those with no agent and those 3+ days old
+ * (unless an open regular task was already delegated for it within 3 days).
  */
 export async function listPickQuestions(
-  supabase: SupabaseClient, caller: { name: string; isManagement: boolean },
+  supabase: SupabaseClient, caller: { id?: string; name: string; isManagement: boolean },
 ): Promise<PickQuestion[]> {
   const { data, error } = await supabase.from(TABLE).select(COLS).is('resolved_at', null).limit(2000);
   if (error) throw error;
@@ -135,7 +164,7 @@ export async function listPickQuestions(
 
   const me = caller.name.trim().toLowerCase();
   const ownerCutoff = new Date(nowMs - OWNER_AFTER_DAYS * 86400000).toISOString();
-  const out: PickQuestion[] = [];
+  const candidates: (PickQuestion & { mine: boolean })[] = [];
   for (const r of rows) {
     const o = orders.get(r.order_id);
     if (!o || !NOT_PICKED_STATUSES.includes(o.status)) continue;
@@ -143,7 +172,7 @@ export async function listPickQuestions(
     const mine = !!agent && agent.toLowerCase() === me;
     const overdue = r.created_at <= ownerCutoff;
     if (!mine && !(caller.isManagement && (!agent || overdue))) continue;
-    out.push({
+    candidates.push({
       ...infoOf(r),
       orderId: o.id,
       shortId: shortOrderId(o.id),
@@ -151,7 +180,19 @@ export async function listPickQuestions(
       customerName: one(o.customers)?.full_name || 'Customer',
       salesPersonName: agent || null,
       overdue: !mine && overdue,
+      mine,
     });
   }
+
+  const escalatedOrderIds = caller.isManagement
+    ? candidates.filter((c) => !c.mine).map((c) => c.orderId)
+    : [];
+  const recentTasks = escalatedOrderIds.length > 0
+    ? await loadRecentOpenTasksForOrders(supabase, escalatedOrderIds, nowMs)
+    : [];
+
+  const out: PickQuestion[] = candidates
+    .filter((c) => c.mine || !hasRecentDelegatedTask([c.orderId], recentTasks, caller.id, nowMs))
+    .map(({ mine: _mine, ...q }) => q);
   return out.sort((a, b) => a.at.localeCompare(b.at));
 }

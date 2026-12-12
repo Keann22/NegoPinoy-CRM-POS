@@ -73,6 +73,8 @@ interface Props {
   defaultMessage?: string;
   /** Optional staff name to pre-select when opening. */
   defaultAssigneeName?: string | null;
+  /** Optional default deadline preset when opening (e.g. 'today'). */
+  defaultDue?: DuePick;
 }
 
 /** Owners give a staff member a task, optionally about an order, with an optional deadline. */
@@ -84,6 +86,7 @@ export function AssignTaskDialog({
   forSelf = false,
   defaultMessage = '',
   defaultAssigneeName = null,
+  defaultDue,
 }: Props) {
   const { toast } = useToast();
   const { user } = useUser();
@@ -102,8 +105,10 @@ export function AssignTaskDialog({
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (open && defaultMessage) setMessage(defaultMessage);
-  }, [open, defaultMessage]);
+    if (!open) return;
+    if (defaultMessage) setMessage(defaultMessage);
+    if (defaultDue) setDue(defaultDue);
+  }, [open, defaultMessage, defaultDue]);
 
   const matchedDefaultKey = (() => {
     if (!defaultAssigneeName) return null;

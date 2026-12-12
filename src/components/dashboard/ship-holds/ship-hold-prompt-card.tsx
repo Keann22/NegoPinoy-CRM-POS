@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { ClipboardCheck, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { DEFAULT_CHECK_DAYS, addDaysPht, shortPhtDate } from '@/lib/shipping/ship-hold-rules';
@@ -19,10 +19,11 @@ interface Props {
   onAnswer: (answer: ShipHoldAnswer, checkOn?: string) => void;
   onEdit: () => void;
   onCancel?: () => void;
+  onSendBackToSa?: () => void;
 }
 
 /** One held order (or ship-together group) in the pop-up, with the agent's answers. */
-export function ShipHoldPromptCard({ prompt: p, busy, onAnswer, onEdit, onCancel }: Props) {
+export function ShipHoldPromptCard({ prompt: p, busy, onAnswer, onEdit, onCancel, onSendBackToSa }: Props) {
   const [askDate, setAskDate] = useState<string | null>(null);
   const d = p.detail;
   const title = p.reason === 'complete'
@@ -57,6 +58,11 @@ export function ShipHoldPromptCard({ prompt: p, busy, onAnswer, onEdit, onCancel
           <Button size="sm" variant="outline" disabled={busy} onClick={() => setAskDate(addDaysPht(DEFAULT_CHECK_DAYS))}>Not yet</Button>
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => onAnswer('waiting')}>Asked customer, waiting</Button>
           <Button size="sm" variant="ghost" disabled={busy} onClick={onEdit}>Change hold</Button>
+          {onSendBackToSa && (
+            <Button size="sm" variant="outline" disabled={busy} onClick={onSendBackToSa} className="border-primary/40 text-primary hover:bg-primary/10">
+              <ClipboardCheck className="mr-1 h-3.5 w-3.5" />Send back to SA
+            </Button>
+          )}
           {onCancel && (
             <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel} className="text-destructive hover:text-destructive hover:bg-destructive/10">
               Cancel order

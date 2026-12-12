@@ -6,15 +6,17 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useToast } from '@/hooks/use-toast';
 import { usePopupSnooze } from '@/hooks/usePopupSnooze';
+import { useUserProfile } from '@/hooks/useUserProfile';
 import { SHIP_HOLDS_CHANGED_EVENT, answerShipHold, fetchShipHoldPrompts } from '@/hooks/useShipHolds';
 import { answerPickSkip, fetchPickQuestions } from '@/hooks/usePickSkips';
-import { shortPhtDate } from '@/lib/shipping/ship-hold-rules';
+import { buildSendBackTaskDraft, shortPhtDate, type SendBackTaskDraft } from '@/lib/shipping/ship-hold-rules';
 import type { PickQuestion, PickSkipAnswer } from '@/types/pick-skips.types';
 import type { ShipHoldAnswer, ShipHoldKind, ShipHoldPrompt } from '@/types/ship-holds.types';
 import { PickQuestionCard } from './pick-question-card';
 import { ShipHoldDialog } from './ship-hold-dialog';
 import { ShipHoldPromptCard } from './ship-hold-prompt-card';
 import { CancelOrderDialog, type CancelOrderTarget } from '@/components/dashboard/orders/cancel-order-dialog';
+import { AssignTaskDialog } from '@/components/dashboard/tasks/assign-task-dialog';
 
 const REFRESH_MS = 5 * 60 * 1000;
 
@@ -28,12 +30,15 @@ const REFRESH_MS = 5 * 60 * 1000;
  */
 export function ShipHoldPopup() {
   const { toast } = useToast();
+  const { userProfile } = useUserProfile();
+  const isManagement = !!userProfile?.roles.some((r) => r === 'Owner' || r === 'Admin');
   const [prompts, setPrompts] = useState<ShipHoldPrompt[]>([]);
   const [questions, setQuestions] = useState<PickQuestion[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [editOrderId, setEditOrderId] = useState<string | null>(null);
   const [editKind, setEditKind] = useState<ShipHoldKind | undefined>(undefined);
   const [cancelTarget, setCancelTarget] = useState<CancelOrderTarget | null>(null);
+  const [assignTarget, setAssignTarget] = useState<SendBackTaskDraft | null>(null);
 
   const load = useCallback(() => Promise.all([
     fetchShipHoldPrompts().then(setPrompts),
@@ -99,6 +104,15 @@ export function ShipHoldPopup() {
         source="ship hold popup"
         onCancelled={() => load()}
       />
+      <AssignTaskDialog
+        open={!!assignTarget}
+        onOpenChange={(o) => { if (!o) setAssignTarget(null); }}
+        order={assignTarget?.order || null}
+        defaultAssigneeName={assignTarget?.assigneeName || null}
+        defaultMessage={assignTarget?.defaultMessage || ''}
+        defaultDue="today"
+        onCreated={() => { void load(); }}
+      />
     </>
   );
 
@@ -123,7 +137,7 @@ export function ShipHoldPopup() {
   const complete = prompts.filter((p) => p.reason === 'complete').length;
   return (
     <>
-      <Dialog open={!editOrderId && !cancelTarget} onOpenChange={(o) => { if (!o) setMinimized(true); }}>
+      <Dialog open={!editOrderId && !cancelTarget && !assignTarget} onOpenChange={(o) => { if (!o) setMinimized(true); }}>
         <DialogContent
           className="max-h-[90vh] max-w-lg overflow-y-auto"
           onPointerDownOutside={(e) => e.preventDefault()}
@@ -145,6 +159,16 @@ export function ShipHoldPopup() {
                 busy={busyId === q.id}
                 onAnswer={(a) => answerQuestion(q, a)}
                 onSetDate={() => openEdit(q.orderId, 'date')}
+                onSendBackToSa={isManagement ? () => {
+                  const draft = buildSendBackTaskDraft({
+                    kind: 'pick_question',
+                    orderId: q.orderId,
+                    shortId: q.shortId,
+                    customerName: q.customerName,
+                    salesPersonName: q.salesPersonName,
+                  });
+                  if (draft) setAssignTarget(draft);
+                } : undefined}
               />
             ))}
             {prompts.map((p) => (
@@ -154,6 +178,17 @@ export function ShipHoldPopup() {
                 busy={busyId === p.id}
                 onAnswer={(a, checkOn) => answer(p, a, checkOn)}
                 onEdit={() => openEdit(p.detail.orders[0]?.id || null)}
+                onSendBackToSa={isManagement && p.detail.orders[0] ? () => {
+                  const draft = buildSendBackTaskDraft({
+                    kind: 'ship_hold',
+                    reason: p.reason,
+                    checkOn: p.detail.checkOn,
+                    customerName: p.customerName,
+                    salesPersonName: p.salesPersonName,
+                    orders: p.detail.orders,
+                  });
+                  if (draft) setAssignTarget(draft);
+                } : undefined}
                 onCancel={p.detail.orders[0] ? () => setCancelTarget({
                   id: p.detail.orders[0].id,
                   customerName: p.customerName,

@@ -91,3 +91,88 @@ export function shortPhtDate(ymd: string): string {
   return new Intl.DateTimeFormat('en-PH', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric' })
     .format(new Date(`${ymd}T12:00:00+08:00`));
 }
+
+export interface DelegatedTaskCheckRow {
+  order_id: string | null;
+  assignee_ids: string[] | null;
+  assigned_by_id: string | null;
+  created_at: string;
+}
+
+/**
+ * True when any order in `orderIds` already has an open regular task delegated to
+ * another staff member (not a self-reminder, not assigned to `callerId`) within the
+ * last `OWNER_AFTER_DAYS` days. Used to clear owner-escalated hold pop-up cards
+ * while the SA works on the task, while re-escalating if still open after 3 days.
+ */
+export function hasRecentDelegatedTask(
+  orderIds: string[],
+  openTasks: DelegatedTaskCheckRow[],
+  callerId: string | undefined,
+  nowMs = Date.now(),
+): boolean {
+  if (orderIds.length === 0 || openTasks.length === 0) return false;
+  const orderSet = new Set(orderIds);
+  const cutoffMs = nowMs - OWNER_AFTER_DAYS * 86400000;
+  return openTasks.some((t) => {
+    if (!t.order_id || !orderSet.has(t.order_id)) return false;
+    const createdMs = new Date(t.created_at).getTime();
+    if (Number.isNaN(createdMs) || createdMs <= cutoffMs) return false;
+    const assignees = t.assignee_ids || [];
+    if (assignees.length === 0) return false;
+    if (t.assigned_by_id && assignees.includes(t.assigned_by_id)) return false;
+    if (callerId && assignees.includes(callerId)) return false;
+    return true;
+  });
+}
+
+/** First sales agent name from a possibly comma-separated display string, or null. */
+export function firstSalesAgentName(salesPersonName: string | null | undefined): string | null {
+  const first = (salesPersonName || '').split(',')[0]?.trim();
+  return first || null;
+}
+
+export type SendBackTaskDraftInput =
+  | { kind: 'pick_question'; orderId: string; shortId: string; customerName: string; salesPersonName: string | null }
+  | {
+    kind: 'ship_hold';
+    reason: 'complete' | 'check';
+    checkOn: string;
+    customerName: string;
+    salesPersonName: string | null;
+    orders: { id: string; shortId: string }[];
+  };
+
+export interface SendBackTaskDraft {
+  order: { id: string; label: string };
+  assigneeName: string | null;
+  defaultMessage: string;
+}
+
+/**
+ * Builds the pre-filled task draft when an owner sends an "Orders on hold" card back to the SA.
+ * Messages intentionally avoid words like "ship" / "ipadala" / "i-book" so AssignTaskDialog does
+ * not show a false-positive ready-to-ship warning.
+ */
+export function buildSendBackTaskDraft(input: SendBackTaskDraftInput): SendBackTaskDraft | null {
+  if (input.kind === 'pick_question') {
+    return {
+      order: { id: input.orderId, label: `${input.shortId} · ${input.customerName}` },
+      assigneeName: firstSalesAgentName(input.salesPersonName),
+      defaultMessage: 'Not picked yet — please set a new date or tell us what to do with this order.',
+    };
+  }
+  const primary = input.orders[0];
+  if (!primary) return null;
+  const groupPart = input.orders.length > 1
+    ? ` (with ${input.orders.slice(1).map((o) => o.shortId).join(', ')})`
+    : '';
+  const defaultMessage = input.reason === 'complete'
+    ? `Held order is ready${groupPart} — please confirm OK to go or set a new date.`
+    : `Held order (ask date was ${shortPhtDate(input.checkOn)})${groupPart} — please set a new date or tell us what to do.`;
+  return {
+    order: { id: primary.id, label: `${primary.shortId} · ${input.customerName}` },
+    assigneeName: firstSalesAgentName(input.salesPersonName),
+    defaultMessage,
+  };
+}
