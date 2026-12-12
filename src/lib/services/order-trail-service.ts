@@ -87,7 +87,11 @@ export async function fetchOrderTrail(supabase: SupabaseClient, orderId: string)
     let detail: string | undefined;
     if (log.snapshot_data?.reason) detail = log.snapshot_data.reason;
     else if (log.snapshot_data?.productName) detail = log.snapshot_data.productName;
-    else if (Array.isArray(log.snapshot_data?.changes)) {
+    else if (typeof log.snapshot_data?.summary === 'string' && log.snapshot_data.summary.trim()) {
+      detail = log.snapshot_data.summary.trim();
+    } else if (typeof log.snapshot_data?.note === 'string' && log.snapshot_data.note.trim()) {
+      detail = log.snapshot_data.note.trim();
+    } else if (Array.isArray(log.snapshot_data?.changes)) {
       detail = log.snapshot_data.changes
         .map((c: OrderItemChange) => `${describeChange(c).label}: ${c.name}`)
         .join('\n');

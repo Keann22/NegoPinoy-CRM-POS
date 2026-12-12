@@ -46,27 +46,36 @@ export function MovePaymentDialog({
   const [result, setResult] = useState<MovePaymentResult | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
-    fetch(`/api/payments/move?orderId=${encodeURIComponent(orderId)}`)
+    const controller = new AbortController();
+    setLoading(true);
+    setLoadError(null);
+    setContext(null);
+    setTargetOrderId('');
+    setAmountStr(null);
+    setSwitchCod(true);
+    setNote('');
+    setResult(null);
+
+    fetch(`/api/payments/move?orderId=${encodeURIComponent(orderId)}`, { signal: controller.signal })
       .then(async (res) => {
         const json = (await res.json()) as MovePaymentContext & { error?: string };
         if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         setContext(json);
         if (json.targets.length === 1) {
           setTargetOrderId(json.targets[0].id);
         }
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setLoadError(err instanceof Error ? err.message : 'Could not load movable payments.');
         }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [orderId, retryNonce]);
 
@@ -311,10 +320,16 @@ export function MovePaymentDialog({
             )}
 
             {!preview.valid && preview.error && (
-              <div className="rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive flex items-start gap-2">
-                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-                <span>{preview.error}</span>
-              </div>
+              !selectedTarget ? (
+                <div className="rounded-md border bg-muted/40 p-2.5 text-xs text-muted-foreground">
+                  {preview.error}
+                </div>
+              ) : (
+                <div className="rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive flex items-start gap-2">
+                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{preview.error}</span>
+                </div>
+              )
             )}
 
             {preview.valid && (

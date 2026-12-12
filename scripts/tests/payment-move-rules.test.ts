@@ -77,11 +77,27 @@ const makeTarget = (overrides: Partial<MovePaymentTargetOrder> = {}): MovePaymen
   assert.equal(p.effectiveTargetPaymentMethod, 'COD');
 }
 
-// 3. Fee-tagged and SPX COD Remittance exclusion
+// 3. Fee-tagged, SPX COD Remittance, SPX SF store credit, and legacy tip exclusion
 {
   assert.equal(movablePaymentPart({ amount: 2151, fee_type: 'shipping_fee', fee_amount: 464.3 }), 1686.7);
   assert.equal(movablePaymentPart({ amount: 100, fee_type: 'tip', fee_amount: 0 }), 0);
   assert.equal(movablePaymentPart({ amount: 1500, payment_method: 'SPX COD Remittance' }), 0);
+  assert.equal(
+    movablePaymentPart({
+      amount: 150,
+      payment_method: 'Store Credit',
+      notes: '[SPX Shipping Fee covered by Store Credit: ₱150.00, credit left ₱50.00]',
+    }),
+    0,
+  );
+  assert.equal(
+    movablePaymentPart({
+      amount: 50,
+      payment_method: 'GCash',
+      notes: '[Tip / Keep the change: ₱50.00]',
+    }),
+    0,
+  );
   assert.equal(movablePaymentPart({ amount: 700, payment_method: 'GCash' }), 700);
 }
 
@@ -138,8 +154,25 @@ const makeTarget = (overrides: Partial<MovePaymentTargetOrder> = {}): MovePaymen
     requestedAmount: 500,
   });
   assert.equal(overTotalPaid.valid, true);
-  assert.equal(overTotalPaid.newSourceBalance, 0);
-  assert.equal(overTotalPaid.willResetSourceShippingVerified, false);
+  assert.equal(overTotalPaid.maxMove, 1000);
+  assert.equal(overTotalPaid.newSourcePaid, 500);
+  assert.equal(overTotalPaid.newSourceBalance, 500);
+  assert.equal(overTotalPaid.willResetSourceShippingVerified, true);
+
+  const overCappedRejected = computeMovePaymentPreview({
+    source: makeSource({ totalAmount: 1000, amountPaid: 1500, movablePaid: 1500, backedPaid: 1500 }),
+    target: makeTarget(),
+    requestedAmount: 1200,
+  });
+  assert.equal(overCappedRejected.valid, false);
+  assert.match(overCappedRejected.error || '', /up to ₱1000\.00/);
+
+  const zeroTotalOverpaid = computeMovePaymentPreview({
+    source: makeSource({ totalAmount: 0, amountPaid: 500, movablePaid: 500, backedPaid: 500 }),
+    target: makeTarget(),
+  });
+  assert.equal(zeroTotalOverpaid.valid, false);
+  assert.match(zeroTotalOverpaid.error || '', /already in store credit/i);
 }
 
 // 7. Lay-away target hitting ₱0 never triggers canOfferCodSwitch

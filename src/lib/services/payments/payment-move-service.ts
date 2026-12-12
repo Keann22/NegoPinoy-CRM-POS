@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { TaskCaller } from '@/lib/services/staff-tasks/staff-task-service';
 import { extractBoxTrackingNumber, isBlockingOpenReturn, type ReturnCaseMergeCheck } from '@/lib/services/orders/order-merge-rules';
 import { round2 } from '@/lib/services/payments/order-payment-rules';
+import { checkNewlyPaid } from '@/lib/services/priority-notify-service';
 import {
   isMovePaymentSourceStatus,
   isMovePaymentTargetStatus,
@@ -51,6 +52,11 @@ interface PaymentRow {
   payment_method: string | null;
   fee_type: string | null;
   fee_amount: number | string | null;
+  notes: string | null;
+}
+
+interface TargetReturnRow extends ReturnCaseMergeCheck {
+  order_id: string;
 }
 
 interface ItemNameRow {
@@ -83,7 +89,7 @@ export async function getMovePaymentContext(
   const id = String(orderId || '').trim();
   if (!id) throw new PaymentMoveError('Order is required.');
 
-  const [orderRes, payRes, retRes] = await Promise.all([
+  const [orderRes, payRes, retRes, busRes] = await Promise.all([
     supabase
       .from('orders')
       .select(
@@ -91,13 +97,14 @@ export async function getMovePaymentContext(
       )
       .eq('id', id)
       .maybeSingle(),
-    supabase.from('payments').select('amount, status, payment_method, fee_type, fee_amount').eq('order_id', id),
+    supabase.from('payments').select('amount, status, payment_method, fee_type, fee_amount, notes').eq('order_id', id),
     supabase
       .from('customer_returns')
       .select('status, source, partial, outcome, outcome_done_at, replacement_order_id')
       .eq('order_id', id),
+    supabase.from('bus_shipment_orders').select('order_id').eq('order_id', id).limit(1),
   ]);
-  for (const r of [orderRes, payRes, retRes]) if (r.error) throw r.error;
+  for (const r of [orderRes, payRes, retRes, busRes]) if (r.error) throw r.error;
 
   const src = orderRes.data as unknown as OrderRow | null;
   if (!src) throw new PaymentMoveError('Order not found.', 404);
@@ -119,6 +126,7 @@ export async function getMovePaymentContext(
 
   const srcPaid = round2(Math.max(0, Number(src.amount_paid || 0)));
   const srcTotal = round2(Math.max(0, Number(src.total_amount || 0)));
+  const effectiveSrcPaid = round2(Math.min(srcPaid, srcTotal));
   const srcBalance = round2(Math.max(0, srcTotal - srcPaid));
   const srcCode = shortCodeOf(src.id);
 
@@ -144,12 +152,16 @@ export async function getMovePaymentContext(
     blockedReason = `Order #${srcCode} is "${src.status}". Payments can only be moved out of pre-shipping orders.`;
   } else if (hasTrackingOnOrder(src)) {
     blockedReason = `Order #${srcCode} already has a tracking number.`;
+  } else if ((busRes.data || []).length > 0) {
+    blockedReason = `Order #${srcCode} is already on a bus shipment.`;
   } else if (((retRes.data || []) as ReturnCaseMergeCheck[]).some(isBlockingOpenReturn)) {
     blockedReason = `Order #${srcCode} has an open return case.`;
   } else if (srcPaid <= 0.009) {
     blockedReason = `Order #${srcCode} has ₱0 paid to move.`;
   } else if (srcPaid > backedPaid + 1) {
     blockedReason = `Order #${srcCode} shows ₱${srcPaid.toFixed(2)} paid, but its payments add up to ₱${backedPaid.toFixed(2)}. Fix the payments first (Payment & Remittance Audit → Unlogged Paid).`;
+  } else if (effectiveSrcPaid <= 0.009) {
+    blockedReason = `Order #${srcCode} has ₱0 movable paid balance (overpayment above total is already in store credit).`;
   } else if (movablePaid <= 0.009) {
     blockedReason = `No movable item payments on #${srcCode} (fee-only or remittance payments cannot move).`;
   }
@@ -163,11 +175,12 @@ export async function getMovePaymentContext(
     .select('id, order_date, status, payment_method, total_amount, amount_paid, balance_due, tracking_number, boxes_config')
     .eq('customer_id', src.customer_id)
     .neq('id', src.id)
+    .not('status', 'in', '("Cancelled","Returned","Completed","Payment Received (COD)")')
     .order('order_date', { ascending: false })
-    .limit(40);
+    .limit(100);
   if (candErr) throw candErr;
 
-  const eligibleRows = ((candRows || []) as OrderRow[]).filter((o) => {
+  const unpaidCandidates = ((candRows || []) as OrderRow[]).filter((o) => {
     if (!isMovePaymentTargetStatus(o.status)) return false;
     const paid = round2(Math.max(0, Number(o.amount_paid || 0)));
     const total = round2(Math.max(0, Number(o.total_amount || 0)));
@@ -175,21 +188,30 @@ export async function getMovePaymentContext(
   });
 
   const itemsByOrder = new Map<string, string[]>();
-  if (eligibleRows.length > 0) {
-    const { data: itemRows, error: itemErr } = await supabase
-      .from('order_items')
-      .select('order_id, product_name')
-      .in(
-        'order_id',
-        eligibleRows.map((o) => o.id),
-      );
-    if (itemErr) throw itemErr;
-    for (const row of (itemRows || []) as ItemNameRow[]) {
+  const blockedTargetIds = new Set<string>();
+  if (unpaidCandidates.length > 0) {
+    const candidateIds = unpaidCandidates.map((o) => o.id);
+    const [itemRes, tgtRetRes] = await Promise.all([
+      supabase.from('order_items').select('order_id, product_name').in('order_id', candidateIds),
+      supabase
+        .from('customer_returns')
+        .select('order_id, status, source, partial, outcome, outcome_done_at, replacement_order_id')
+        .in('order_id', candidateIds),
+    ]);
+    if (itemRes.error) throw itemRes.error;
+    if (tgtRetRes.error) throw tgtRetRes.error;
+
+    for (const row of (itemRes.data || []) as ItemNameRow[]) {
       const list = itemsByOrder.get(row.order_id) || [];
       if (row.product_name) list.push(row.product_name);
       itemsByOrder.set(row.order_id, list);
     }
+    for (const r of (tgtRetRes.data || []) as TargetReturnRow[]) {
+      if (isBlockingOpenReturn(r)) blockedTargetIds.add(r.order_id);
+    }
   }
+
+  const eligibleRows = unpaidCandidates.filter((o) => !blockedTargetIds.has(o.id));
 
   const preShippingSet = new Set<string>(MOVE_PAYMENT_SOURCE_STATUSES);
   const targets: MovePaymentTargetOrder[] = eligibleRows
@@ -243,7 +265,7 @@ export async function moveOrderPayment(
 
   const { data: ordRows, error: ordErr } = await supabase
     .from('orders')
-    .select('id, customer_id, payment_method, customers(assigned_agent_id, assigned_agent_name)')
+    .select('id, customer_id, payment_method, total_amount, amount_paid, customers(assigned_agent_id, assigned_agent_name)')
     .in('id', [sourceOrderId, targetOrderId]);
   if (ordErr) throw ordErr;
 
@@ -264,9 +286,13 @@ export async function moveOrderPayment(
     );
   }
 
-  // Only allow switching COD -> Full Payment; Lay-away/Installment targets keep their payment type.
+  // Only allow switching COD -> Full Payment when the move actually settles the target to ₱0.
+  const tgtPaid = round2(Math.max(0, Number(tgt.amount_paid || 0)));
+  const tgtBalance = round2(Math.max(0, Number(tgt.total_amount || 0) - tgtPaid));
   const targetPaymentMethod =
-    input.switchCodToFullPayment && tgt.payment_method === 'COD' ? 'Full Payment' : null;
+    input.switchCodToFullPayment && tgt.payment_method === 'COD' && round2(tgtBalance - amount) <= 0.009
+      ? 'Full Payment'
+      : null;
 
   const { data, error } = await supabase.rpc('move_order_payment', {
     p_source_order_id: sourceOrderId,
@@ -278,5 +304,12 @@ export async function moveOrderPayment(
   });
   if (error) throw new PaymentMoveError(error.message || 'Failed to move payment.');
 
-  return data as MovePaymentResult;
+  const result = data as MovePaymentResult;
+  if (result.targetBalanceDue <= 0.009) {
+    await checkNewlyPaid(supabase, result.targetOrderId).catch((err) => {
+      console.error('Move payment paid-check failed:', err);
+    });
+  }
+
+  return result;
 }

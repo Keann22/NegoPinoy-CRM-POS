@@ -28,14 +28,22 @@ export function isMovePaymentTargetStatus(status: string): boolean {
   return !(MOVE_PAYMENT_BLOCKED_TARGET_STATUSES as readonly string[]).includes(status);
 }
 
-/** Movable item portion of a payment row (excludes SPX COD Remittance and fee-tagged amounts). */
+/** Movable item portion of a payment row (excludes SPX COD Remittance, SPX SF store credit, and fee-tagged amounts). */
 export function movablePaymentPart(p: {
   amount: number | string | null;
   payment_method?: string | null;
   fee_type?: string | null;
   fee_amount?: number | string | null;
+  notes?: string | null;
 }): number {
   if ((p.payment_method || '') === 'SPX COD Remittance') return 0;
+  const notesLower = (p.notes || '').toLowerCase();
+  if (
+    notesLower.includes('[spx shipping fee covered by store credit:') ||
+    notesLower.includes('[tip / keep the change')
+  ) {
+    return 0;
+  }
   const amount = Number(p.amount || 0);
   const fee = Number(p.fee_amount || 0);
   if (p.fee_type && fee <= 0) return 0;
@@ -69,15 +77,19 @@ export interface MovePaymentPreviewResult {
 
 export function computeMovePaymentPreview(input: MovePaymentPreviewInput): MovePaymentPreviewResult {
   const { source, target } = input;
+  const srcTotal = Math.max(0, round2(source.totalAmount));
   const srcPaid = Math.max(0, round2(source.amountPaid));
+  const effectiveSrcPaid = round2(Math.min(srcPaid, srcTotal));
   const srcMovable = Math.max(0, round2(source.movablePaid));
   const tgtBalance = target ? Math.max(0, round2(target.balanceDue)) : 0;
-  const maxMove = target ? round2(Math.min(srcPaid, srcMovable, tgtBalance)) : 0;
+  const maxMove = target ? round2(Math.min(effectiveSrcPaid, srcMovable, tgtBalance)) : 0;
   const suggestedMove = maxMove;
 
   let error: string | undefined;
   if (srcPaid > source.backedPaid + 1) {
     error = `Order #${source.shortCode} shows ₱${srcPaid.toFixed(2)} paid, but its payments add up to ₱${source.backedPaid.toFixed(2)}. Fix the payments first (Payment & Remittance Audit → Unlogged Paid).`;
+  } else if (effectiveSrcPaid <= 0.009) {
+    error = `Order #${source.shortCode} has ₱0 movable paid balance (overpayment above total is already in store credit).`;
   } else if (srcMovable <= 0.009) {
     error = `No movable item payments on #${source.shortCode} (fee-only or remittance payments cannot move).`;
   } else if (!target) {
@@ -99,8 +111,8 @@ export function computeMovePaymentPreview(input: MovePaymentPreviewInput): MoveP
   }
 
   const clampedMove = error ? 0 : round2(Math.min(Math.max(0, moveAmount), maxMove));
-  const newSourcePaid = round2(Math.max(0, srcPaid - clampedMove));
-  const newSourceBalance = round2(Math.max(0, source.totalAmount - newSourcePaid));
+  const newSourcePaid = round2(Math.max(0, effectiveSrcPaid - clampedMove));
+  const newSourceBalance = round2(Math.max(0, srcTotal - newSourcePaid));
   const tgtPaid = target ? Math.max(0, round2(target.amountPaid)) : 0;
   const newTargetPaid = round2(tgtPaid + clampedMove);
   const newTargetBalance = target ? round2(Math.max(0, target.totalAmount - newTargetPaid)) : 0;
@@ -118,9 +130,9 @@ export function computeMovePaymentPreview(input: MovePaymentPreviewInput): MoveP
   const sourceLayawayDropsBelow90 =
     !error &&
     source.paymentType === 'Lay-away' &&
-    source.totalAmount > 0 &&
-    srcPaid >= source.totalAmount * 0.9 - 0.009 &&
-    newSourcePaid < source.totalAmount * 0.9 - 0.009;
+    srcTotal > 0 &&
+    effectiveSrcPaid >= srcTotal * 0.9 - 0.009 &&
+    newSourcePaid < srcTotal * 0.9 - 0.009;
 
   return {
     valid: !error,
