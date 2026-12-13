@@ -7,6 +7,9 @@ import {
   ingestPancakeWebhookEvent,
   verifyPancakeWebhookSecret,
 } from '@/lib/services/pancake/pancake-webhook-service';
+import { ingestPancakeCommentWebhookEvent } from '@/lib/services/pancake/pancake-comment-sync-service';
+import { processSingleCommentWithAi } from '@/lib/services/chatbot/chatbot-comment-reply-service';
+import { runThrottledAutoScan } from '@/lib/services/messenger-ai/messenger-copilot-service';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -50,6 +53,21 @@ export async function POST(req: Request) {
   try {
     const payload = await req.json();
     const result = await ingestPancakeWebhookEvent(supabase, payload);
+
+    if (result.status === 'ignored' && result.reason?.includes('type=COMMENT')) {
+      const commentRes = await ingestPancakeCommentWebhookEvent(supabase, payload);
+      if (commentRes.shouldDraft && commentRes.commentId) {
+        const cid = commentRes.commentId;
+        after(async () => {
+          try {
+            await processSingleCommentWithAi(supabase, cid);
+          } catch (err) {
+            console.error('[PancakeWebhook] Comment AI failed:', err);
+          }
+        });
+      }
+      return NextResponse.json({ ok: true, ...commentRes });
+    }
 
     if (result.shouldTriggerScan && result.psid) {
       const triggerPsid = result.psid;
@@ -106,6 +124,10 @@ export async function POST(req: Request) {
           }
         } catch (err) {
           console.error('[PancakeWebhook] Background scan failed:', err);
+        } finally {
+          await runThrottledAutoScan(supabase).catch((err) => {
+            console.error('[PancakeWebhook] Copilot auto-scan failed:', err);
+          });
         }
       });
     }

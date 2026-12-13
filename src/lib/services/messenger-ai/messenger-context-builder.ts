@@ -11,6 +11,7 @@ import type {
   VariantSearchResult,
 } from '@/types';
 import { findExtraCopilotOrders, loadCustomerOpenOrdersForCopilot } from './messenger-card-helpers';
+import { findPaymentCatchupBursts } from './copilot-offhours-catchup';
 import { mapLessonRow } from './messenger-learning-service';
 import { loadCustomerPhase2Context } from './messenger-phase2-context';
 import { buildCatalogLeafSummary, retrieveCopilotCandidateVariants, type CopilotAliasRow } from './messenger-product-retrieval';
@@ -117,7 +118,7 @@ export function isTrivialBurst(
 
 export async function findReadyMessageBursts(
   supabase: SupabaseClient,
-  opts: { maxBursts?: number; quietSeconds?: number; lookbackHours?: number } = {}
+  opts: { maxBursts?: number; quietSeconds?: number; lookbackHours?: number; includePaymentCatchup?: boolean } = {}
 ): Promise<{ readyBursts: ReadyMessageBurst[]; trivialLogIds: string[] }> {
   const maxBursts = Math.min(20, Math.max(1, opts.maxBursts ?? 6));
   const quietMs = Math.max(0, opts.quietSeconds ?? 75) * 1000;
@@ -165,8 +166,8 @@ export async function findReadyMessageBursts(
   }
 
   const now = Date.now();
-  const candidates: Array<ReadyMessageBurst & { sortMs: number }> = [];
-  const confirmationCandidates: Array<ReadyMessageBurst & { sortMs: number }> = [];
+  const candidates: Array<ReadyMessageBurst & { sortMs: number; isCatchup?: boolean }> = [];
+  const confirmationCandidates: Array<ReadyMessageBurst & { sortMs: number; isCatchup?: boolean }> = [];
 
   for (const [psid, msgs] of byPsid.entries()) {
     const firstMs = new Date(msgs[0].createdAt).getTime();
@@ -213,17 +214,36 @@ export async function findReadyMessageBursts(
     }
   }
 
-  // Prioritize photo bursts (payment screenshots) newest-first, then text bursts oldest-first.
+  if (opts.includePaymentCatchup !== false) {
+    const { catchupBursts, handledLogIds } = await findPaymentCatchupBursts(supabase, {
+      excludePsids: new Set(byPsid.keys()),
+      maxBursts,
+      quietMs,
+      normalWindowHours: lookbackHours,
+      maxScanAttempts: COPILOT_MAX_SCAN_ATTEMPTS,
+    });
+    trivialLogIds.push(...handledLogIds);
+    for (const b of catchupBursts) candidates.push({ ...b, isCatchup: true });
+  }
+
+  // Priority: (0) live <2h photo bursts newest-first, (1) 2h-36h payment catch-up bursts, (2) live <2h text bursts oldest-first.
+  const priorityTier = (c: { attachmentUrl: string | null; isCatchup?: boolean }) =>
+    !c.isCatchup && c.attachmentUrl ? 0 : c.isCatchup ? 1 : 2;
   candidates.sort((a, b) => {
-    const aPhoto = a.attachmentUrl ? 1 : 0;
-    const bPhoto = b.attachmentUrl ? 1 : 0;
-    if (aPhoto !== bPhoto) return bPhoto - aPhoto;
-    return aPhoto ? b.sortMs - a.sortMs : a.sortMs - b.sortMs;
+    const tDiff = priorityTier(a) - priorityTier(b);
+    if (tDiff !== 0) return tDiff;
+    if (priorityTier(a) === 1) {
+      const aPhoto = a.attachmentUrl ? 1 : 0;
+      const bPhoto = b.attachmentUrl ? 1 : 0;
+      if (aPhoto !== bPhoto) return bPhoto - aPhoto;
+      return b.sortMs - a.sortMs;
+    }
+    return priorityTier(a) === 0 ? b.sortMs - a.sortMs : a.sortMs - b.sortMs;
   });
 
   const readyBursts: ReadyMessageBurst[] = candidates
     .slice(0, maxBursts)
-    .map(({ sortMs: _omit, ...burst }) => burst);
+    .map(({ sortMs: _omit, isCatchup: _omitCatchup, ...burst }) => burst);
 
   return { readyBursts, trivialLogIds };
 }
