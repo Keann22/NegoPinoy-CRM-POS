@@ -4,6 +4,8 @@
  * Never import this file into client components.
  */
 
+import { isDemoMode } from '@/lib/demo/demo-config';
+
 export const PANCAKE_API_V1_BASE = 'https://pages.fm/api/public_api/v1';
 export const PANCAKE_MAX_IMAGE_BYTES = 500 * 1024;
 const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
@@ -46,6 +48,9 @@ export function extractPageIdFromPancakeToken(token: string | null | undefined):
 }
 
 export function getPancakeConfig(): PancakeConfig {
+  if (isDemoMode()) {
+    return { configured: false, token: null, pageId: null };
+  }
   const token = process.env.PANCAKE_PAGE_ACCESS_TOKEN?.trim() || null;
   const pageId = process.env.PANCAKE_PAGE_ID?.trim() || extractPageIdFromPancakeToken(token);
   return {

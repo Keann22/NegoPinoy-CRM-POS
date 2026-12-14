@@ -1,5 +1,6 @@
 import { SupabaseClient } from '@supabase/supabase-js';
 import type { InventoryAnomaly } from '@/types';
+import { isDemoMode } from '@/lib/demo/demo-config';
 import { recordGuardianMemory } from './inventory-guardian-memory-service';
 
 export interface TelegramConfig {
@@ -11,6 +12,9 @@ export interface TelegramConfig {
  * Retrieves configured Telegram bot credentials from environment variables.
  */
 export function getTelegramConfig(): TelegramConfig {
+  if (isDemoMode()) {
+    return {};
+  }
   return {
     botToken: process.env.TELEGRAM_BOT_TOKEN?.trim(),
     chatId: process.env.TELEGRAM_CHAT_ID?.trim()
@@ -24,6 +28,9 @@ export async function sendTelegramMessage(
   text: string,
   customConfig?: TelegramConfig
 ): Promise<{ success: boolean; messageId?: number; error?: string }> {
+  if (isDemoMode()) {
+    return { success: false, error: 'Simulated in Demo Mode (Telegram disabled).' };
+  }
   const config = {
     botToken: customConfig?.botToken || getTelegramConfig().botToken,
     chatId: customConfig?.chatId || getTelegramConfig().chatId

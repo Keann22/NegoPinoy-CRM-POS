@@ -10,6 +10,8 @@ import { FormEvent, useEffect, useState } from 'react';
 import { useToast } from '@/hooks/use-toast';
 import { createClient } from '@/lib/supabase/client';
 import { isStaffUser } from '@/lib/auth/staff-roles';
+import { isDemoMode, parseDemoRole } from '@/lib/demo/demo-config';
+import { DemoLoginSection } from '@/components/demo/demo-login-section';
 
 // Staff log-in only. There is no public sign-up: owners create staff accounts in
 // User Management, and roles are set by the server (app_metadata).
@@ -40,6 +42,27 @@ export default function LoginPage() {
         await supabase.auth.signOut();
         setNoAccess(true);
       }
+
+      if (isDemoMode() && typeof window !== 'undefined') {
+        const demoParam = new URLSearchParams(window.location.search).get('demo');
+        const demoRole = parseDemoRole(demoParam);
+        if (demoRole) {
+          try {
+            const res = await fetch('/api/demo/login', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ role: demoRole }),
+            });
+            if (res.ok) {
+              router.push('/dashboard');
+              return;
+            }
+          } catch {
+            // Fall through to normal login card on error.
+          }
+        }
+      }
+
       setIsCheckingSession(false);
     };
     checkSession();
@@ -61,11 +84,11 @@ export default function LoginPage() {
         return;
       }
       router.push('/dashboard');
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast({
         variant: 'destructive',
         title: 'Authentication Error',
-        description: err?.message || 'Something went wrong. Please try again.',
+        description: err instanceof Error ? err.message : 'Something went wrong. Please try again.',
       });
     } finally {
       setIsLoading(false);
@@ -82,8 +105,8 @@ export default function LoginPage() {
       const { error } = await supabase.auth.resetPasswordForEmail(email);
       if (error) throw error;
       toast({ title: 'Password Reset Sent', description: 'Check your inbox for the reset link.' });
-    } catch (err: any) {
-      toast({ variant: 'destructive', title: 'Error', description: err?.message });
+    } catch (err: unknown) {
+      toast({ variant: 'destructive', title: 'Error', description: err instanceof Error ? err.message : 'Could not send reset email.' });
     } finally {
       setIsLoading(false);
     }
@@ -136,6 +159,7 @@ export default function LoginPage() {
           <p className="mt-4 text-center text-sm text-muted-foreground">
             New staff? Ask the owner to create your account.
           </p>
+          {isDemoMode() && <DemoLoginSection />}
         </CardContent>
       </Card>
     </div>

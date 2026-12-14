@@ -44,6 +44,9 @@ import { InventoryGuardianAlertModal } from '@/components/dashboard/inventory/In
 import { InventoryGuardianTrigger } from '@/components/dashboard/inventory/InventoryGuardianTrigger';
 import { InventoryGuardianProvider } from '@/hooks/useInventoryGuardian';
 import { buildDashboardNavLinks } from '@/components/dashboard/dashboard-nav-links';
+import { TourProvider } from '@/components/demo/tour-context';
+import { SpotlightTour } from '@/components/demo/spotlight-tour';
+import { DemoBanner } from '@/components/demo/demo-banner';
 
 export default function DashboardLayout({
   children,
@@ -174,6 +177,7 @@ export default function DashboardLayout({
         <Link
           key={link.href}
           href={link.href}
+          data-tour={isMobile ? undefined : link.tourId}
           className={cn(
             'flex items-center gap-3 rounded-lg px-3 py-2 text-sidebar-foreground transition-all',
             isActive
@@ -192,7 +196,9 @@ export default function DashboardLayout({
   }
 
   return (
+    <TourProvider>
     <InventoryGuardianProvider>
+      <SpotlightTour />
       <DueDateAlert />
       <StaffMessageFab />
       <EscalationModal />
@@ -234,7 +240,7 @@ export default function DashboardLayout({
               )}
           </div>
           <div className="flex-1 overflow-y-auto">
-            <nav className="grid items-start px-2 text-sm font-medium lg:px-4 pb-4">
+            <nav data-tour="sidebar-nav" className="grid items-start px-2 text-sm font-medium lg:px-4 pb-4">
               {renderNavLinks()}
             </nav>
           </div>
@@ -306,11 +312,13 @@ export default function DashboardLayout({
             </DropdownMenuContent>
           </DropdownMenu>
         </header>
-        <main className="flex flex-1 flex-col gap-4 p-4 lg:gap-6 lg:p-6 bg-background print:block print:p-0">
+        <DemoBanner isManagement={isManagement} isSales={isSales} isInventory={isInventory} />
+        <main data-tour="page-main" className="flex flex-1 flex-col gap-4 p-4 lg:gap-6 lg:p-6 bg-background print:block print:p-0">
           {children}
         </main>
       </div>
     </div>
     </InventoryGuardianProvider>
+    </TourProvider>
   );
 }

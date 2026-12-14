@@ -210,7 +210,11 @@ export default function DashboardPage() {
     }, [supabase, user, userProfile, isManagement, isSales, dateRange, effectiveSalesperson]);
 
   if (isInventoryOnly) {
-    return <InventoryDashboard />;
+    return (
+      <div data-tour="dashboard-kpis">
+        <InventoryDashboard />
+      </div>
+    );
   }
 
   return (
@@ -295,7 +299,7 @@ export default function DashboardPage() {
       {(isManagement || userProfile?.roles.includes('Inventory')) && <div className="mb-8"><OrderChangesCard /></div>}
       {(isManagement || isSales) && <div className="mb-8"><SupplierPromptsCard /></div>}
 
-      <div className="grid gap-4 md:grid-cols-2 md:gap-8 lg:grid-cols-4">
+      <div data-tour="dashboard-kpis" className="grid gap-4 md:grid-cols-2 md:gap-8 lg:grid-cols-4">
 
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import nodemailer, { type Transporter } from 'nodemailer';
+import { isDemoMode } from '@/lib/demo/demo-config';
 import type {
   CrmEmailRecipient,
   SendEmailRequestPayload,
@@ -86,12 +87,14 @@ export async function POST(req: Request) {
     const smtpPort = Number(process.env.SMTP_PORT?.trim() || 465);
     const smtpFrom = process.env.SMTP_FROM?.trim() || `NegoPinoy CRM <${smtpUser}>`;
 
-    // Determine delivery mode priority: Resend > SMTP > Simulation
+    // Determine delivery mode priority: Demo Mode (simulated) > Resend > SMTP > Simulation
     let deliveryMode: EmailDeliveryMode = 'simulated';
-    if (resendApiKey) {
-      deliveryMode = 'resend';
-    } else if (smtpUser && smtpPass) {
-      deliveryMode = 'smtp';
+    if (!isDemoMode()) {
+      if (resendApiKey) {
+        deliveryMode = 'resend';
+      } else if (smtpUser && smtpPass) {
+        deliveryMode = 'smtp';
+      }
     }
 
     let smtpTransporter: Transporter | null = null;
