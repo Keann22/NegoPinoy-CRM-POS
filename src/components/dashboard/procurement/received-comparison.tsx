@@ -5,7 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Camera, Loader2 } from "lucide-react";
 import type { SupplierOption } from "@/types";
 import type { ReceivedRow } from "@/lib/services/purchase-summary-service";
-import { receiptFileToDataUri } from "@/lib/receipt-image";
+import { useGalleryImageAccept } from "@/hooks/useGalleryImageAccept";
+import { isLikelyReceiptImage, receiptFileToDataUri } from "@/lib/receipt-image";
 import {
   canSave,
   diffOf,
@@ -61,6 +62,7 @@ export function ReceivedComparison({
   // Receipt scans, keyed by supplier group name.
   const [scans, setScans] = useState<Record<string, ScanResult>>({});
   const [scanningGroup, setScanningGroup] = useState<string | null>(null);
+  const galleryAccept = useGalleryImageAccept();
 
   const drafts = useMemo(
     () =>
@@ -304,7 +306,7 @@ export function ReceivedComparison({
                   <p className="font-semibold text-slate-800">{group.supplierName}</p>
                   {group.toCheck > 0 && <span className="text-xs font-medium text-amber-700">{group.toCheck} to check</span>}
                   <label
-                    className={`ml-auto inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-700 ${
+                    className={`relative ml-auto inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-700 ${
                       scanning || savingKey !== null ? "opacity-60 pointer-events-none" : "cursor-pointer hover:bg-indigo-50"
                     }`}
                     title="Take or pick a photo of this supplier's receipt"
@@ -313,14 +315,16 @@ export function ReceivedComparison({
                     {scanning ? "Reading receipt..." : scan ? "Scan again" : "Scan receipt"}
                     <input
                       type="file"
-                      accept="image/*"
+                      accept={galleryAccept}
                       multiple
-                      className="hidden"
+                      className="sr-only"
                       disabled={scanning || savingKey !== null}
                       onChange={(e) => {
                         const files = Array.from(e.target.files || []);
                         e.target.value = "";
-                        scanReceipt(group, files);
+                        const valid = files.filter((f) => isLikelyReceiptImage(f));
+                        if (valid.length < files.length) alert("Skipped non-image file(s). Please choose receipt photos only.");
+                        if (valid.length > 0) scanReceipt(group, valid);
                       }}
                     />
                   </label>

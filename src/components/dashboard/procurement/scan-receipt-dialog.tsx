@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -9,7 +9,8 @@ import { useToast } from "@/hooks/use-toast";
 import { AddProductDialog } from "@/components/dashboard/product-dialog";
 import { ScanReceiptTable } from "./scan-receipt-table";
 import type { ReceiptScanRow, ReceiptScanCandidate, ReceiptScanDraft } from "@/types";
-import { downscaleImage, fileToDataUri } from "@/lib/receipt-image";
+import { useGalleryImageAccept } from "@/hooks/useGalleryImageAccept";
+import { isLikelyReceiptImage, receiptFileToDataUri } from "@/lib/receipt-image";
 
 type ScannedLine = {
   rawText: string;
@@ -68,6 +69,8 @@ export function ScanReceiptDialog({
   onCompleteDraft,
 }: ScanReceiptDialogProps) {
   const { toast } = useToast();
+  const galleryAccept = useGalleryImageAccept();
+  const blobPreviewRef = useRef<string | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isDraftSaving, setIsDraftSaving] = useState(false);
@@ -80,6 +83,15 @@ export function ScanReceiptDialog({
   const [addProductInitial, setAddProductInitial] = useState<any>();
   const [addProductRowIdx, setAddProductRowIdx] = useState<number | null>(null);
 
+  const revokeBlobPreview = useCallback(() => {
+    if (blobPreviewRef.current) {
+      URL.revokeObjectURL(blobPreviewRef.current);
+      blobPreviewRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => revokeBlobPreview(), [revokeBlobPreview]);
+
   useEffect(() => {
     if (open) {
       if (initialDraft) {
@@ -89,13 +101,14 @@ export function ScanReceiptDialog({
         setEngine(initialDraft.engine);
       }
     } else {
+      revokeBlobPreview();
       setRows([]);
       setPreviewUrl(null);
       setEngine(null);
       setDraftId(null);
       setIsScanning(false);
     }
-  }, [open, initialDraft]);
+  }, [open, initialDraft, revokeBlobPreview]);
 
   const lineToRow = (line: ScannedLine): ReceiptScanRow => {
     const code = line.code;
@@ -135,24 +148,37 @@ export function ScanReceiptDialog({
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
-    if (files.length === 0) return;
     e.target.value = "";
-    setPreviewUrl(URL.createObjectURL(files[files.length - 1]));
+    if (files.length === 0) return;
+
+    const valid = files.filter((f) => isLikelyReceiptImage(f));
+    const skipped = files.length - valid.length;
+    if (skipped > 0) {
+      toast({
+        variant: "destructive",
+        title: "Non-image skipped",
+        description: `Skipped ${skipped} non-image ${skipped === 1 ? "file" : "files"}. Please choose receipt photos only.`,
+      });
+    }
+    if (valid.length === 0) return;
+
+    revokeBlobPreview();
+    const localPreview = URL.createObjectURL(valid[valid.length - 1]);
+    blobPreviewRef.current = localPreview;
+    setPreviewUrl(localPreview);
     setIsScanning(true);
 
     try {
-      uploadImageToStorage(files[files.length - 1]).then((url) => {
-        if (url) setPreviewUrl(url);
+      uploadImageToStorage(valid[valid.length - 1]).then((url) => {
+        if (url) {
+          revokeBlobPreview();
+          setPreviewUrl(url);
+        }
       });
 
       let added = 0;
-      for (const file of files) {
-        let dataUri: string;
-        try {
-          dataUri = await downscaleImage(file);
-        } catch {
-          dataUri = await fileToDataUri(file);
-        }
+      for (const file of valid) {
+        const dataUri = await receiptFileToDataUri(file);
         const newRows = await scanOne(dataUri);
         if (newRows.length > 0) setRows((prev) => [...prev, ...newRows]);
         added += newRows.length;
@@ -161,12 +187,12 @@ export function ScanReceiptDialog({
         toast({ variant: "destructive", title: "No items found", description: "Couldn't read line items. Try a clearer shot." });
       } else {
         toast({
-          title: files.length > 1 ? `Scanned ${files.length} receipts` : "Receipt scanned",
+          title: valid.length > 1 ? `Scanned ${valid.length} receipts` : "Receipt scanned",
           description: `Added ${added} line(s). Review below or save as draft.`,
         });
       }
-    } catch (err: any) {
-      toast({ variant: "destructive", title: "Scan error", description: err.message || "Failed to scan receipt." });
+    } catch (err: unknown) {
+      toast({ variant: "destructive", title: "Scan error", description: err instanceof Error ? err.message : "Failed to scan receipt." });
     } finally {
       setIsScanning(false);
     }
@@ -287,10 +313,10 @@ export function ScanReceiptDialog({
 
           <div className="space-y-4">
             <div className="flex items-center gap-4">
-              <label className="flex items-center gap-2 px-4 py-2 border-2 border-dashed rounded-md cursor-pointer hover:border-slate-400 text-sm text-slate-600">
+              <label className="relative flex items-center gap-2 px-4 py-2 border-2 border-dashed rounded-md cursor-pointer hover:border-slate-400 text-sm text-slate-600 focus-within:ring-2 focus-within:ring-indigo-500 focus-within:ring-offset-1">
                 <Upload className="w-4 h-4" />
                 {rows.length > 0 ? "Add another receipt" : "Upload receipt photo(s)"}
-                <input type="file" accept="image/*" multiple className="hidden" onChange={handleFileChange} disabled={isScanning} />
+                <input type="file" accept={galleryAccept} multiple className="sr-only" onChange={handleFileChange} disabled={isScanning} />
               </label>
               {isScanning && (
                 <span className="flex items-center gap-2 text-sm text-slate-500">

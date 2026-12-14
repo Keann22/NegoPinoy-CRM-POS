@@ -6,7 +6,9 @@ import { ArrowRight, Camera, CheckCircle2, FileText, Image as ImageIcon, Loader2
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { DeliverySlipItem } from "@/types";
+import { useGalleryImageAccept } from "@/hooks/useGalleryImageAccept";
 import { useSnapReceipt, type SnapPhoto, type RecentReceipt } from "@/hooks/useSnapReceipt";
+import { isLikelyReceiptImage } from "@/lib/receipt-image";
 import { DeliverySlipDialog } from "@/components/dashboard/inventory/delivery-slip-dialog";
 import { SnapReceiptCheckTab } from "./snap-receipt-check-tab";
 
@@ -18,7 +20,7 @@ function PhotoRow({ photo, onRetry }: { photo: SnapPhoto; onRetry: () => void })
   return (
     <div className="flex items-center gap-3 rounded-lg border bg-white p-2">
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src={photo.previewUrl} alt="" className="h-14 w-14 rounded object-cover" />
+      <img src={photo.previewUrl} alt="" decoding="async" className="h-14 w-14 rounded object-cover" />
       <div className="min-w-0 flex-1 text-sm">
         {photo.status === "waiting" && <p className="text-slate-500">Waiting…</p>}
         {photo.status === "reading" && (
@@ -107,6 +109,8 @@ export function SnapReceiptView() {
   const [slipOpen, setSlipOpen] = useState(false);
   const [slipLoading, setSlipLoading] = useState(false);
   const [activeSlip, setActiveSlip] = useState<DeliverySlipItem | null>(null);
+  const galleryAccept = useGalleryImageAccept();
+  const [pickerNotice, setPickerNotice] = useState<string | null>(null);
 
   const openStaffSlip = async (id: string) => {
     setSlipOpen(true);
@@ -134,7 +138,15 @@ export function SnapReceiptView() {
   const onFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     e.target.value = "";
-    if (files.length) addPhotos(files);
+    if (!files.length) return;
+    const valid = files.filter((f) => isLikelyReceiptImage(f));
+    const skipped = files.length - valid.length;
+    if (skipped > 0) {
+      setPickerNotice(`Skipped ${skipped} non-image ${skipped === 1 ? "file" : "files"}. Please choose receipt photos only.`);
+    } else {
+      setPickerNotice(null);
+    }
+    if (valid.length) addPhotos(valid);
   };
 
   const switchTab = (next: "snap" | "check", receipt?: string) => {
@@ -206,20 +218,36 @@ export function SnapReceiptView() {
 
           <section className="space-y-2">
             <p className="text-sm font-semibold text-slate-700">2. Photos</p>
-            <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-5 text-lg font-semibold text-white active:bg-indigo-700">
+            <label className="relative flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-5 text-lg font-semibold text-white active:bg-indigo-700 focus-within:ring-2 focus-within:ring-indigo-500 focus-within:ring-offset-1">
               <Camera className="h-6 w-6" /> Take photo of receipt
-              <input type="file" accept="image/*" capture="environment" className="hidden" onChange={onFiles} />
+              <input type="file" accept="image/*" capture="environment" className="sr-only" onChange={onFiles} />
             </label>
-            <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border bg-white px-4 py-2 text-sm text-slate-700">
+            <label className="relative flex cursor-pointer items-center justify-center gap-2 rounded-lg border bg-white px-4 py-2 text-sm text-slate-700 focus-within:ring-2 focus-within:ring-indigo-500 focus-within:ring-offset-1">
               <ImageIcon className="h-4 w-4" /> Choose from gallery
-              <input type="file" accept="image/*" multiple className="hidden" onChange={onFiles} />
+              <input
+                type="file"
+                accept={galleryAccept}
+                multiple
+                className="sr-only"
+                onChange={onFiles}
+              />
             </label>
+            {pickerNotice && <p className="text-xs text-amber-700">{pickerNotice}</p>}
             {photos.length > 0 && (
               <div className="space-y-2">
                 {photos.map((p) => <PhotoRow key={p.key} photo={p} onRetry={() => retry(p.key)} />)}
                 {working && <p className="text-xs text-amber-700">Keep this page open until every photo shows ✓.</p>}
                 {!working && (
-                  <Button variant="outline" className="w-full" onClick={newReceipt}>Next receipt</Button>
+                  <Button
+                    variant="outline"
+                    className="w-full"
+                    onClick={() => {
+                      setPickerNotice(null);
+                      newReceipt();
+                    }}
+                  >
+                    Next receipt
+                  </Button>
                 )}
               </div>
             )}

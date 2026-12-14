@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { validateReceiptImageBase64 } from '@/lib/receipt-image-validation';
 import { readReceiptImage, buildCandidates, matchLine, shortlistFor } from '@/lib/receipt-matching';
 
 export const maxDuration = 60;
@@ -16,8 +17,13 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Missing imageBase64' }, { status: 400 });
     }
 
+    const validated = validateReceiptImageBase64(imageBase64);
+    if (!validated.ok) {
+      return NextResponse.json({ error: validated.error }, { status: 400 });
+    }
+
     // 1. Read the receipt into line items.
-    const { engine, lines } = await readReceiptImage(imageBase64);
+    const { engine, lines } = await readReceiptImage(validated.normalizedDataUri);
 
     // 2. The supplier-scoped products to match against.
     const { candidates, codeByProduct } = await buildCandidates(supabase, supplierId, tableItems);
@@ -43,8 +49,11 @@ export async function POST(request: Request) {
       lineCount: results.length,
       lines: results,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('[ScanReceipt] Error:', error);
-    return NextResponse.json({ error: error.message || 'Failed to scan receipt' }, { status: 500 });
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : 'Failed to scan receipt' },
+      { status: 500 }
+    );
   }
 }

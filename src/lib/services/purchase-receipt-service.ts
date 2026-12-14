@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { validateReceiptImageBase64 } from '@/lib/receipt-image-validation';
 import { readReceiptImage, buildCandidates, matchLine, type LineMatch } from '@/lib/receipt-matching';
 import { isBareVariantText } from '@/lib/receipt-ocr';
 import { processProcurementPurchases, setSupplierProductCode } from '@/lib/services/procurement-purchase-service';
@@ -122,6 +123,9 @@ export async function processReceiptPhoto(
   supabase: SupabaseClient,
   { receiptId, imageBase64, editor }: { receiptId: string; imageBase64: string; editor: ReceiptEditor }
 ) {
+  const validated = validateReceiptImageBase64(imageBase64);
+  if (!validated.ok) throw new Error(validated.error);
+
   const { data: receipt, error: rErr } = await supabase
     .from('purchase_receipts').select('id, supplier_id').eq('id', receiptId).single();
   if (rErr || !receipt) throw new Error('Receipt not found');
@@ -129,9 +133,10 @@ export async function processReceiptPhoto(
 
   // 1. Keep the photo, privately.
   const photoId = crypto.randomUUID();
-  const path = `${receiptId}/${photoId}.jpg`;
-  const bytes = Buffer.from(imageBase64.replace(/^data:[^;]+;base64,/, ''), 'base64');
-  const { error: upErr } = await supabase.storage.from(RECEIPT_BUCKET).upload(path, bytes, { contentType: 'image/jpeg' });
+  const path = `${receiptId}/${photoId}.${validated.ext}`;
+  const { error: upErr } = await supabase.storage
+    .from(RECEIPT_BUCKET)
+    .upload(path, validated.bytes, { contentType: validated.mimeType });
   if (upErr) throw new Error(`Could not save the photo: ${upErr.message}`);
   const { error: phErr } = await supabase
     .from('purchase_receipt_photos').insert({ id: photoId, receipt_id: receiptId, storage_path: path });
@@ -139,7 +144,7 @@ export async function processReceiptPhoto(
 
   try {
     // 2. Read it.
-    const { engine, lines } = await readReceiptImage(imageBase64);
+    const { engine, lines } = await readReceiptImage(validated.normalizedDataUri);
     if (lines.length === 0) {
       await supabase.from('purchase_receipt_photos')
         .update({ status: 'failed', engine, error: "Couldn't read any items" }).eq('id', photoId);

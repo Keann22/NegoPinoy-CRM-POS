@@ -42,6 +42,14 @@ export function useSnapReceipt() {
   const busy = useRef(false);
   const queue = useRef<SnapPhoto[]>([]);
   const receiptRef = useRef<string | null>(null);
+  const previewUrlsRef = useRef<string[]>([]);
+
+  const revokeAllPreviews = useCallback(() => {
+    for (const url of previewUrlsRef.current) {
+      URL.revokeObjectURL(url);
+    }
+    previewUrlsRef.current = [];
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -61,6 +69,8 @@ export function useSnapReceipt() {
     setRecentIds(readRecent());
     load();
   }, [load]);
+
+  useEffect(() => () => revokeAllPreviews(), [revokeAllPreviews]);
 
   const working = photos.some((p) => p.status === 'waiting' || p.status === 'reading');
 
@@ -97,18 +107,22 @@ export function useSnapReceipt() {
   const send = async (photo: SnapPhoto) => {
     patch(photo.key, { status: 'reading', error: undefined });
     try {
+      const imageBase64 = await receiptFileToDataUri(photo.file);
       const id = await ensureReceipt();
       const res = await fetch('/api/inventory/purchase-receipts/photo', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ receiptId: id, imageBase64: await receiptFileToDataUri(photo.file) }),
+        body: JSON.stringify({ receiptId: id, imageBase64 }),
       });
+      if (res.status === 413) {
+        throw new Error('Photo is too large to upload. Try a closer shot or smaller image.');
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Upload failed');
       if (data.lines === 0) throw new Error("Couldn't read any items. Retake it straight on, in good light.");
       patch(photo.key, { status: 'done', result: data });
-    } catch (e: any) {
-      patch(photo.key, { status: 'failed', error: e.message || 'Upload failed' });
+    } catch (e: unknown) {
+      patch(photo.key, { status: 'failed', error: e instanceof Error ? e.message : 'Upload failed' });
     }
   };
 
@@ -126,23 +140,30 @@ export function useSnapReceipt() {
   };
 
   const addPhotos = (files: File[]) => {
-    const added: SnapPhoto[] = files.map((file) => ({
-      key: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      file,
-      previewUrl: URL.createObjectURL(file),
-      status: 'waiting',
-    }));
+    const added: SnapPhoto[] = files.map((file) => {
+      const previewUrl = URL.createObjectURL(file);
+      previewUrlsRef.current.push(previewUrl);
+      return {
+        key: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        file,
+        previewUrl,
+        status: 'waiting',
+      };
+    });
     setPhotos((prev) => [...prev, ...added]);
     drain(added);
   };
 
   const retry = (key: string) => {
     const p = photos.find((x) => x.key === key);
-    if (p) drain([p]);
+    if (!p || p.status !== 'failed') return;
+    patch(p.key, { status: 'waiting', error: undefined });
+    drain([p]);
   };
 
   // Next receipt: maybe a different supplier.
   const newReceipt = () => {
+    revokeAllPreviews();
     receiptRef.current = null;
     setReceiptId(null);
     setPhotos([]);

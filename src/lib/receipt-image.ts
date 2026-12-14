@@ -1,4 +1,44 @@
-// Browser-side helpers for sending a receipt photo to /api/inventory/scan-receipt.
+// Browser-side helpers for picking, validating, and downscaling receipt photos.
+
+export const GALLERY_IMAGE_ACCEPT = "image/jpeg,image/png,image/webp";
+
+const IMAGE_EXTENSIONS = new Set([
+  "jpg",
+  "jpeg",
+  "png",
+  "webp",
+  "heic",
+  "heif",
+  "gif",
+  "bmp",
+  "avif",
+]);
+
+/**
+ * On Android / Huawei EMUI / HarmonyOS Chromium, a pure-image `accept` attribute
+ * triggers Chrome's MediaStore Photo Picker, which can stall for minutes on
+ * large photo libraries. Omitting `accept` routes directly to the fast native
+ * system chooser (`ACTION_GET_CONTENT`).
+ */
+export const shouldBypassMobilePhotoPicker = (userAgent: string): boolean =>
+  /Android|HarmonyOS|OpenHarmony|Huawei/i.test(userAgent);
+
+/**
+ * Client-side filter for files returned by the native system chooser when
+ * `accept` is omitted on Android/Huawei/HarmonyOS.
+ */
+export const isLikelyReceiptImage = (file: { type?: string; name?: string }): boolean => {
+  const type = (file.type || "").trim().toLowerCase();
+  if (type === "image/svg+xml") return false;
+  if (type.startsWith("image/")) return true;
+  if (type && type !== "application/octet-stream") return false;
+
+  const name = (file.name || "").trim().toLowerCase();
+  if (!name) return false;
+  const match = /\.([a-z0-9]+)$/.exec(name);
+  if (!match) return true;
+  return IMAGE_EXTENSIONS.has(match[1]);
+};
 
 export const fileToDataUri = (file: File): Promise<string> =>
   new Promise((resolve, reject) => {
@@ -39,10 +79,23 @@ export const downscaleImage = (file: File): Promise<string> =>
     img.src = url;
   });
 
+const MAX_FALLBACK_IMAGE_BYTES = 3 * 1024 * 1024;
+const SAFE_FALLBACK_MIME_TYPES = new Set(["image/jpeg", "image/jpg", "image/png", "image/webp"]);
+
 export const receiptFileToDataUri = async (file: File): Promise<string> => {
   try {
     return await downscaleImage(file);
-  } catch {
-    return fileToDataUri(file);
+  } catch (err: unknown) {
+    const mime = (file.type || "").trim().toLowerCase();
+    if (
+      err instanceof Error &&
+      err.message === "no canvas context" &&
+      SAFE_FALLBACK_MIME_TYPES.has(mime) &&
+      file.size > 0 &&
+      file.size <= MAX_FALLBACK_IMAGE_BYTES
+    ) {
+      return fileToDataUri(file);
+    }
+    throw new Error("This file is not a readable photo. Please choose a JPG, PNG, or WebP receipt image.");
   }
 };

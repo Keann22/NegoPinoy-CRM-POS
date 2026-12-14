@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { validateReceiptImageBase64 } from '@/lib/receipt-image-validation';
 import { getRequestEditor } from '@/lib/services/request-editor';
 import { processReceiptPhoto } from '@/lib/services/purchase-receipt-service';
 
@@ -19,10 +20,19 @@ export async function POST(req: Request) {
     if (!editor?.isManagement) return NextResponse.json({ error: 'Owners only' }, { status: 403 });
     const { receiptId, imageBase64 } = await req.json();
     if (!receiptId || !imageBase64) return NextResponse.json({ error: 'Missing photo' }, { status: 400 });
-    const result = await processReceiptPhoto(supabase, { receiptId, imageBase64, editor });
+    const validated = validateReceiptImageBase64(imageBase64);
+    if (!validated.ok) return NextResponse.json({ error: validated.error }, { status: 400 });
+    const result = await processReceiptPhoto(supabase, {
+      receiptId,
+      imageBase64: validated.normalizedDataUri,
+      editor,
+    });
     return NextResponse.json(result);
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Receipt photo failed:', error);
-    return NextResponse.json({ error: error.message || 'Failed to read the receipt' }, { status: 500 });
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : 'Failed to read the receipt' },
+      { status: 500 }
+    );
   }
 }

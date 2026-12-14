@@ -3,8 +3,10 @@
 import { useRef, useState } from 'react';
 import { Camera, Loader2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { useGalleryImageAccept } from '@/hooks/useGalleryImageAccept';
 import { uploadReturnPhoto } from '@/hooks/useCustomerReturns';
 import { shrinkPhoto } from '@/lib/image-shrink';
+import { isLikelyReceiptImage } from '@/lib/receipt-image';
 
 interface Props {
   urls: string[];
@@ -15,27 +17,36 @@ interface Props {
 /** Add damage photos (camera or gallery on iPhone and Android). */
 export function ReturnPhotoPicker({ urls, onChange, disabled }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const galleryAccept = useGalleryImageAccept();
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const onFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
+    const all = Array.from(files);
+    const valid = all.filter((f) => isLikelyReceiptImage(f));
+    const skipped = all.length - valid.length;
+    if (valid.length === 0) {
+      setError('Please choose image files only.');
+      if (inputRef.current) inputRef.current.value = '';
+      return;
+    }
     setUploading(true);
-    setError(null);
+    setError(skipped > 0 ? `Skipped ${skipped} non-image ${skipped === 1 ? 'file' : 'files'}.` : null);
     const added: string[] = [];
     try {
-      for (const f of Array.from(files).slice(0, 6)) added.push(await uploadReturnPhoto(await shrinkPhoto(f)));
+      for (const f of valid.slice(0, 6)) added.push(await uploadReturnPhoto(await shrinkPhoto(f)));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      onChange([...urls, ...added]);
+      if (added.length > 0) onChange([...urls, ...added]);
       setUploading(false);
       if (inputRef.current) inputRef.current.value = '';
     }
   };
 
   return (
-    <div className="space-y-2">
+    <div className="relative space-y-2">
       <div className="flex flex-wrap gap-2">
         {urls.map((u) => (
           <div key={u} className="relative h-16 w-16 overflow-hidden rounded border">
@@ -56,7 +67,7 @@ export function ReturnPhotoPicker({ urls, onChange, disabled }: Props) {
           {uploading ? 'Uploading' : 'Photo'}
         </Button>
       </div>
-      <input ref={inputRef} type="file" accept="image/*" multiple className="hidden" onChange={(e) => onFiles(e.target.files)} />
+      <input ref={inputRef} type="file" accept={galleryAccept} multiple className="sr-only" onChange={(e) => onFiles(e.target.files)} />
       {error && <p className="text-xs text-destructive">{error}</p>}
     </div>
   );
