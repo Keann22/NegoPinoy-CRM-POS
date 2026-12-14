@@ -5,6 +5,10 @@ import { notifyOwners } from '@/lib/services/customer-returns/customer-return-se
 import { round2 } from '@/lib/services/payments/order-payment-rules';
 import { adjustCustomerStoreCredit } from '@/lib/services/payments/store-credit-service';
 import { setProgress, type TaskCaller } from '@/lib/services/staff-tasks/staff-task-service';
+import {
+  completeOwnerOrderTasks,
+  createOwnerActionTask,
+} from '@/lib/services/staff-tasks/owner-action-task-service';
 import { shortOrderId } from '@/lib/shipping/ship-hold-rules';
 import { validateCancelledOrderRefund } from '@/lib/payments/refund-rules';
 import {
@@ -124,6 +128,18 @@ export async function cancelOrder(
         caller.name,
       );
     }
+    try {
+      await createOwnerActionTask(supabase, {
+        kind: 'owner_cancel_request',
+        orderId: order.id,
+        assignedById: caller.id,
+        assignedByName: caller.name,
+        dedupeByOrderAndKind: true,
+        message: `Cancel request for ${short} (${customerName}) — ₱${paid.toLocaleString('en-PH')} already paid. Reason: ${reason}. Decide Store Credit or Refund.`,
+      });
+    } catch (taskErr) {
+      console.error('Failed to create owner_cancel_request task:', taskErr);
+    }
     return {
       cancelled: false,
       requiresOwnerApproval: true,
@@ -231,6 +247,18 @@ export async function cancelOrder(
         user_name: caller.name,
         snapshot_data: { amount: paid, reason },
       });
+      try {
+        await createOwnerActionTask(supabase, {
+          kind: 'owner_refund',
+          orderId: order.id,
+          assignedById: caller.id,
+          assignedByName: caller.name,
+          dedupeByOrderAndKind: true,
+          message: `Refund ₱${paid.toLocaleString('en-PH')} for cancelled order ${short} (${customerName}). Reason: ${reason}. Open the order and click Record Refund.`,
+        });
+      } catch (taskErr) {
+        console.error('Failed to create owner_refund task:', taskErr);
+      }
     } else if (input.paidDisposition === 'refund_now') {
       try {
         await recordCancelledOrderRefund(supabase, {
@@ -252,6 +280,21 @@ export async function cancelOrder(
           `Cancelled: ${reason} (Refund payout was NOT recorded: ${msg} — use Record Refund on this order)`,
           caller.name,
         ).catch(() => undefined);
+        await createOwnerActionTask(supabase, {
+          kind: 'owner_refund',
+          orderId: order.id,
+          assignedById: caller.id,
+          assignedByName: caller.name,
+          dedupeByOrderAndKind: true,
+          message: `Refund ₱${paid.toLocaleString('en-PH')} for cancelled order ${short} (${customerName}) — refund_now failed (${msg}). Open the order and click Record Refund.`,
+        }).catch((taskErr) => console.error('Failed to create fallback owner_refund task:', taskErr));
+        await completeOwnerOrderTasks(
+          supabase,
+          order.id,
+          ['owner_cancel_request'],
+          caller.name,
+          'Cancelled — refund_now failed; open owner_refund task created',
+        );
         throw new OrderCancelError(
           `${short} was cancelled, but recording the refund payout failed (${msg}). Open ${short} and click Record Refund.`,
           500,
@@ -259,6 +302,14 @@ export async function cancelOrder(
       }
     }
   }
+
+  await completeOwnerOrderTasks(
+    supabase,
+    order.id,
+    ['owner_cancel_request'],
+    caller.name,
+    input.paidDisposition ? `Cancelled (${input.paidDisposition})` : 'Cancelled',
+  );
 
   await addOrderNote(supabase, order.id, `Cancelled: ${reason}`, caller.name);
 

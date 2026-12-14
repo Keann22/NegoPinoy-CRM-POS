@@ -4,6 +4,7 @@ import { getShipContexts, OPEN_ORDER_STATUSES, type OrderShipContext } from '@/l
 import {
   fullName, listPeople, ownerNames, people, staffAccounts, type AuthUser, type Person,
 } from './task-people';
+import { isOwnerActionKind } from './owner-action-task-service';
 
 export { fullName, listPeople, people, staffAccounts, type AuthUser, type Person };
 
@@ -90,6 +91,7 @@ export function toTask(r: TaskRow): StaffTask {
     senderNudged: !!r.sender_nudged_at,
     okToShipAt: r.ok_to_ship_at || null,
     okToShipBy: r.ok_to_ship_by || null,
+    ownerActionKind: isOwnerActionKind(r.kind) ? r.kind : null,
   };
 }
 
@@ -149,12 +151,17 @@ export async function listAllTasks(supabase: SupabaseClient, days = 14): Promise
   // A task an owner gave themselves is a reminder, not a staff task: it shows
   // under their own "My tasks", not in "Tasks for staff" (owner, 2026-11-25).
   const rows = ((data || []) as unknown as (TaskRow & { assignee_ids: string[] | null; assigned_by_id: string | null })[])
-    .filter((r) => !(r.assigned_by_id && (r.assignee_ids || []).includes(r.assigned_by_id)));
+    .filter((r) => !(r.assigned_by_id && (r.assignee_ids || []).includes(r.assigned_by_id)))
+    .filter((r) => r.team !== 'owners' && !isOwnerActionKind(r.kind));
   return withOrderContext(supabase, rows.map(toTask));
 }
 
 /** Open and recent tasks on one order (shown on the order page). */
-export async function listOrderTasks(supabase: SupabaseClient, orderId: string): Promise<StaffTask[]> {
+export async function listOrderTasks(
+  supabase: SupabaseClient,
+  orderId: string,
+  includeOwnerActions = true,
+): Promise<StaffTask[]> {
   const { data, error } = await supabase
     .from('staff_tasks')
     .select(SELECT)
@@ -163,7 +170,10 @@ export async function listOrderTasks(supabase: SupabaseClient, orderId: string):
     .order('created_at', { ascending: false })
     .limit(20);
   if (error) throw error;
-  return withOrderContext(supabase, ((data || []) as unknown as TaskRow[]).map(toTask));
+  const rows = ((data || []) as unknown as TaskRow[]).filter(
+    (r) => includeOwnerActions || (r.team !== 'owners' && !isOwnerActionKind(r.kind)),
+  );
+  return withOrderContext(supabase, rows.map(toTask));
 }
 
 export async function createTask(
@@ -280,7 +290,7 @@ async function bellOwner(supabase: SupabaseClient, row: BellRow, caller: TaskCal
   // Automatic put-back task (order cancelled): the owners see it on the Tasks
   // page; only a problem ("can't find the pieces") is worth a bell.
   // Order notes: the sender gets a pop-up instead (sales don't watch the bell).
-  if (row.kind === 'note') return;
+  if (row.kind === 'note' || isOwnerActionKind(row.kind)) return;
   const auto = row.kind === 'put_back';
   if (auto && title !== 'Task problem') return;
   const to = auto ? await ownerNames(supabase) : [row.assigned_by_name];

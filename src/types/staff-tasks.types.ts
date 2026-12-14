@@ -10,6 +10,9 @@ export type StaffTaskStoredProgress = StaffTaskProgress | 'waiting';
 /** The answer buttons on a sales task about an order (owner, 2026-11-25). */
 export type TaskAnswer = 'ok_to_ship' | 'waiting' | 'cancel';
 
+/** Tasks automatically routed to the Owners team for a decision/action. */
+export type OwnerActionKind = 'owner_cancel_request' | 'owner_refund' | 'owner_action';
+
 export interface StaffTask {
   id: string;
   message: string;
@@ -62,6 +65,8 @@ export interface StaffTask {
   /** Sales answered OK to ship (owner, 2026-11-26): the warehouse copy shows a green tag. */
   okToShipAt: string | null;
   okToShipBy: string | null;
+  /** Non-null when this task is an automated owner action item (cancel decision, refund, etc.). */
+  ownerActionKind: OwnerActionKind | null;
 }
 
 export type NoteTeam = 'inventory' | 'owners';

@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { resolveOpenOrderIssues } from '@/lib/services/order-issues-service';
 import { notifyOwners } from '@/lib/services/customer-returns/customer-return-service';
+import { createOwnerActionTask } from '@/lib/services/staff-tasks/owner-action-task-service';
 import { adjustCustomerStoreCredit, recordStoreCreditEntry } from '@/lib/services/payments/store-credit-service';
 import { BUS_SHIPPABLE_STATUSES, type SaveBusShipmentInput, type SaveBusShipmentResult } from '@/types/bus-shipping.types';
 import { busSfResult, busTrackingText, round2 } from './bus-fee-rules';
@@ -204,14 +205,23 @@ export async function saveBusShipment(
   // They've left: off the "Waiting for bus" list.
   await supabase.from('bus_ship_requests').delete().in('order_id', shares.map((s) => s.orderId));
   if (result.creditShort > 0.009) {
+    const msg =
+      `${customerName} (${orderList}) had paid ${peso(result.advance)} above the items, but their store credit was only ` +
+      `${peso(storeCredit)}. ${peso(result.creditShort)} of the SF was covered by money no longer in store credit. Please check.`;
     await notifyOwners(
       supabase,
       'Bus SF: advance SF no longer in store credit',
-      `${customerName} (${orderList}) had paid ${peso(result.advance)} above the items, but their store credit was only ` +
-        `${peso(storeCredit)}. ${peso(result.creditShort)} of the SF was covered by money no longer in store credit. Please check.`,
+      msg,
       undefined,
       '/dashboard/bus-shipping',
     );
+    await createOwnerActionTask(supabase, {
+      kind: 'owner_action',
+      orderId: shares[0]?.orderId ?? null,
+      assignedByName: actorName,
+      dedupeByOrderAndKind: true,
+      message: `Bus SF credit shortfall: ${msg}`,
+    }).catch((err) => console.error('Failed to create bus SF shortfall owner task:', err));
   }
   return { shipmentId, trackingText, ...result };
 }

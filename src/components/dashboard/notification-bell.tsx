@@ -1,8 +1,10 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
+import Link from 'next/link';
+import type { RealtimeChannel } from '@supabase/supabase-js';
 import { useSupabase } from '@/lib/supabase/hooks';
-import { Bell, Trash2 } from 'lucide-react';
+import { Bell, ChevronRight, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { useToast } from '@/hooks/use-toast';
@@ -18,43 +20,57 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { OverdueOrderDialog } from '@/components/dashboard/orders/overdue-order-dialog';
 import { NotificationDetailsDialog } from '@/components/dashboard/notification-details-dialog';
-import type { Order, OrderStatus } from '@/types';
+import { fetchOrderForNotificationDialog, type OrderDialogRef } from '@/lib/services/notifications/order-dialog-loader';
+import type { Order } from '@/types';
+import type { NotificationRow } from '@/types/notifications.types';
 
-type OrderRef = { kind: 'id' | 'prefix'; value: string };
+const NOTIFICATIONS_CHANGED_EVENT = 'notifications-changed';
 
 export function NotificationBell() {
   const supabase = useSupabase();
   const { userProfile } = useUserProfile();
   const { toast } = useToast();
-  const [notifications, setNotifications] = useState<any[]>([]);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [notifications, setNotifications] = useState<NotificationRow[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [selectedCustomerName, setSelectedCustomerName] = useState('');
-  const [selectedNotification, setSelectedNotification] = useState<any | null>(null);
+  const [selectedNotification, setSelectedNotification] = useState<NotificationRow | null>(null);
 
   const fetchNotifications = useCallback(async () => {
     if (!supabase || !userProfile?.firstName) return;
 
     const fullName = `${userProfile.firstName} ${userProfile.lastName}`.trim();
 
-    const { data, error } = await supabase
-      .from('notifications')
-      .select('*')
-      .eq('sales_person_name', fullName)
-      .order('created_at', { ascending: false })
-      .limit(20);
+    const [{ data, error }, { count: exactUnread }] = await Promise.all([
+      supabase
+        .from('notifications')
+        .select('*')
+        .eq('sales_person_name', fullName)
+        .order('created_at', { ascending: false })
+        .limit(20),
+      supabase
+        .from('notifications')
+        .select('id', { count: 'exact', head: true })
+        .eq('sales_person_name', fullName)
+        .eq('is_read', false),
+    ]);
 
     if (error) {
       console.error('Error fetching notifications:', error);
       return;
     }
 
-    setNotifications(data || []);
-    setUnreadCount(data?.filter((n: any) => !n.is_read).length || 0);
+    const rows = (data || []) as NotificationRow[];
+    setNotifications(rows);
+    setUnreadCount(exactUnread ?? rows.filter((n) => !n.is_read).length);
   }, [supabase, userProfile]);
 
   useEffect(() => {
     fetchNotifications();
+    const onChanged = () => { void fetchNotifications(); };
+    window.addEventListener(NOTIFICATIONS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(NOTIFICATIONS_CHANGED_EVENT, onChanged);
   }, [fetchNotifications]);
 
   useEffect(() => {
@@ -71,8 +87,8 @@ export function NotificationBell() {
     // Mode's double-invoke in dev), which throws when .on() is called on a channel
     // that's already past .subscribe().
     supabase.getChannels()
-      .filter((c: any) => c.topic === 'realtime:notifications-channel')
-      .forEach((c: any) => supabase.removeChannel(c));
+      .filter((c: RealtimeChannel) => c.topic === 'realtime:notifications-channel')
+      .forEach((c: RealtimeChannel) => supabase.removeChannel(c));
 
     const channel = supabase
       .channel('notifications-channel')
@@ -84,7 +100,7 @@ export function NotificationBell() {
           table: 'notifications',
           filter: `sales_person_name=eq.${fullName}`,
         },
-        (payload: any) => {
+        (payload: { new: NotificationRow }) => {
           const newNotif = payload.new;
           
           setNotifications(prev => [newNotif, ...prev].slice(0, 20));
@@ -117,52 +133,53 @@ export function NotificationBell() {
   }, [supabase, userProfile?.id, userProfile?.firstName, userProfile?.lastName, toast]);
 
   const markAsRead = async (id: string) => {
-    if (!supabase) return;
-    
-    // Optimistic update
+    if (!supabase || !userProfile?.firstName) return;
+    const target = notifications.find((n) => n.id === id);
+    if (!target || target.is_read) return;
+
+    const fullName = `${userProfile.firstName} ${userProfile.lastName}`.trim();
     setNotifications(prev => prev.map(n => n.id === id ? { ...n, is_read: true } : n));
     setUnreadCount(prev => Math.max(0, prev - 1));
 
-    await supabase.from('notifications').update({ is_read: true }).eq('id', id);
+    const { error } = await supabase
+      .from('notifications')
+      .update({ is_read: true })
+      .eq('id', id)
+      .eq('sales_person_name', fullName);
+    if (error) {
+      toast({ variant: 'destructive', title: 'Could not mark read', description: error.message });
+      void fetchNotifications();
+      return;
+    }
+    window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED_EVENT));
   };
 
   const markAllAsRead = async () => {
     if (!supabase || !userProfile?.firstName) return;
 
     const fullName = `${userProfile.firstName} ${userProfile.lastName}`.trim();
-
-    // Optimistic update
     setNotifications(prev => prev.map(n => ({ ...n, is_read: true })));
     setUnreadCount(0);
 
-    await supabase
+    const { error } = await supabase
       .from('notifications')
       .update({ is_read: true })
       .eq('sales_person_name', fullName)
       .eq('is_read', false);
+    if (error) {
+      toast({ variant: 'destructive', title: 'Could not mark all read', description: error.message });
+      void fetchNotifications();
+      return;
+    }
+    window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED_EVENT));
   };
 
   // Opens the same order card pop-up used by the Overdue Orders section,
   // instead of navigating away, for notifications that reference an order.
-  const openOrderFromNotification = async (ref: OrderRef) => {
+  const openOrderFromNotification = async (ref: OrderDialogRef) => {
     if (!supabase) return;
-
-    let query = supabase.from('orders').select('*');
-    if (ref.kind === 'id') {
-      query = query.eq('id', ref.value);
-    } else {
-      // A 7-hex-char prefix of the UUID. PostgREST rejects `id::text` cast
-      // filters (404), but uuids compare bytewise, so a prefix match is just a
-      // range check over the 8th hex digit: [prefix0-000..., prefixf-fff...]
-      query = query
-        .gte('id', `${ref.value}0-0000-0000-0000-000000000000`)
-        .lte('id', `${ref.value}f-ffff-ffff-ffff-ffffffffffff`);
-    }
-
-    const { data: orderRow, error } = await query.limit(1).maybeSingle();
-
-    if (error || !orderRow) {
-      console.error('Failed to load order for notification:', error);
+    const loaded = await fetchOrderForNotificationDialog(supabase, ref);
+    if (!loaded) {
       toast({
         title: 'Order not found',
         description: 'Could not find the order referenced by this notification.',
@@ -170,64 +187,51 @@ export function NotificationBell() {
       });
       return;
     }
-
-    let customerName = 'Unknown Customer';
-    if (orderRow.customer_id) {
-      const { data: customer } = await supabase
-        .from('customers')
-        .select('full_name')
-        .eq('id', orderRow.customer_id)
-        .maybeSingle();
-      if (customer?.full_name) customerName = customer.full_name;
-    }
-
-    setSelectedCustomerName(customerName);
-    setSelectedOrder({
-      ...orderRow,
-      customerId: orderRow.customer_id,
-      orderDate: orderRow.order_date,
-      totalAmount: orderRow.total_amount,
-      amountPaid: orderRow.amount_paid,
-      balanceDue: orderRow.balance_due,
-      orderStatus: orderRow.status as OrderStatus,
-      paymentType: orderRow.payment_method,
-      installmentMonths: orderRow.installment_months,
-      monthlyPayment: orderRow.monthly_payment,
-      salesPersonName: orderRow.sales_person_name,
-      totalDiscount: orderRow.total_discount,
-    });
+    setSelectedCustomerName(loaded.customerName);
+    setSelectedOrder(loaded.order);
   };
 
   const deleteNotification = async (e: React.MouseEvent, id: string) => {
     e.preventDefault();
     e.stopPropagation();
-    if (!supabase) return;
+    if (!supabase || !userProfile?.firstName) return;
 
+    const fullName = `${userProfile.firstName} ${userProfile.lastName}`.trim();
     const notif = notifications.find(n => n.id === id);
     if (notif && !notif.is_read) {
-        setUnreadCount(prev => Math.max(0, prev - 1));
+      setUnreadCount(prev => Math.max(0, prev - 1));
     }
-    setNotifications(prev => prev.filter((n: any) => n.id !== id));
-    
-    await supabase.from('notifications').delete().eq('id', id);
+    setNotifications(prev => prev.filter((n) => n.id !== id));
+
+    const { error } = await supabase
+      .from('notifications')
+      .delete()
+      .eq('id', id)
+      .eq('sales_person_name', fullName);
+    if (error) {
+      toast({ variant: 'destructive', title: 'Could not delete notification', description: error.message });
+      void fetchNotifications();
+      return;
+    }
+    window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED_EVENT));
   };
 
   return (
     <>
-    <DropdownMenu>
+    <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
       <DropdownMenuTrigger asChild>
         <Button variant="outline" size="icon" className="relative ml-auto h-8 w-8 bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent/80 hover:text-sidebar-accent-foreground">
           <Bell className="h-4 w-4" />
           {unreadCount > 0 && (
             <Badge className="absolute -top-2 -right-2 h-5 w-5 flex items-center justify-center p-0 text-[10px] bg-red-500 hover:bg-red-600">
-              {unreadCount > 9 ? '9+' : unreadCount}
+              {unreadCount > 99 ? '99+' : unreadCount}
             </Badge>
           )}
           <span className="sr-only">Toggle notifications</span>
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-80 max-h-[80vh] overflow-y-auto">
-        <div className="flex items-center justify-between px-2 py-1.5">
+      <DropdownMenuContent align="end" className="w-80 flex flex-col max-h-[80vh] p-0">
+        <div className="flex items-center justify-between px-3 py-2">
           <DropdownMenuLabel className="p-0">Notifications</DropdownMenuLabel>
           {unreadCount > 0 && (
             <Button variant="ghost" size="sm" onClick={markAllAsRead} className="h-auto px-2 py-1 text-xs">
@@ -235,7 +239,8 @@ export function NotificationBell() {
             </Button>
           )}
         </div>
-        <DropdownMenuSeparator />
+        <DropdownMenuSeparator className="my-0" />
+        <div className="overflow-y-auto max-h-[60vh]">
         {notifications.length === 0 ? (
           <div className="p-4 text-center text-sm text-muted-foreground">
             No notifications yet.
@@ -250,7 +255,7 @@ export function NotificationBell() {
                 // itself (full message + resolved order/product/thread context)
                 // instead of navigating away or dead-ending.
                 e.preventDefault();
-                markAsRead(notif.id);
+                if (!notif.is_read) void markAsRead(notif.id);
                 setSelectedNotification(notif);
               }}
             >
@@ -277,6 +282,16 @@ export function NotificationBell() {
             </DropdownMenuItem>
           ))
         )}
+        </div>
+        <DropdownMenuSeparator className="my-0" />
+        <Link
+          href="/dashboard/notifications"
+          onClick={() => setMenuOpen(false)}
+          className="flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium text-primary hover:bg-muted/60 transition-colors"
+        >
+          See all notifications
+          <ChevronRight className="h-3.5 w-3.5" />
+        </Link>
       </DropdownMenuContent>
     </DropdownMenu>
 

@@ -45,9 +45,11 @@ export function StaffTaskPopup() {
   const anyLate = shown.some((t) => t.status === 'open' && t.seenAt && isTaskLate(t));
   const notes = shown.filter((t) => t.isNote);
   const tasks = shown.filter((t) => !t.isNote);
+  const onlyOwnerActions = tasks.length > 0 && tasks.every((t) => !!t.ownerActionKind);
   const title = needsMe.length && !shown.length
     ? (needsMe.length === 1 ? 'About your note' : `${needsMe.length} updates on your notes`)
     : !tasks.length ? (notes.length === 1 ? 'A note for you' : `${notes.length} notes for you`)
+      : onlyOwnerActions ? (total === 1 ? 'Owner action needed' : `${total} owner actions needed`)
       : total === 1 ? 'You have a task' : `${total} for you`;
 
   return (
@@ -62,7 +64,9 @@ export function StaffTaskPopup() {
             <ClipboardCheck className="h-5 w-5" /> {title}
           </DialogTitle>
           <DialogDescription>
-            {tasks.length > 0 && <>Tap <b>Got it</b> so the owners know you saw it. It stays on your dashboard until you tap <b>Done</b>.</>}
+            {onlyOwnerActions
+              ? <>Owner actions waiting for your decision. Tap <b>Got it</b> to dismiss, or handle it now and tap <b>Done</b>.</>
+              : tasks.length > 0 && <>Tap <b>Got it</b> so the owners know you saw it. It stays on your dashboard until you tap <b>Done</b>.</>}
             {notes.length > 0 && <> Notes: tap <b>Answer</b>, or <b>Got it</b>. It stays on your dashboard and in Tasks until it&apos;s answered.</>}
             {anyLate && ' Some are past the deadline: tap Done, or Problem if you can\'t do it.'}
             {shown.some((t) => t.staffUnread) && ' There is a new reply: tap Read reply.'}

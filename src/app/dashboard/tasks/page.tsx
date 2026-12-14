@@ -34,10 +34,16 @@ function TasksContent() {
   const mine = (
     <Card>
       <CardHeader>
-        <CardTitle>For you</CardTitle>
+        <CardTitle>{isManagement ? 'My tasks' : 'For you'}</CardTitle>
         <CardDescription>
-          Tasks from the owners: tap <b>Working on it</b> when you start, <b>Problem</b> if you can&apos;t do it, and <b>Done</b> when it&apos;s done.
-          Notes on orders: tap <b>Answer</b>, or <b>Got it</b>.
+          {isManagement ? (
+            <>Owner action items and tasks assigned to you. Handle each item or tap <b>Done</b> when finished.</>
+          ) : (
+            <>
+              Tasks from the owners: tap <b>Working on it</b> when you start, <b>Problem</b> if you can&apos;t do it, and <b>Done</b> when it&apos;s done.
+              Notes on orders: tap <b>Answer</b>, or <b>Got it</b>.
+            </>
+          )}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -60,10 +66,10 @@ function TasksContent() {
       <h1 className="text-2xl font-bold">Tasks</h1>
       <ReadyToPickBanner />
       {isManagement && <OwnerTodoCard />}
+      {(!isManagement || tasks.length > 0) && mine}
       {isManagement && <UnseenNotesList />}
       {isManagement && <OwnerTasksList highlightId={params.get('task')} />}
       {isSales && !isManagement && <TasksAiChecksSection />}
-      {(!isManagement || tasks.length > 0) && mine}
       <SentNotesList />
       {dialogs}
     </div>

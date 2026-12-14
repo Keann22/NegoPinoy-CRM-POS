@@ -6,6 +6,7 @@ import { pddMissingOrdersTodoRow } from '@/lib/services/pdd/pdd-missing-order-se
 import { paymentAuditTodoRow } from '@/lib/services/owner-todo/payment-audit-todo';
 import { cashBoxTodoRow } from '@/lib/services/owner-todo/cash-box-todo';
 import { irregularCountsTodoRow } from '@/lib/services/owner-todo/irregular-counts-todo';
+import { isOwnerActionKind } from '@/lib/services/staff-tasks/owner-action-task-service';
 import { PAYMENT_REVIEW_START_UTC } from '@/lib/services/payments/payment-review-cutoff';
 import { CASH_MISMATCH_NOTE_RE } from '@/lib/services/payments/payment-ref-utils';
 import type { FlaggedPayment, OwnerTodoItem, OwnerTodoResponse, OwnerUploadKind } from '@/types/owner-todo.types';
@@ -324,13 +325,14 @@ async function supplierReturnsRow(supabase: SupabaseClient): Promise<OwnerTodoIt
 async function staffWaitingRow(supabase: SupabaseClient): Promise<OwnerTodoItem | null> {
   const { data, error } = await supabase
     .from('staff_tasks')
-    .select('status, progress, kind, last_message_at, last_message_from_owner, owner_read_at')
+    .select('status, progress, kind, team, last_message_at, last_message_from_owner, owner_read_at')
     .is('cancelled_at', null)
     .or('progress.eq.problem,last_message_at.not.is.null')
     .or('kind.is.null,kind.neq.note')
     .limit(500);
   if (error) throw error;
-  const rows = (data || []) as { status: string; progress: string | null; last_message_at: string | null; last_message_from_owner: boolean | null; owner_read_at: string | null }[];
+  const rows = ((data || []) as { status: string; progress: string | null; kind: string | null; team: string | null; last_message_at: string | null; last_message_from_owner: boolean | null; owner_read_at: string | null }[])
+    .filter((r) => r.team !== 'owners' && !isOwnerActionKind(r.kind));
   const problems = rows.filter((r) => r.status === 'open' && r.progress === 'problem').length;
   const replies = rows.filter((r) => r.last_message_at && r.last_message_from_owner === false
     && (!r.owner_read_at || r.owner_read_at < r.last_message_at)).length;

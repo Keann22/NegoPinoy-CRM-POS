@@ -25,7 +25,7 @@ export function TaskDoneDialog({ task, view = 'staff', onOpenChange, onDone, onH
   const [photo, setPhoto] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const isOrderTask = !!task && !task.auto && !task.isNote && !!task.orderId;
+  const isOrderTask = !!task && !task.auto && !task.isNote && !task.ownerActionKind && !!task.orderId;
   const orderClosed = isOrderTask && !!task.orderStatus && !OPEN_ORDER_STATUSES.includes(task.orderStatus);
   const hold = isOrderTask ? task.orderContext?.hold || null : null;
   const holdExpired = !!hold?.detail && hold.detail.checkOn <= phtToday();
@@ -48,7 +48,7 @@ export function TaskDoneDialog({ task, view = 'staff', onOpenChange, onDone, onH
       await actOnTask(task.id, 'done', { note: note.trim(), photoUrl });
       toast({
         title: 'Done',
-        description: view === 'owner'
+        description: view === 'owner' || task.ownerActionKind
           ? 'Marked done.'
           : task.auto
             ? 'Closed for everyone on the team. The owners can see it.'

@@ -21,6 +21,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { useToast } from '@/hooks/use-toast';
+import { reloadMyTasks, TASKS_CHANGED_EVENT } from '@/hooks/useStaffTasks';
 import {
   REFUND_PAYMENT_METHODS,
   type RefundPaymentMethod,
@@ -90,6 +91,8 @@ export function RecordOrderRefundButton({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to record refund');
+      void reloadMyTasks();
+      window.dispatchEvent(new Event(TASKS_CHANGED_EVENT));
       toast({
         title: 'Refund recorded',
         description: `₱${Number(data.amount).toLocaleString('en-PH', { minimumFractionDigits: 2 })} logged for order #${orderNumber}.`,

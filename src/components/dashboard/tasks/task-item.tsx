@@ -28,6 +28,8 @@ interface Props {
   onReschedule?: (t: StaffTask) => void;
   /** Sales / owners: the answer buttons on a task about an order (OK to ship, hasn't replied, cancel). */
   onAnswer?: (t: StaffTask, answer: TaskAnswer) => void;
+  /** Owners: open CancelOrderDialog directly from an owner_cancel_request task. */
+  onDecideCancel?: (t: StaffTask) => void;
   onOpenOrder?: () => void;
   /** Same task given to several people: "2 of 3 done". */
   groupProgress?: { done: number; total: number } | null;
@@ -63,7 +65,7 @@ function Progress({ task }: { task: StaffTask }) {
 }
 
 /** One task: what to do, the order it's about, the deadline, where it stands, and its buttons. */
-export function TaskItem({ task, view, busy, onSeen, onProgress, onDone, onCancel, onReply, onHold, onReschedule, onAnswer, onOpenOrder, groupProgress }: Props) {
+export function TaskItem({ task, view, busy, onSeen, onProgress, onDone, onCancel, onReply, onHold, onReschedule, onAnswer, onDecideCancel, onOpenOrder, groupProgress }: Props) {
   const due = task.dueAt && task.status === 'open' ? dueLabel(task.dueAt) : null;
   const open = task.status === 'open';
   const problem = open && task.progress === 'problem';
@@ -72,19 +74,33 @@ export function TaskItem({ task, view, busy, onSeen, onProgress, onDone, onCance
   const paused = workingToday || waitingNow;
   const showRedLate = !!due?.late && !paused;
   const newReply = view === 'staff' ? task.staffUnread : task.ownerUnread;
-  const canReply = !!onReply && task.status !== 'cancelled';
+  const isOwnerAction = !!task.ownerActionKind;
+  const canReply = !!onReply && !isOwnerAction && task.status !== 'cancelled';
   const note = task.isNote;
   const closedOrder = open && !note && !task.auto && !!task.orderId && !!task.orderStatus && !OPEN_ORDER_STATUSES.includes(task.orderStatus);
   // Sales / owners answer for the customer with buttons; the panel replaces Working on it / hold / bus.
-  const showAnswers = !!onAnswer && open && !note && !task.auto && !!task.orderId && !!task.orderContext && !closedOrder && !problem;
+  const showAnswers = !!onAnswer && open && !note && !task.auto && !isOwnerAction && !!task.orderId && !!task.orderContext && !closedOrder && !problem;
   return (
     <div className={cn(
       'space-y-2 rounded-lg border p-3',
+      isOwnerAction && open && 'border-rose-300 bg-rose-50/60 dark:border-rose-900 dark:bg-rose-950/30',
       note && open && 'border-amber-300 bg-amber-50/60 dark:border-amber-900 dark:bg-amber-950/30',
       showRedLate && 'border-red-300 bg-red-50/60 dark:border-red-900 dark:bg-red-950/30',
       problem && 'border-orange-300 bg-orange-50/60 dark:border-orange-900 dark:bg-orange-950/30',
       !open && 'opacity-75'
     )}>
+      {isOwnerAction && (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <Badge variant="outline" className="border-rose-400 text-rose-800 dark:text-rose-300">
+            <AlertTriangle className="mr-1 h-3 w-3" />
+            {task.ownerActionKind === 'owner_cancel_request'
+              ? 'Cancel request · Owner decision'
+              : task.ownerActionKind === 'owner_refund'
+                ? 'Refund needed · Owner action'
+                : 'Owner action needed'}
+          </Badge>
+        </div>
+      )}
       {note && (
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           <Badge variant="outline" className="border-amber-400 text-amber-800 dark:text-amber-300"><NotebookPen className="mr-1 h-3 w-3" />Note</Badge>
@@ -195,17 +211,22 @@ export function TaskItem({ task, view, busy, onSeen, onProgress, onDone, onCance
               <Eye className="mr-1.5 h-4 w-4" />Got it
             </Button>
           )}
-          {open && onProgress && !note && !showAnswers && (task.progress !== 'working' || !workingToday) && (
+          {open && onProgress && !note && !isOwnerAction && !showAnswers && (task.progress !== 'working' || !workingToday) && (
             <Button size="sm" variant="outline" disabled={busy} className="border-sky-300 text-sky-800 dark:text-sky-300" onClick={() => onProgress(task, 'working')}>
               <Hammer className="mr-1.5 h-4 w-4" />{task.progress === 'working' ? 'Update' : 'Working on it'}
             </Button>
           )}
-          {open && onProgress && !note && task.progress !== 'problem' && (
+          {open && onProgress && !note && !isOwnerAction && task.progress !== 'problem' && (
             <Button size="sm" variant="outline" disabled={busy} className="border-orange-300 text-orange-800 dark:text-orange-300" onClick={() => onProgress(task, 'problem')}>
               <AlertTriangle className="mr-1.5 h-4 w-4" />Problem
             </Button>
           )}
-          {open && !note && !task.auto && !showAnswers && task.orderId && task.orderContext && (
+          {open && task.ownerActionKind === 'owner_cancel_request' && task.orderId && onDecideCancel && (
+            <Button size="sm" variant="destructive" disabled={busy} onClick={() => onDecideCancel(task)}>
+              <XCircle className="mr-1.5 h-4 w-4" />Decide Cancel (Store Credit / Refund)
+            </Button>
+          )}
+          {open && !note && !task.auto && !isOwnerAction && !showAnswers && task.orderId && task.orderContext && (
             <>
               {onHold && (
                 <Button size="sm" variant="outline" disabled={busy} className="border-amber-300 text-amber-800 dark:border-amber-800 dark:text-amber-300" onClick={() => onHold(task)}>

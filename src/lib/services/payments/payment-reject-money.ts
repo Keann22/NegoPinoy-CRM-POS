@@ -3,6 +3,7 @@ import { round2 } from './order-payment-rules';
 import { paymentRejectionOrderDelta } from '@/lib/payments/payment-fee-rules';
 import { adjustCustomerStoreCredit } from './store-credit-service';
 import { notifyOwners } from '@/lib/services/customer-returns/customer-return-service';
+import { createOwnerActionTask } from '@/lib/services/staff-tasks/owner-action-task-service';
 
 /**
  * Rejecting a payment takes it off what the order shows as paid (owner, 2026-12-04).
@@ -227,14 +228,23 @@ async function moveStoreCredit(
     });
   }
   if (creditChange < 0 && shortfall > 0) {
+    const msg =
+      `#${shortId(order.id)}: the rejected payment had given ${peso(-creditChange)} store credit, ` +
+      `but only ${peso(current)} was left to take back (${peso(shortfall)} already used).`;
     await notifyOwners(
       supabase,
       'Store credit already used',
-      `#${shortId(order.id)}: the rejected payment had given ${peso(-creditChange)} store credit, ` +
-        `but only ${peso(current)} was left to take back (${peso(shortfall)} already used).`,
+      msg,
       undefined,
       '/dashboard/accounting/payments',
     );
+    await createOwnerActionTask(supabase, {
+      kind: 'owner_action',
+      orderId: order.id,
+      assignedByName: actorName,
+      dedupeByOrderAndKind: true,
+      message: `Store credit shortfall: ${msg}`,
+    }).catch((err) => console.error('Failed to create store credit shortfall owner task:', err));
   }
   if (applied < 0) return ` ${peso(-applied)} store credit from it was taken back.`;
   if (applied > 0) return ` ${peso(applied)} store credit given back.`;

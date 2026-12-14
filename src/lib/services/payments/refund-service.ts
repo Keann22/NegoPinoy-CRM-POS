@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { addOrderNote } from '@/lib/services/order-trail-service';
 import { round2 } from '@/lib/services/payments/order-payment-rules';
+import { completeOwnerOrderTasks } from '@/lib/services/staff-tasks/owner-action-task-service';
 import {
   REFUND_EXPENSE_CATEGORY,
   REFUND_VOIDED_SALE_EXPENSE_CATEGORY,
@@ -94,6 +95,10 @@ export async function recordCancelledOrderRefund(
     await addOrderNote(supabase, input.orderId, noteText, input.actorName);
   } catch (noteErr) {
     console.error('Failed to append refund order note:', noteErr);
+  }
+
+  if (Number(res.remainingRefundable ?? 0) <= 0.009) {
+    await completeOwnerOrderTasks(supabase, input.orderId, ['owner_refund'], input.actorName, noteText);
   }
 
   return res;

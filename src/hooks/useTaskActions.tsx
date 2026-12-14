@@ -2,8 +2,9 @@
 
 import { useState } from 'react';
 import { useToast } from '@/hooks/use-toast';
-import { actOnTask } from '@/hooks/useStaffTasks';
+import { actOnTask, reloadMyTasks, TASKS_CHANGED_EVENT } from '@/hooks/useStaffTasks';
 import { useUserProfile } from '@/hooks/useUserProfile';
+import { CancelOrderDialog } from '@/components/dashboard/orders/cancel-order-dialog';
 import { TaskAnswerDialog, type AnswerTarget } from '@/components/dashboard/tasks/task-answer-dialog';
 import { TaskDoneDialog } from '@/components/dashboard/tasks/task-done-dialog';
 import { TaskProgressDialog, type ProgressTarget } from '@/components/dashboard/tasks/task-progress-dialog';
@@ -26,8 +27,10 @@ export function useTaskActions(view: 'staff' | 'owner' = 'staff', onChanged?: ()
   const [holdTask, setHoldTask] = useState<StaffTask | null>(null);
   const [rescheduleTask, setRescheduleTask] = useState<StaffTask | null>(null);
   const [answerTarget, setAnswerTarget] = useState<AnswerTarget | null>(null);
+  const [cancelDecisionTask, setCancelDecisionTask] = useState<StaffTask | null>(null);
   // Answer buttons (OK to ship / hasn't replied / cancel) are for the people who talk to the customer.
   const { userProfile } = useUserProfile();
+  const isManagement = !!userProfile?.roles.some((r) => r === 'Admin' || r === 'Owner');
   const canAnswer = view === 'staff' && !!userProfile?.roles.some((r) => r === 'Sales' || r === 'Admin' || r === 'Owner');
 
   const onSeen = async (t: StaffTask) => {
@@ -56,6 +59,7 @@ export function useTaskActions(view: 'staff' | 'owner' = 'staff', onChanged?: ()
     onHold: (t: StaffTask) => setHoldTask(t),
     ...(view === 'owner' ? { onReschedule: (t: StaffTask) => setRescheduleTask(t) } : {}),
     ...(canAnswer ? { onAnswer: (t: StaffTask, answer: TaskAnswer) => setAnswerTarget({ task: t, answer }) } : {}),
+    ...(view === 'staff' && isManagement ? { onDecideCancel: (t: StaffTask) => setCancelDecisionTask(t) } : {}),
   };
 
   const dialogs = (
@@ -91,6 +95,21 @@ export function useTaskActions(view: 'staff' | 'owner' = 'staff', onChanged?: ()
         onOpenChange={(o) => { if (!o) setAnswerTarget(null); }}
         onDone={onChanged}
       />
+      <CancelOrderDialog
+        order={cancelDecisionTask?.orderId ? {
+          id: cancelDecisionTask.orderId,
+          customerName: cancelDecisionTask.orderCustomer,
+          status: cancelDecisionTask.orderStatus,
+        } : null}
+        open={!!cancelDecisionTask}
+        onOpenChange={(o) => { if (!o) setCancelDecisionTask(null); }}
+        source="owner_task"
+        onCancelled={() => {
+          void reloadMyTasks();
+          window.dispatchEvent(new Event(TASKS_CHANGED_EVENT));
+          onChanged?.();
+        }}
+      />
     </>
   );
 
@@ -98,6 +117,6 @@ export function useTaskActions(view: 'staff' | 'owner' = 'staff', onChanged?: ()
     busyId,
     handlers,
     dialogs,
-    dialogOpen: !!doneTask || !!progressTarget || !!replyTask || !!holdTask || !!rescheduleTask || !!answerTarget,
+    dialogOpen: !!doneTask || !!progressTarget || !!replyTask || !!holdTask || !!rescheduleTask || !!answerTarget || !!cancelDecisionTask,
   };
 }

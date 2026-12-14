@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { notifyNames, notifyOwners } from '@/lib/services/customer-returns/customer-return-service';
+import { createOwnerActionTask } from '@/lib/services/staff-tasks/owner-action-task-service';
 import { getAdminAndInventoryLeadNames } from '@/lib/services/staff-message-service';
 import { adjustCustomerStoreCredit } from '@/lib/services/payments/store-credit-service';
 import { round2 } from '@/lib/services/payments/order-payment-rules';
@@ -169,11 +170,18 @@ export async function answerSupplierPrompt(
 
   const order = `${prompt.customerName} (${shortId(prompt.orderId)})`;
   if (input.answer === 'refund') {
-    await notifyOwners(supabase, 'Refund: item out at supplier',
+    const refundMsg =
       `${order}: ${prompt.productName} ${prompt.kind === 'money_cancelled' ? 'order was cancelled' : 'was removed'}. ` +
-        `${caller.name} says refund ${peso(prompt.amount)}.` +
-        (prompt.kind === 'money_removed' ? ' It is in their store credit until refunded.' : ''),
-      undefined, `/dashboard/orders/${prompt.orderId}`);
+      `${caller.name} says refund ${peso(prompt.amount)}.` +
+      (prompt.kind === 'money_removed' ? ' It is in their store credit until refunded.' : '');
+    await notifyOwners(supabase, 'Refund: item out at supplier', refundMsg, undefined, `/dashboard/orders/${prompt.orderId}`);
+    await createOwnerActionTask(supabase, {
+      kind: 'owner_refund',
+      orderId: prompt.orderId,
+      assignedByName: caller.name,
+      dedupeByOrderAndKind: true,
+      message: `Refund ${peso(prompt.amount)} — ${refundMsg}`,
+    }).catch((err) => console.error('Failed to create supplier refund owner task:', err));
   } else if (input.answer === 'wait' && prompt.status === 'price_up') {
     // Sales can't change prices on an order; owners and Jas update it.
     const names = await getAdminAndInventoryLeadNames(supabase);

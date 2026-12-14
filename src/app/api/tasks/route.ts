@@ -37,7 +37,7 @@ export async function GET(req: Request) {
     if (view === 'order') {
       const orderId = params.get('orderId');
       if (!orderId) return NextResponse.json({ tasks: [] });
-      return NextResponse.json({ tasks: await listOrderTasks(supabase, orderId) });
+      return NextResponse.json({ tasks: await listOrderTasks(supabase, orderId, caller.isManagement) });
     }
     if (!caller.isManagement) return NextResponse.json({ error: 'Owners only' }, { status: 403 });
     if (view === 'unseenNotes') return NextResponse.json({ tasks: await listUnseenNotes(supabase) });
