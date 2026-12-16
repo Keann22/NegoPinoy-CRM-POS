@@ -106,6 +106,7 @@ export function buildDashboardNavLinks(opts: {
 
   links.push({ href: '/dashboard/orders', label: 'Orders', icon: ShoppingCart, tourId: 'nav-orders' });
   if (isManagement || isSales) {
+    links.push({ href: '/dashboard/orders/web-orders', label: 'Messenger Orders', icon: ShoppingCart });
     links.push({ href: '/dashboard/layaways', label: 'Lay-away Review', icon: Clock });
   }
   links.push({ href: '/dashboard/messages', label: 'Messages', icon: MessageCircle });

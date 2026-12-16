@@ -9,6 +9,10 @@ import { Badge } from '@/components/ui/badge';
 import { useToast } from '@/hooks/use-toast';
 import type { ChatbotSettings, ChatbotTopic, ChatbotTopicRule, MessengerDeliveryStatus } from '@/types';
 import { HandoverWatchSettingsCard } from './handover-watch-settings-card';
+import { EscalationHandoffSettingsCard, draftOnlyHandoffWarning } from './escalation-handoff-settings-card';
+import { CommentAiSettingsCard } from './comment-ai-settings-card';
+import { FollowupSettingsCard } from './followup-settings-card';
+import { ShopLinkSettingsCard } from './shop-link-settings-card';
 
 interface Props {
   settings: ChatbotSettings;
@@ -74,6 +78,8 @@ export function ChatbotSettingsPanel({
         : 'Meta Send permission warning: Only enable Master Auto-Send AFTER Facebook approves pages_messaging and Test Send succeeds. Continue?';
       const ok = window.confirm(promptMsg);
       if (!ok) return;
+      const draftOnlyWarning = draftOnlyHandoffWarning(settings, rules);
+      if (draftOnlyWarning && !window.confirm(`${draftOnlyWarning}\n\nTurn on Master Auto-Send anyway?`)) return;
     }
     await onSaveSettings({ autoSendEnabled: next });
   };
@@ -279,6 +285,31 @@ export function ChatbotSettingsPanel({
           </Button>
         </div>
       </Card>
+
+      <EscalationHandoffSettingsCard
+        settings={settings}
+        rules={rules}
+        busyId={busyId}
+        testPsid={testPsid}
+        onSaveSettings={onSaveSettings}
+      />
+
+      <CommentAiSettingsCard
+        settings={settings}
+        busyId={busyId}
+        onSaveSettings={onSaveSettings}
+      />
+
+      <FollowupSettingsCard
+        settings={settings}
+        busyId={busyId}
+        onSaveSettings={onSaveSettings}
+      />
+
+      <ShopLinkSettingsCard
+        settings={settings}
+        onSaveSettings={onSaveSettings}
+      />
 
       <HandoverWatchSettingsCard />
     </div>

@@ -38,6 +38,12 @@ export interface GeneratedChatbotReply {
   copilotHandoff: CopilotHandoffInstruction;
   /** True when the AI gave no usable answer (fallback text). Its "no handoff" must not hide the chat from Copilot. */
   aiFailed: boolean;
+  /** True when applyUnverifiedPhotoGuard replaced/blocked an unverified photo price quote. */
+  photoGuarded: boolean;
+  /** True only when applyUnverifiedPhotoGuard actually replaced `draftReply` with the safe photo prompt. */
+  photoDraftReplaced: boolean;
+  /** Validated catalog productId when the bot wants to attach a signed /shop link. */
+  attachShopProductId?: string | null;
 }
 
 const VALID_HANDOFF_INTENTS = new Set<CopilotHandoffIntent>([
@@ -132,6 +138,7 @@ export async function generateChatbotReply(input: {
   latestCustomerText: string;
   attachmentUrl?: string | null;
   imageDataUri?: string | null;
+  pendingShopOrderSummary?: string | null;
 }): Promise<GeneratedChatbotReply> {
   const useColab = isColabLlmEnabled();
   const apiKey = process.env.GEMINI_API_KEY;
@@ -148,6 +155,7 @@ export async function generateChatbotReply(input: {
     transcriptText: input.transcriptText,
     latestCustomerText: input.latestCustomerText,
     hasImage: Boolean(input.attachmentUrl || input.imageDataUri),
+    pendingShopOrderSummary: input.pendingShopOrderSummary ?? null,
   });
 
   const inlineImg = await resolveInlineImage(input.attachmentUrl, input.imageDataUri);
@@ -255,6 +263,8 @@ export async function generateChatbotReply(input: {
       orderDraft: input.prevOrderDraft,
       copilotHandoff: DEFAULT_HANDOFF,
       aiFailed: true,
+      photoGuarded: false,
+      photoDraftReplaced: false,
     };
   }
 
@@ -368,6 +378,11 @@ export async function generateChatbotReply(input: {
     draftReply,
   });
 
+  const rawAttachId =
+    typeof parsed.attach_shop_product_id === 'string' && productMap.has(parsed.attach_shop_product_id)
+      ? parsed.attach_shop_product_id
+      : null;
+
   return {
     topic,
     confidence: guarded.confidence,
@@ -381,5 +396,8 @@ export async function generateChatbotReply(input: {
     orderDraft,
     copilotHandoff,
     aiFailed: false,
+    photoGuarded: guarded.guarded,
+    photoDraftReplaced: guarded.draftReplaced,
+    attachShopProductId: rawAttachId,
   };
 }

@@ -1,0 +1,400 @@
+import assert from 'node:assert/strict';
+import {
+  followupDueAt,
+  isHighIntentReason,
+  nextFollowupStage,
+} from '@/lib/services/chatbot/chat-followup-rules';
+import { sanitizeFollowupDraft } from '@/lib/services/chatbot/chat-followup-draft';
+import { selectTailoredFollowupProduct, type CandidateCatalogProduct } from '@/lib/services/chatbot/chat-followup-recommender';
+import { computeFollowupPerformanceMetrics } from '@/lib/services/chatbot/chat-followup-service';
+import type { MatchedProductContext } from '@/types';
+
+const pht = (isoLocal: string) => new Date(`${isoLocal}+08:00`).getTime();
+
+// 1. High-intent vs standard Stage 1 timing
+{
+  const lastMs = pht('2026-12-13T09:00:00');
+  const s1Ready = followupDueAt(1, lastMs, { reason: 'ready' });
+  const s1Asked = followupDueAt(1, lastMs, { reason: 'asked' });
+  assert.equal(s1Ready, lastMs + 2 * 3600_000, 'High-intent Stage 1 should be 2h');
+  assert.equal(s1Asked, lastMs + 3 * 3600_000, 'Standard Stage 1 should be 3h');
+  assert.equal(isHighIntentReason('ready'), true);
+  assert.equal(isHighIntentReason('deciding'), true);
+  assert.equal(isHighIntentReason('budget'), true);
+  assert.equal(isHighIntentReason('asked'), false);
+  assert.equal(isHighIntentReason('thinking'), false);
+}
+
+// 2. Option A Stage 3 gating: cold leads stop at Stage 2; high-intent needs >= 6h gap and >= 45m before 24h close
+{
+  const morningMs = pht('2026-12-13T09:00:00'); // 9:00 AM PHT
+  const s1 = followupDueAt(1, morningMs, { reason: 'ready' }); // 11:00 AM
+  assert.ok(s1 != null);
+  const s2 = followupDueAt(2, morningMs, { reason: 'ready', prevStageAtMs: s1 }); // 7:00 PM same day
+  assert.ok(s2 != null);
+  const s3High = followupDueAt(3, morningMs, { reason: 'ready', prevStageAtMs: s2 }); // 8:00 AM next day (13h after s2, 1h before 9 AM close)
+  assert.ok(s3High != null, 'Morning high-intent lead should fit Stage 3 at 8 AM next day');
+  assert.ok(s3High - s2 >= 6 * 3600_000, 'Stage 3 must be >= 6h after Stage 2');
+
+  const s3Cold = followupDueAt(3, morningMs, { reason: 'asked', prevStageAtMs: s2 });
+  assert.equal(s3Cold, null, 'Cold asked lead must NOT get Stage 3');
+
+  // Evening lead (7 PM PHT): Stage 1 moves to 8 AM (+13h), Stage 2 = 12 PM (+17h) -> Stage 3 (>= 6h = 6 PM) fits at 6 PM? Wait: 7 PM + 21.5h = 4:30 PM (< 6 PM), so minStage3 = 6 PM, closes = 7 PM -> 1h left (>= 45m)!
+  // Whereas 8 PM PHT lead: Stage 1 = 8 AM (+12h), Stage 2 = 12 PM (+16h) -> minStage3 = 6 PM, 21.5h = 5:30 PM -> pushed to 6 PM (2h left).
+  // Late night 10:30 PM PHT lead: Stage 1 = 8 AM (+9.5h), Stage 2 = 8:30 AM + 4h = 12:00 PM (+13.5h), minStage3 = 6:00 PM, closes = 10:30 PM -> fits.
+  // 1:00 PM PHT lead: Stage 1 = 3:00 PM (+2h), Stage 2 = 8:00 AM next day (since 11 PM is night and 8:30 PM is < 6h? Wait: 8:30 PM - 3 PM = 5.5h >= 4h -> 8:30 PM!).
+  // If Stage 2 is 8:30 PM, minStage3 = 2:30 AM -> morning 8:00 AM next day, closes 1:00 PM -> fits.
+  // Test explicit < 6h constraint: if Stage 2 was sent late (e.g. 19h after customer_last_at), Stage 3 cannot fit because 19h + 6h = 25h > 24h!
+  const lateS2 = morningMs + 19 * 3600_000;
+  const s3Impossible = followupDueAt(3, morningMs, { reason: 'ready', prevStageAtMs: lateS2 });
+  assert.equal(s3Impossible, null, 'Stage 3 must return null when Stage 2 + 6h exceeds 24h window');
+}
+
+// 3. nextFollowupStage progression & stop statuses
+{
+  const rows = [
+    { stage: 1 as const, status: 'sent', due_at: '2026-12-13T03:00:00Z', sent_at: '2026-12-13T03:05:00Z' },
+  ];
+  assert.equal(nextFollowupStage(rows, 'budget', true)?.stage, 2);
+  assert.equal(
+    nextFollowupStage(
+      [...rows, { stage: 2 as const, status: 'sent', due_at: '2026-12-13T11:00:00Z', sent_at: '2026-12-13T11:05:00Z' }],
+      'budget',
+      true
+    )?.stage,
+    3
+  );
+  assert.equal(
+    nextFollowupStage(
+      [...rows, { stage: 2 as const, status: 'sent', due_at: '2026-12-13T11:00:00Z', sent_at: '2026-12-13T11:05:00Z' }],
+      'budget',
+      false
+    ),
+    null,
+    'Stage 3 disabled in settings should stop at Stage 2'
+  );
+  assert.equal(
+    nextFollowupStage(
+      [...rows, { stage: 2 as const, status: 'replied', due_at: '2026-12-13T11:00:00Z', sent_at: '2026-12-13T11:05:00Z' }],
+      'ready',
+      true
+    ),
+    null,
+    'Replied status must stop all further stages'
+  );
+}
+
+// 4. sanitizeFollowupDraft strips URLs & markdown (no product links yet)
+{
+  const raw = '**Hi Ana!** Check out https://negopinoy.ph/products/123 or www.facebook.com/NegoPinoyPH po 😊';
+  const clean = sanitizeFollowupDraft(raw);
+  assert.ok(!clean.includes('https://'), 'Must strip https URLs');
+  assert.ok(!clean.includes('www.'), 'Must strip www URLs');
+  assert.ok(!clean.includes('**'), 'Must strip markdown');
+  assert.ok(clean.includes('Hi Ana!'), 'Must keep greeting text');
+}
+
+// 5. Tailored Product Recommender filters shelf_stock <= 0, supplier flags, recent buys, and picks smart match
+{
+  const primary: MatchedProductContext = {
+    productId: 'p-wok-60',
+    parentId: 'parent-wok',
+    name: 'Premium Stainless Wokpan 60cm',
+    variantName: '60cm',
+    category: 'Cookware',
+    sellingPrice: 2305,
+    effectivePrice: 2305,
+    isOnSale: false,
+    installmentPrice: null,
+    shelfStock: 4,
+    availabilityStatus: 'in_stock',
+    supplierFlagStatus: null,
+    supplierFlagNote: null,
+    altProductNames: [],
+    newPrice: null,
+    checkAgainOn: null,
+    descriptionSnippet: null,
+    matchSource: 'text',
+  };
+
+  const candidates: CandidateCatalogProduct[] = [
+    {
+      id: 'p-oos',
+      parentId: 'parent-wok',
+      name: 'Premium Stainless Wokpan 32cm',
+      variantName: '32cm',
+      category: 'Cookware',
+      sellingPrice: 570,
+      salePrice: null,
+      isOnSale: false,
+      installmentPrice: null,
+      shelfStock: 0, // zero shelf stock -> must be excluded
+      stockLevel: 5,
+      images: ['https://example.com/32.jpg'],
+    },
+    {
+      id: 'p-flagged',
+      parentId: 'parent-wok',
+      name: 'Premium Stainless Wokpan 34cm',
+      variantName: '34cm',
+      category: 'Cookware',
+      sellingPrice: 625,
+      salePrice: null,
+      isOnSale: false,
+      installmentPrice: null,
+      shelfStock: 3,
+      stockLevel: 3,
+      images: ['https://example.com/34.jpg'],
+    },
+    {
+      id: 'p-36',
+      parentId: 'parent-wok',
+      name: 'Premium Stainless Wokpan 36cm',
+      variantName: '36cm',
+      category: 'Cookware',
+      sellingPrice: 690,
+      salePrice: null,
+      isOnSale: false,
+      installmentPrice: null,
+      shelfStock: 5,
+      stockLevel: 5,
+      images: ['https://example.com/36.jpg'],
+    },
+    {
+      id: 'p-drainer',
+      parentId: 'parent-drainer',
+      name: 'Stainless Oil Drainer with Tray',
+      variantName: 'Medium',
+      category: 'Accessories',
+      sellingPrice: 290,
+      salePrice: null,
+      isOnSale: false,
+      installmentPrice: null,
+      shelfStock: 10,
+      stockLevel: 10,
+      images: ['https://example.com/drainer.jpg'],
+    },
+  ];
+
+  const budgetPick = selectTailoredFollowupProduct({
+    reason: 'budget',
+    primaryMatches: [primary],
+    candidates,
+    flaggedProductIds: new Set(['p-flagged']),
+    recentlyBoughtProductIds: new Set(),
+  });
+  assert.equal(budgetPick?.productId, 'p-36', 'Budget should pick in-stock cheaper alternative and skip OOS/flagged');
+  assert.equal(budgetPick?.angle, 'budget_alternative');
+
+  // If primary is affordable (e.g. ₱690), asked reason should pick complementary pairing (Oil Drainer)
+  const affordablePrimary: MatchedProductContext = { ...primary, productId: 'p-36', effectivePrice: 690, sellingPrice: 690 };
+  const pairingPick = selectTailoredFollowupProduct({
+    reason: 'asked',
+    primaryMatches: [affordablePrimary],
+    candidates,
+    flaggedProductIds: new Set(['p-flagged']),
+    recentlyBoughtProductIds: new Set(),
+  });
+  assert.equal(pairingPick?.productId, 'p-drainer', 'Asked cookware should pair with Oil Drainer');
+  assert.equal(pairingPick?.angle, 'complementary_pairing');
+
+  // If Oil Drainer was recently bought, must exclude it
+  const noRecentDup = selectTailoredFollowupProduct({
+    reason: 'asked',
+    primaryMatches: [affordablePrimary],
+    candidates,
+    flaggedProductIds: new Set(['p-flagged']),
+    recentlyBoughtProductIds: new Set(['p-drainer']),
+  });
+  assert.notEqual(noRecentDup?.productId, 'p-drainer', 'Must exclude recently bought product');
+}
+
+// 6. Stage 2 quiet-hours shift when minStage2 falls in night + 'sending' blocks nextFollowupStage
+{
+  const earlyMorningMs = pht('2026-12-13T05:30:00'); // closes 2026-12-14 05:30 AM
+  const lateAfternoonS1 = pht('2026-12-13T17:30:00'); // 5:30 PM -> minStage2 = 9:30 PM (night!) -> shifts to 8 AM? Wait: 8 AM > 5:30 AM close -> null.
+  assert.equal(followupDueAt(2, earlyMorningMs, { reason: 'asked', prevStageAtMs: lateAfternoonS1 }), null);
+
+  const noonMs = pht('2026-12-13T12:00:00'); // closes 2026-12-14 12:00 PM
+  const s1At530Pm = pht('2026-12-13T17:30:00'); // minStage2 = 9:30 PM (night!) -> shifts to 2026-12-14 08:00 AM (4h left before 12 PM close!)
+  const shiftedS2 = followupDueAt(2, noonMs, { reason: 'ready', prevStageAtMs: s1At530Pm });
+  assert.equal(shiftedS2, pht('2026-12-14T08:00:00'), 'Stage 2 with minStage2 in night must shift to 8 AM next day when within window');
+
+  assert.equal(
+    nextFollowupStage([{ stage: 1, status: 'sending', due_at: '2026-12-13T03:00:00Z' }], 'ready', true),
+    null,
+    'In-flight sending stage must block queuing next stage'
+  );
+}
+
+// 7. Bare domain URL stripping + recommender [DELETED]/[ARCHIVED]/parent/standalone/suki/no-context guards
+{
+  const bare = sanitizeFollowupDraft('Check negopinoy.ph/products/wok or facebook.com/NegoPinoyPH or m.me/negopinoy po');
+  assert.ok(!bare.includes('negopinoy.ph/'), 'Must strip bare .ph domain link');
+  assert.ok(!bare.includes('facebook.com/'), 'Must strip bare facebook.com link');
+  assert.ok(!bare.includes('m.me/'), 'Must strip bare m.me link');
+
+  const standalonePrimary: MatchedProductContext = {
+    productId: 'p-wok-solo',
+    parentId: null,
+    name: 'Kawa Wokpan Solo',
+    variantName: null,
+    category: 'Cookware',
+    sellingPrice: 550,
+    effectivePrice: 550,
+    isOnSale: false,
+    installmentPrice: null,
+    shelfStock: 3,
+    availabilityStatus: 'in_stock',
+    supplierFlagStatus: null,
+    supplierFlagNote: null,
+    altProductNames: [],
+    newPrice: null,
+    checkAgainOn: null,
+    descriptionSnippet: null,
+    matchSource: 'text',
+  };
+
+  const trickyCandidates: CandidateCatalogProduct[] = [
+    {
+      id: 'p-deleted',
+      parentId: null,
+      name: '[DELETED] Old Wok',
+      variantName: null,
+      category: 'Cookware',
+      sellingPrice: 300,
+      salePrice: null,
+      isOnSale: false,
+      installmentPrice: null,
+      shelfStock: 10,
+      stockLevel: 10,
+      images: ['https://example.com/del.jpg'],
+    },
+    {
+      id: 'p-archived',
+      parentId: null,
+      name: '[ARCHIVED] Old Sandok',
+      variantName: null,
+      category: 'Cookware',
+      sellingPrice: 120,
+      salePrice: null,
+      isOnSale: false,
+      installmentPrice: null,
+      shelfStock: 10,
+      stockLevel: 10,
+      images: ['https://example.com/arch.jpg'],
+    },
+    {
+      id: 'p-main-with-children',
+      parentId: null,
+      name: 'Oil Drainer Set',
+      variantName: null,
+      category: 'Accessories',
+      sellingPrice: 250,
+      salePrice: null,
+      isOnSale: false,
+      installmentPrice: null,
+      shelfStock: 5,
+      stockLevel: 5,
+      images: ['https://example.com/main.jpg'],
+    },
+    {
+      id: 'p-parent-flagged-child',
+      parentId: 'flagged-parent',
+      name: 'Sandok Stainless',
+      variantName: 'Large',
+      category: 'Accessories',
+      sellingPrice: 150,
+      salePrice: null,
+      isOnSale: false,
+      installmentPrice: null,
+      shelfStock: 5,
+      stockLevel: 5,
+      images: ['https://example.com/sandok.jpg'],
+    },
+    {
+      id: 'p-standalone-pairing',
+      parentId: null,
+      name: 'Heat Resistant Sandok Solo',
+      variantName: null,
+      category: 'Accessories',
+      sellingPrice: 180,
+      salePrice: null,
+      isOnSale: false,
+      installmentPrice: null,
+      shelfStock: 8,
+      stockLevel: 8,
+      images: ['https://example.com/solo.jpg'],
+    },
+  ];
+
+  const standalonePick = selectTailoredFollowupProduct({
+    reason: 'asked',
+    primaryMatches: [standalonePrimary],
+    candidates: trickyCandidates,
+    flaggedProductIds: new Set(['flagged-parent']),
+    recentlyBoughtProductIds: new Set(),
+    parentIdsWithChildren: new Set(['p-main-with-children']),
+  });
+  assert.equal(
+    standalonePick?.productId,
+    'p-standalone-pairing',
+    'Must pair standalone products (both parentId: null) while skipping deleted/archived/parent-with-children/parent-flagged'
+  );
+  assert.equal(standalonePick?.angle, 'complementary_pairing');
+
+  const sukiPick = selectTailoredFollowupProduct({
+    reason: 'asked',
+    primaryMatches: [],
+    candidates: trickyCandidates,
+    flaggedProductIds: new Set(['flagged-parent']),
+    recentlyBoughtProductIds: new Set(),
+    parentIdsWithChildren: new Set(['p-main-with-children']),
+    sukiRecommendedNames: ['Heat Resistant Sandok'],
+  });
+  assert.equal(sukiPick?.productId, 'p-standalone-pairing');
+  assert.equal(sukiPick?.angle, 'suki_pick');
+
+  const noContext = selectTailoredFollowupProduct({
+    reason: 'asked',
+    primaryMatches: [],
+    candidates: trickyCandidates,
+    flaggedProductIds: new Set(),
+    recentlyBoughtProductIds: new Set(),
+  });
+  assert.equal(noContext, null, 'Must return null when there is no primary, pairing, or suki context');
+}
+
+// 8. Last-touch ROI attribution prevents double/triple counting across Touch 1/2/3
+{
+  const summary = computeFollowupPerformanceMetrics(
+    [
+      { id: 'f1', stage: 1, psid: 'psid-1', sentAtIso: '2026-12-10T01:00:00Z', replied: false },
+      { id: 'f2', stage: 2, psid: 'psid-1', sentAtIso: '2026-12-10T09:00:00Z', replied: false },
+      { id: 'f3', stage: 3, psid: 'psid-1', sentAtIso: '2026-12-10T18:00:00Z', replied: true },
+    ],
+    [
+      {
+        id: 'ord-1',
+        psid: 'psid-1',
+        createdAtMs: new Date('2026-12-11T02:00:00Z').getTime(),
+        revenueExclSf: 1640,
+      },
+      {
+        id: 'ord-2',
+        psid: 'psid-1',
+        createdAtMs: new Date('2026-12-11T05:00:00Z').getTime(),
+        revenueExclSf: 500,
+      },
+    ],
+    30
+  );
+  assert.equal(summary.totalOrders7d, 2, 'Each order must be counted once across all stages');
+  assert.equal(summary.totalRevenue7d, 2140, 'Revenue must not be double/triple counted');
+  assert.equal(summary.stages[0].orders7d, 0, 'Stage 1 should not get credit when Stage 3 touched last');
+  assert.equal(summary.stages[1].orders7d, 0, 'Stage 2 should not get credit when Stage 3 touched last');
+  assert.equal(summary.stages[2].orders7d, 2, 'Stage 3 gets last-touch attribution for both orders');
+  assert.equal(summary.stages[2].conv7dPct, 100, 'Unique converted follow-ups should cap conv7dPct at 100%');
+}
+
+console.log('ALL_CHAT_FOLLOWUP_OPTION_A_TESTS_PASSED');

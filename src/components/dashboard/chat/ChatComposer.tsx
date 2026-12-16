@@ -1,12 +1,13 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Send, Zap, ChevronUp } from 'lucide-react';
+import { Send, Zap, ChevronUp, Link2 } from 'lucide-react';
 
 interface ChatComposerProps {
   onSendMessage: (text: string) => Promise<void>;
   disabled?: boolean;
   injectedDraft?: { id: number; text: string } | null;
+  onOpenProductLink?: () => void;
 }
 
 const CANNED_RESPONSES = [
@@ -28,7 +29,12 @@ const CANNED_RESPONSES = [
   },
 ];
 
-export function ChatComposer({ onSendMessage, disabled = false, injectedDraft = null }: ChatComposerProps) {
+export function ChatComposer({
+  onSendMessage,
+  disabled = false,
+  injectedDraft = null,
+  onOpenProductLink,
+}: ChatComposerProps) {
   const [inputText, setInputText] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [showQuickReplies, setShowQuickReplies] = useState(false);
@@ -83,16 +89,29 @@ export function ChatComposer({ onSendMessage, disabled = false, injectedDraft = 
           ))}
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowQuickReplies(!showQuickReplies)}
-          className="text-muted-foreground hover:text-foreground p-1 rounded-lg hover:bg-muted shrink-0 text-xs"
-          title="Toggle snippet selector"
-        >
-          <ChevronUp
-            className={`w-4 h-4 transition-transform ${showQuickReplies ? 'rotate-180' : ''}`}
-          />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {onOpenProductLink && (
+            <button
+              type="button"
+              onClick={onOpenProductLink}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] font-semibold text-amber-700 dark:text-amber-400 hover:bg-amber-500/20 transition-all"
+              title="Send product or catalog order link"
+            >
+              <Link2 className="w-3 h-3" />
+              <span>Product Link</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowQuickReplies(!showQuickReplies)}
+            className="text-muted-foreground hover:text-foreground p-1 rounded-lg hover:bg-muted shrink-0 text-xs"
+            title="Toggle snippet selector"
+          >
+            <ChevronUp
+              className={`w-4 h-4 transition-transform ${showQuickReplies ? 'rotate-180' : ''}`}
+            />
+          </button>
+        </div>
       </div>
 
       {/* Input Box & Action */}

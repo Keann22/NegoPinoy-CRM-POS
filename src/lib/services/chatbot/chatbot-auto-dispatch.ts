@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { ChatbotSettings } from '@/types';
+import type { BuyerNeedsMemory, ChatbotSettings } from '@/types';
 import { sendMessengerReply } from './messenger-send-service';
 import {
   isHumanTakeoverMessage,
@@ -7,7 +7,32 @@ import {
   isMetaSystemOrNoise,
 } from './meta-thread-state';
 
-async function hasHumanInterventionDuringGeneration(
+export async function enrichEmptyCustomerFields(
+  supabase: SupabaseClient,
+  customerId: string | null,
+  needs: BuyerNeedsMemory
+) {
+  if (!customerId) return;
+  const { data: curr } = await supabase
+    .from('customers')
+    .select('stove_type, family_size')
+    .eq('id', customerId)
+    .maybeSingle();
+  if (!curr) return;
+
+  const patch: Record<string, string> = {};
+  if (!curr.stove_type && needs.stoveType) patch.stove_type = needs.stoveType;
+  if (!curr.family_size && needs.householdSize) patch.family_size = needs.householdSize;
+  if (Object.keys(patch).length > 0) {
+    await supabase.from('customers').update(patch).eq('id', customerId);
+    await supabase
+      .from('customer_profiles')
+      .update({ needs_refresh: true, needs_refresh_reason: 'chatbot_probing', needs_refresh_at: new Date().toISOString() })
+      .eq('customer_id', customerId);
+  }
+}
+
+export async function hasHumanInterventionDuringGeneration(
   supabase: SupabaseClient,
   psid: string,
   sinceIso: string,
@@ -45,6 +70,101 @@ async function hasHumanInterventionDuringGeneration(
     if (meta?.sent_by_bot === true || meta?.delivery === 'failed') return false;
     return !isMetaSystemOrNoise(text) && !isMetaHandoffMessage(text);
   });
+}
+
+/**
+ * Logs a bot-sent reply into `conversation_logs` with echo-safe merging so neither
+ * Pancake nor Meta webhooks duplicate it or mistake it for a human takeover.
+ */
+export async function saveBotSentLogRow(
+  supabase: SupabaseClient,
+  params: {
+    psid: string;
+    customerName: string | null;
+    text: string;
+    channel: 'pancake' | 'meta';
+    fbMid: string | null;
+    sendStartedMs: number;
+    replyId?: string | null;
+    extraMeta?: Record<string, unknown>;
+  }
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const botMeta: Record<string, unknown> = {
+    sent_by_bot: true,
+    delivery: 'sent',
+    delivery_channel: params.channel,
+    ...(params.replyId ? { chatbot_reply_id: params.replyId } : {}),
+    ...(params.fbMid ? { fb_mid: params.fbMid } : {}),
+    ...(params.extraMeta ?? {}),
+  };
+
+  const recentCut = new Date(params.sendStartedMs - 10_000).toISOString();
+  const { data: recentEchoes } = await supabase
+    .from('conversation_logs')
+    .select('id, metadata')
+    .eq('customer_psid', params.psid)
+    .eq('sender_type', 'agent')
+    .eq('message_text', params.text)
+    .gte('created_at', recentCut)
+    .order('created_at', { ascending: false })
+    .limit(5);
+
+  const echoRow = (recentEchoes || []).find((row) => {
+    const meta = (row.metadata as Record<string, unknown> | null) ?? null;
+    return !meta?.sent_by_bot && !meta?.sent_by_staff && meta?.delivery !== 'failed';
+  });
+  const echoMeta = (echoRow?.metadata as Record<string, unknown> | null) ?? null;
+
+  if (echoRow) {
+    const mergedMid = echoMeta?.fb_mid ?? params.fbMid;
+    const { error: echoUpdErr } = await supabase
+      .from('conversation_logs')
+      .update({
+        metadata: {
+          ...echoMeta,
+          ...botMeta,
+          ...(mergedMid ? { fb_mid: mergedMid } : {}),
+        },
+        chatbot_processed_at: nowIso,
+      })
+      .eq('id', echoRow.id);
+    if (echoUpdErr) {
+      console.warn('[AutoDispatch] echo merge update failed:', echoUpdErr.message);
+    }
+    return;
+  }
+
+  const { error: logErr } = await supabase.from('conversation_logs').insert({
+    customer_psid: params.psid,
+    customer_name: params.customerName,
+    message_text: params.text,
+    sender_type: 'agent',
+    chatbot_processed_at: nowIso,
+    metadata: botMeta,
+  });
+  if (logErr?.code === '23505' && params.fbMid) {
+    // The sync/webhook saved Facebook's echo first (unique fb_mid). Merge bot attribution onto it,
+    // or the bot would read its own reply as a human takeover and pause itself.
+    const { data: existingRow } = await supabase
+      .from('conversation_logs')
+      .select('id, metadata')
+      .eq('metadata->>fb_mid', params.fbMid)
+      .maybeSingle();
+    const existingMeta = (existingRow?.metadata as Record<string, unknown> | null) ?? null;
+    const { error: mergeErr } = await supabase
+      .from('conversation_logs')
+      .update({
+        metadata: { ...existingMeta, ...botMeta },
+        chatbot_processed_at: nowIso,
+      })
+      .eq('metadata->>fb_mid', params.fbMid);
+    if (mergeErr) {
+      console.warn('[AutoDispatch] 23505 attribution merge failed:', mergeErr.message);
+    }
+  } else if (logErr) {
+    console.warn('[AutoDispatch] conversation_logs insert failed:', logErr.message);
+  }
 }
 
 /**
@@ -109,80 +229,15 @@ export async function maybeDispatchAutoReply(
   }
 
   const fbMid = sendRes.messageId;
-  const nowIso = new Date().toISOString();
-  const botMeta: Record<string, unknown> = {
-    sent_by_bot: true,
-    chatbot_reply_id: params.replyId,
-    delivery: 'sent',
-    delivery_channel: sendRes.channel,
-    ...(fbMid ? { fb_mid: fbMid } : {}),
-  };
-
-  const recentCut = new Date(sendStartedMs - 10_000).toISOString();
-  const { data: recentEchoes } = await supabase
-    .from('conversation_logs')
-    .select('id, metadata')
-    .eq('customer_psid', params.psid)
-    .eq('sender_type', 'agent')
-    .eq('message_text', cleanText)
-    .gte('created_at', recentCut)
-    .order('created_at', { ascending: false })
-    .limit(5);
-
-  const echoRow = (recentEchoes || []).find((row) => {
-    const meta = (row.metadata as Record<string, unknown> | null) ?? null;
-    return !meta?.sent_by_bot && !meta?.sent_by_staff && meta?.delivery !== 'failed';
+  await saveBotSentLogRow(supabase, {
+    psid: params.psid,
+    customerName: params.customerName,
+    text: cleanText,
+    channel: sendRes.channel,
+    fbMid,
+    sendStartedMs,
+    replyId: params.replyId,
   });
-  const echoMeta = (echoRow?.metadata as Record<string, unknown> | null) ?? null;
-
-  if (echoRow) {
-    const mergedMid = echoMeta?.fb_mid ?? fbMid;
-    const { error: echoUpdErr } = await supabase
-      .from('conversation_logs')
-      .update({
-        metadata: {
-          ...echoMeta,
-          ...botMeta,
-          ...(mergedMid ? { fb_mid: mergedMid } : {}),
-        },
-        chatbot_processed_at: nowIso,
-      })
-      .eq('id', echoRow.id);
-    if (echoUpdErr) {
-      console.warn('[AutoDispatch] echo merge update failed:', echoUpdErr.message);
-    }
-  } else {
-    const { error: logErr } = await supabase.from('conversation_logs').insert({
-      customer_psid: params.psid,
-      customer_name: params.customerName,
-      message_text: cleanText,
-      sender_type: 'agent',
-      chatbot_processed_at: nowIso,
-      metadata: botMeta,
-    });
-    if (logErr?.code === '23505' && fbMid) {
-      // The sync/webhook saved Facebook's echo first (unique fb_mid). Merge bot attribution onto it,
-      // or the bot would read its own reply as a human takeover and pause itself.
-      const { data: existingRow } = await supabase
-        .from('conversation_logs')
-        .select('id, metadata')
-        .eq('metadata->>fb_mid', fbMid)
-        .maybeSingle();
-      const existingMeta = (existingRow?.metadata as Record<string, unknown> | null) ?? null;
-      const { error: mergeErr } = await supabase
-        .from('conversation_logs')
-        .update({
-          metadata: { ...existingMeta, ...botMeta },
-          chatbot_processed_at: nowIso,
-        })
-        .eq('metadata->>fb_mid', fbMid);
-      if (mergeErr) {
-        console.warn('[AutoDispatch] 23505 attribution merge failed:', mergeErr.message);
-      }
-    } else if (logErr) {
-      console.warn('[AutoDispatch] conversation_logs insert failed:', logErr.message);
-    }
-  }
 
   await supabase
     .from('chatbot_replies')

@@ -195,6 +195,7 @@ const NEVER_AUTO_APPLY_TYPES = new Set<MessengerAiActionType>([
   'order_cancel',
   'order_edit_items',
   'order_create',
+  'chatbot_escalation',
 ]);
 
 export function buildAccuracySummary(

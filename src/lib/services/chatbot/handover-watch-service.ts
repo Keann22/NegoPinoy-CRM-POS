@@ -20,6 +20,78 @@ export interface HandoverWatchAlertItem {
   firstHumanReplyAt: string | null;
   alertKind: 'owner_no_reply' | 'agent_no_order' | 'owner_no_order';
   dryRun: boolean;
+  source?: 'meta_ai' | 'crm_chatbot';
+  escalationReason?: string | null;
+}
+
+/**
+ * Records a CRM Chatbot escalation into `chat_handover_watch` so owners get the
+ * 2-shift-hour unanswered SLA backstop even when Meta's AI is disabled.
+ */
+export async function recordChatbotEscalationWatch(
+  supabase: SupabaseClient,
+  params: {
+    psid: string;
+    customerId: string | null;
+    customerName: string | null;
+    escalationReason: string | null;
+    transferAtIso?: string;
+  }
+): Promise<boolean> {
+  const nowIso = params.transferAtIso || new Date().toISOString();
+  const [{ data: s }, { data: cust }, { data: existingOpen }] = await Promise.all([
+    supabase
+      .from('chatbot_settings')
+      .select('handover_watch_popups_enabled')
+      .eq('id', 1)
+      .maybeSingle(),
+    params.customerId
+      ? supabase
+          .from('customers')
+          .select('id, assigned_agent_id, assigned_agent_name')
+          .eq('id', params.customerId)
+          .maybeSingle()
+      : supabase
+          .from('customers')
+          .select('id, assigned_agent_id, assigned_agent_name')
+          .eq('psid', params.psid)
+          .maybeSingle(),
+    supabase
+      .from('chat_handover_watch')
+      .select('id, transfer_at')
+      .eq('psid', params.psid)
+      .eq('source', 'crm_chatbot')
+      .eq('status', 'watching')
+      .gte('transfer_at', new Date(Date.now() - 12 * 3_600_000).toISOString())
+      .order('transfer_at', { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+  ]);
+  const resolvedCustomerId = params.customerId ?? (cust?.id ? String(cust.id) : null);
+  const transferAt = existingOpen?.transfer_at ? String(existingOpen.transfer_at) : nowIso;
+  const dryRun = !Boolean(s?.handover_watch_popups_enabled);
+  const { error } = await supabase.from('chat_handover_watch').upsert(
+    {
+      psid: params.psid,
+      customer_id: resolvedCustomerId,
+      customer_name: params.customerName,
+      transfer_at: transferAt,
+      transfer_reason: 'chatbot_escalation',
+      source: 'crm_chatbot',
+      escalation_reason: params.escalationReason ? params.escalationReason.slice(0, 300) : null,
+      assigned_agent_id: cust?.assigned_agent_id ? String(cust.assigned_agent_id) : null,
+      assigned_agent_name: cust?.assigned_agent_name ? String(cust.assigned_agent_name) : null,
+      status: 'watching',
+      dry_run: dryRun,
+      updated_at: nowIso,
+    },
+    { onConflict: 'psid,transfer_at' }
+  );
+  if (error) {
+    console.warn('[HandoverWatch] recordChatbotEscalationWatch failed:', error.message);
+    return false;
+  }
+  return true;
 }
 
 export async function runHandoverWatchScan(supabase: SupabaseClient): Promise<{ scanned: number; dryRun: boolean }> {
@@ -41,7 +113,7 @@ export async function runHandoverWatchScan(supabase: SupabaseClient): Promise<{ 
       .limit(120),
     supabase
       .from('chat_handover_watch')
-      .select('id, psid, transfer_at, first_human_reply_at, owner_alerted_at, agent_alerted_at, status')
+      .select('id, psid, transfer_at, first_human_reply_at, owner_alerted_at, agent_alerted_at, status, source, escalation_reason')
       .in('status', ['watching', 'replied_no_order'])
       .is('order_id', null)
       .order('transfer_at', { ascending: false })
@@ -85,9 +157,12 @@ export async function runHandoverWatchScan(supabase: SupabaseClient): Promise<{ 
   let scanned = 0;
 
   for (const psid of psids) {
-    const openForPsid = openRows.find((r) => String(r.psid) === psid);
-    const logSinceIso =
-      openForPsid && String(openForPsid.transfer_at) < sinceIso ? String(openForPsid.transfer_at) : sinceIso;
+    const openForPsidList = openRows.filter((r) => String(r.psid) === psid);
+    const earliestWatchMs = openForPsidList.reduce((min, r) => {
+      const t = new Date(String(r.transfer_at)).getTime();
+      return Number.isFinite(t) && t < min ? t : min;
+    }, new Date(sinceIso).getTime());
+    const logSinceIso = new Date(Math.min(earliestWatchMs, new Date(sinceIso).getTime())).toISOString();
     const { data: logs } = await supabase
       .from('conversation_logs')
       .select('id, sender_type, message_text, created_at, metadata')
@@ -99,9 +174,6 @@ export async function runHandoverWatchScan(supabase: SupabaseClient): Promise<{ 
     if (thread.length === 0) continue;
 
     const classified = classifyMetaThread(thread);
-    const transferAt = classified.transferAt || (openForPsid ? String(openForPsid.transfer_at) : null);
-    if (!transferAt) continue;
-
     const cust = custByPsid.get(psid);
     const customerId = cust?.id ? String(cust.id) : null;
     const customerName = cust?.full_name ? String(cust.full_name) : null;
@@ -123,61 +195,84 @@ export async function runHandoverWatchScan(supabase: SupabaseClient): Promise<{ 
       )
     );
 
-    const matchedOrder = findMatchingOrderForChat({
-      customerId,
-      customerName,
-      phones,
-      staffOrderNos,
-      sinceMs: new Date(transferAt).getTime(),
-      windowMs: MAX_ORDER_LOOKBACK_MS,
-      recentOrders: (recentOrders ?? []) as unknown as OrderMatchRow[],
-    });
+    const targets: Array<{
+      transferAt: string;
+      isChatbotWatch: boolean;
+      existingRow?: Record<string, unknown>;
+    }> = openForPsidList.map((r) => ({
+      transferAt: String(r.transfer_at),
+      isChatbotWatch: r.source === 'crm_chatbot',
+      existingRow: r,
+    }));
+    if (classified.transferAt && !targets.some((t) => t.transferAt === classified.transferAt)) {
+      targets.push({ transferAt: classified.transferAt, isChatbotWatch: false });
+    }
 
-    const { data: existing } = await supabase
-      .from('chat_handover_watch')
-      .select('id, status, transfer_reason, first_human_reply_at, owner_alerted_at, agent_alerted_at')
-      .eq('psid', psid)
-      .eq('transfer_at', transferAt)
-      .maybeSingle();
+    for (const target of targets) {
+      const { transferAt, isChatbotWatch, existingRow } = target;
+      const matchedOrder = findMatchingOrderForChat({
+        customerId,
+        customerName,
+        phones,
+        staffOrderNos,
+        sinceMs: new Date(transferAt).getTime(),
+        windowMs: MAX_ORDER_LOOKBACK_MS,
+        recentOrders: (recentOrders ?? []) as unknown as OrderMatchRow[],
+      });
 
-    if (existing?.status === 'dismissed') continue;
+      let existing = existingRow;
+      if (!existing) {
+        const { data: fetchedExisting } = await supabase
+          .from('chat_handover_watch')
+          .select('id, status, transfer_reason, first_human_reply_at, owner_alerted_at, agent_alerted_at')
+          .eq('psid', psid)
+          .eq('transfer_at', transferAt)
+          .maybeSingle();
+        existing = (fetchedExisting as Record<string, unknown> | null) ?? undefined;
+      }
 
-    const scannedFirstReply = findFirstHumanReplyAfter(classified.cleanTranscript, transferAt);
-    const existingReply = existing?.first_human_reply_at ? String(existing.first_human_reply_at) : null;
-    const existingReplyValid = Boolean(existingReply && new Date(existingReply).getTime() > new Date(transferAt).getTime());
-    const firstHumanReplyAt =
-      existingReplyValid && (!scannedFirstReply || new Date(existingReply!).getTime() <= new Date(scannedFirstReply).getTime())
-        ? existingReply
-        : scannedFirstReply;
+      if (existing?.status === 'dismissed') continue;
 
-    const transferReason = classified.transferReason || (existing?.transfer_reason ? String(existing.transfer_reason) : null);
-    const orderId = matchedOrder?.id ? String(matchedOrder.id) : null;
-    const nextStatus = orderId ? 'ordered' : firstHumanReplyAt ? 'replied_no_order' : 'watching';
+      const scannedFirstReply = findFirstHumanReplyAfter(classified.cleanTranscript, transferAt);
+      const existingReply = existing?.first_human_reply_at ? String(existing.first_human_reply_at) : null;
+      const existingReplyValid = Boolean(existingReply && new Date(existingReply).getTime() > new Date(transferAt).getTime());
+      const firstHumanReplyAt =
+        existingReplyValid && (!scannedFirstReply || new Date(existingReply!).getTime() <= new Date(scannedFirstReply).getTime())
+          ? existingReply
+          : scannedFirstReply;
 
-    const { ownerAlert, agentAlert } = activeHandoverAlerts(
-      { status: nextStatus, transferAt, transferReason, firstHumanReplyAt, orderId },
-      nowIso
-    );
+      const transferReason = isChatbotWatch
+        ? 'chatbot_escalation'
+        : classified.transferReason || (existing?.transfer_reason ? String(existing.transfer_reason) : null);
+      const orderId = matchedOrder?.id ? String(matchedOrder.id) : null;
+      const nextStatus = orderId ? 'ordered' : firstHumanReplyAt ? 'replied_no_order' : 'watching';
 
-    const patch: Record<string, unknown> = {
-      psid,
-      customer_id: customerId,
-      customer_name: customerName,
-      transfer_at: transferAt,
-      transfer_reason: transferReason,
-      assigned_agent_id: assignedAgentId,
-      assigned_agent_name: assignedAgentName,
-      first_human_reply_at: firstHumanReplyAt,
-      order_id: orderId,
-      status: nextStatus,
-      dry_run: dryRun,
-      updated_at: nowIso,
-    };
-    if (agentAlert && !existing?.agent_alerted_at) patch.agent_alerted_at = nowIso;
-    if (ownerAlert && !existing?.owner_alerted_at) patch.owner_alerted_at = nowIso;
+      const { ownerAlert, agentAlert } = activeHandoverAlerts(
+        { status: nextStatus, transferAt, transferReason, firstHumanReplyAt, orderId },
+        nowIso
+      );
 
-    await supabase.from('chat_handover_watch').upsert(patch, { onConflict: 'psid,transfer_at' });
-    scanned++;
+      const patch: Record<string, unknown> = {
+        psid,
+        customer_id: customerId,
+        customer_name: customerName,
+        transfer_at: transferAt,
+        transfer_reason: transferReason,
+        ...(isChatbotWatch ? { source: 'crm_chatbot' } : {}),
+        assigned_agent_id: assignedAgentId,
+        assigned_agent_name: assignedAgentName,
+        first_human_reply_at: firstHumanReplyAt,
+        order_id: orderId,
+        status: nextStatus,
+        dry_run: dryRun,
+        updated_at: nowIso,
+      };
+      if (agentAlert && !existing?.agent_alerted_at) patch.agent_alerted_at = nowIso;
+      if (ownerAlert && !existing?.owner_alerted_at) patch.owner_alerted_at = nowIso;
+
+      await supabase.from('chat_handover_watch').upsert(patch, { onConflict: 'psid,transfer_at' });
+      scanned++;
+    }
   }
 
   return { scanned, dryRun };
@@ -224,8 +319,12 @@ export async function listDueHandoverWatchAlerts(
   const nowIso = new Date(nowMs).toISOString();
   const alerts: HandoverWatchAlertItem[] = [];
   const missedHandovers: HandoverWatchAlertItem[] = [];
+  // A chat Meta handed over and the chatbot later escalated has two open rows: show one alert per
+  // chat (the newest row that is due; rows come newest first).
+  const alertedPsids = new Set<string>();
 
   for (const r of (rows ?? []) as Array<Record<string, unknown>>) {
+    if (alertedPsids.has(String(r.psid))) continue;
     const transferAt = String(r.transfer_at);
     const transferReason = r.transfer_reason ? String(r.transfer_reason) : null;
     const { ownerAlert, agentAlert } = activeHandoverAlerts(
@@ -243,6 +342,7 @@ export async function listDueHandoverWatchAlerts(
     const isAgentsRow = caller.isSales && (!agentId || agentId === caller.id);
     const kind = caller.isManagement ? ownerAlert ?? agentAlert : isAgentsRow ? agentAlert : null;
     if (!kind) continue;
+    alertedPsids.add(String(r.psid));
 
     const item: HandoverWatchAlertItem = {
       id: String(r.id),
@@ -255,6 +355,8 @@ export async function listDueHandoverWatchAlerts(
       firstHumanReplyAt: r.first_human_reply_at ? String(r.first_human_reply_at) : null,
       alertKind: kind,
       dryRun: Boolean(r.dry_run),
+      source: r.source === 'crm_chatbot' ? 'crm_chatbot' : 'meta_ai',
+      escalationReason: r.escalation_reason ? String(r.escalation_reason) : null,
     };
 
     const ageMs = nowMs - new Date(transferAt).getTime();

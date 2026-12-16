@@ -6,7 +6,7 @@
 import { hasConfirmedOrderDetails } from '@/lib/messenger-ai/new-order-rules';
 import type { CopilotActionPayload, CopilotOpenOrderOption, MessengerAiAction, MessengerAiActionType } from '@/types';
 
-export type CopilotQueueFilterKey = 'all' | 'urgent' | 'payments' | 'new_orders' | 'edits' | 'holds' | 'cancels' | 'promises' | 'other';
+export type CopilotQueueFilterKey = 'all' | 'urgent' | 'escalations' | 'payments' | 'new_orders' | 'edits' | 'holds' | 'cancels' | 'promises' | 'other';
 
 /** Maps an action card to its rollout rule row (`order_create` for new orders, else `actionType`). */
 export function ruleTypeForAction(
@@ -24,6 +24,7 @@ export function ruleTypeForAction(
 
 /** Maps an action type to its queue filter chip (keeps future payment promises out of Payments). */
 export function queueFilterKeyOf(actionType: MessengerAiActionType): Exclude<CopilotQueueFilterKey, 'all' | 'urgent'> {
+  if (actionType === 'chatbot_escalation') return 'escalations';
   if (actionType === 'payment_proof') return 'payments';
   if (actionType === 'payment_promise') return 'promises';
   if (actionType === 'order_create') return 'new_orders';
@@ -71,6 +72,7 @@ export const URGENCY_RULE_HINTS: Record<MessengerAiActionType, string> = {
   waiting_prompt_reply: 'Checklist only (never a pop-up).',
   payment_promise: 'Checklist only (never a pop-up).',
   delivery_or_order_note: 'Checklist only (never a pop-up).',
+  chatbot_escalation: 'Shows in the left-side floating bar and AI Checks until Sales replies.',
 };
 
 // Priority bands (D6): receiver warning / risky cancel > payment > new order > hold & edit > damage > other payments.

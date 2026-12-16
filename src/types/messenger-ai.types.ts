@@ -13,7 +13,8 @@ export type MessengerAiActionType =
   | 'bus_shipping_request'
   | 'damage_or_complaint'
   | 'waiting_prompt_reply'
-  | 'delivery_or_order_note';
+  | 'delivery_or_order_note'
+  | 'chatbot_escalation';
 
 export type MessengerAiExecutionMode = 'stage_confirm' | 'auto_apply';
 
@@ -176,6 +177,16 @@ export interface DeliveryOrOrderNotePayload {
   receiverPhone?: string | null;
 }
 
+export interface ChatbotEscalationPayload {
+  kind: 'chatbot_escalation';
+  orderId: string | null;
+  chatbotReplyId: string | null;
+  topic: string;
+  escalationReason: string;
+  holdingReplySent: boolean;
+  suggestedReply: string | null;
+}
+
 export type CopilotActionPayload =
   | OrderEditItemsPayload
   | ShipHoldPayload
@@ -185,7 +196,8 @@ export type CopilotActionPayload =
   | BusShippingRequestPayload
   | DamageOrComplaintPayload
   | WaitingPromptReplyPayload
-  | DeliveryOrOrderNotePayload;
+  | DeliveryOrOrderNotePayload
+  | ChatbotEscalationPayload;
 
 export interface MessengerAiRule {
   actionType: MessengerAiActionType;

@@ -64,6 +64,12 @@ export const ACTION_TYPE_META: Record<
     badgeClass: 'bg-slate-500/10 text-slate-700 dark:text-slate-300 border-slate-500/25',
     description: 'Append delivery or receiver note.',
   },
+  chatbot_escalation: {
+    label: 'Needs Sales Reply',
+    shortLabel: 'Needs Reply',
+    badgeClass: 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/25',
+    description: 'Customer question the chatbot escalated to sales for a human reply.',
+  },
 };
 
 export const ERROR_CATEGORY_META: Record<MessengerAiErrorCategory, { label: string; hint: string }> = {
@@ -101,6 +107,7 @@ export const HANDLED_REASONS = {
   already_logged: 'Already logged',
   no_order_yet: 'No order yet',
   done_myself: 'I did it myself',
+  replied_to_customer: 'Replied to customer',
   just_a_question: 'Just a question / nothing to do',
 } as const;
 export type HandledReason = keyof typeof HANDLED_REASONS;

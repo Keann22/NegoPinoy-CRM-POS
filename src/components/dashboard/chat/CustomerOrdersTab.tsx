@@ -3,21 +3,36 @@
 import React from 'react';
 import Link from 'next/link';
 import { ShoppingBag, PlusCircle, ExternalLink } from 'lucide-react';
+import { PendingShopOrdersCard } from '@/components/dashboard/shop/PendingShopOrdersCard';
 import type { CustomerOrderSummary } from '@/types';
 
 interface CustomerOrdersTabProps {
   customerName: string;
+  customerId?: string | null;
+  psid?: string | null;
   orders: CustomerOrderSummary[];
   onCreateOrder?: () => void;
+  onApprovedShopOrder?: () => void;
 }
 
 export function CustomerOrdersTab({
   customerName,
+  customerId,
+  psid,
   orders,
   onCreateOrder,
+  onApprovedShopOrder,
 }: CustomerOrdersTabProps) {
   return (
     <div className="space-y-3">
+      {(customerId || psid) && (
+        <PendingShopOrdersCard
+          customerId={customerId}
+          psid={psid}
+          compact
+          onApproved={() => onApprovedShopOrder?.()}
+        />
+      )}
       {onCreateOrder && (
         <button
           type="button"

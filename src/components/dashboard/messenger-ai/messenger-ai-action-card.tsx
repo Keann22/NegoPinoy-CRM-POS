@@ -7,6 +7,7 @@ import {
   ACTION_TYPE_META,
   type CopilotActionPayload,
   type CopilotCardAudience,
+  type HandledReason,
   type MessengerAiAction,
 } from '@/types';
 import { evaluateCopilotUrgency, ruleTypeForAction } from '@/lib/messenger-ai/urgency';
@@ -22,6 +23,7 @@ import { MessengerAiPhotoPreview } from './messenger-ai-photo-preview';
 import { CardGuardNote } from './card-guard-note';
 import { MessengerAiClaimBanner } from './messenger-ai-claim-banner';
 import { MessengerAiPhase2Preview } from './messenger-ai-phase2-preview';
+import { CopilotEscalationReplyBox } from './copilot-escalation-reply-box';
 
 interface MessengerAiActionCardProps {
   action: MessengerAiAction;
@@ -34,6 +36,8 @@ interface MessengerAiActionCardProps {
   onEdit: (currentPayload: CopilotActionPayload) => void;
   onReject: () => void;
   onMarkDoneRight: () => void;
+  onCloseAsHandled?: (reason: HandledReason, opts?: { silent?: boolean }) => Promise<void> | void;
+  onOpenChat?: () => void;
   onCreateNewOrder?: () => void;
 }
 
@@ -47,6 +51,8 @@ export function MessengerAiActionCard({
   onEdit,
   onReject,
   onMarkDoneRight,
+  onCloseAsHandled,
+  onOpenChat,
   onCreateNewOrder,
 }: MessengerAiActionCardProps) {
   const [payload, setPayload] = useState<CopilotActionPayload>(action.proposedPayload);
@@ -134,11 +140,13 @@ export function MessengerAiActionCard({
                       ? 'Opens Cancel Form'
                       : effectiveType === 'order_edit_items'
                         ? 'Opens Edit Order'
-                        : checkOnly
-                          ? 'Check Only'
-                          : action.status === 'auto_applied_pending_check'
-                            ? 'Auto-Applied (Check / Undo)'
-                            : 'Approval First'}
+                        : effectiveType === 'chatbot_escalation'
+                          ? 'Reply Needed'
+                          : checkOnly
+                            ? 'Check Only'
+                            : action.status === 'auto_applied_pending_check'
+                              ? 'Auto-Applied (Check / Undo)'
+                              : 'Approval First'}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
@@ -158,6 +166,7 @@ export function MessengerAiActionCard({
 
         <Link
           href={`/dashboard/chat?psid=${encodeURIComponent(action.psid)}`}
+          onClick={onOpenChat}
           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-muted/70 hover:bg-muted border border-border text-[11px] font-semibold shrink-0"
         >
           <span>Open Chat</span>
@@ -348,7 +357,24 @@ export function MessengerAiActionCard({
       </div>
 
       {/* Draft Reply: owners always; Sales only the save-the-sale reply on cancels (D2) */}
-      {audience === 'owner' && action.draftReply && (
+      {payload.kind === 'chatbot_escalation' && (
+        <CopilotEscalationReplyBox
+          psid={action.psid}
+          customerName={action.customerName}
+          chatbotReplyId={payload.chatbotReplyId}
+          audience={audience}
+          unvettedDraft={payload.suggestedReply ?? action.draftReply}
+          disabled={busy}
+          onCloseAsReplied={async () => {
+            if (onCloseAsHandled) {
+              await onCloseAsHandled('replied_to_customer', { silent: true });
+            } else {
+              onMarkDoneRight();
+            }
+          }}
+        />
+      )}
+      {audience === 'owner' && action.draftReply && payload.kind !== 'chatbot_escalation' && (
         <CopilotReplyBox reply={action.draftReply} title="Draft Reply (copy & send in Business Suite)" />
       )}
       <CancelSalvageReplyBox action={action} audience={audience} />
@@ -364,6 +390,7 @@ export function MessengerAiActionCard({
         onEdit={() => onEdit(payload)}
         onMarkDoneRight={onMarkDoneRight}
         onMarkWrong={onReject}
+        onCloseAsHandled={(reason) => void onCloseAsHandled?.(reason)}
       />
     </div>
   );

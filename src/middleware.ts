@@ -8,7 +8,7 @@ import { isStaffUser } from '@/lib/auth/staff-roles';
 //
 // Open paths check their own secret instead (Vercel cron sends CRON_SECRET),
 // or gate themselves (demo login checks NEXT_PUBLIC_DEMO_MODE === 'true').
-const OPEN_PATHS = ['/api/cron/', '/api/demo/login', '/api/webhooks/pancake'];
+const OPEN_PATHS = ['/api/cron/', '/api/demo/login', '/api/webhooks/pancake', '/api/public/shop/'];
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;

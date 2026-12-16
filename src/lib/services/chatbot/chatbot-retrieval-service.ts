@@ -18,7 +18,13 @@ import {
 } from '@/lib/services/product-image-embedding-service';
 import { listActiveFlags } from '@/lib/services/supplier-stock/supplier-flag-service';
 import { ChatbotError, searchVerifiedFaqs } from './chatbot-knowledge-service';
-import { getRecentAdReferral, type AdReferralContext } from './chatbot-ad-referral-service';
+import { syncPancakeAdReferralForPsid } from '@/lib/services/pancake/pancake-ad-context-service';
+import {
+  getRecentAdReferral,
+  getRecentPostCommentContext,
+  type AdReferralContext,
+  type RecentPostCommentContext,
+} from './chatbot-ad-referral-service';
 import { loadCustomerContext, type RetrievedCustomerProfile } from './chatbot-customer-context';
 import { searchPastAnswers } from './chatbot-past-answers-service';
 import {
@@ -50,8 +56,10 @@ export interface RetrievedChatbotContext {
   matchedProducts: MatchedProductContext[];
   matchedFaqs: MatchedFaqItem[];
   pastAnswers: PastAnswerExample[];
-  /** The ad the customer clicked in the last 7 days, if Meta sent one. */
+  /** The ad the customer clicked in the last 7 days, if Meta or Pancake sent one. */
   adReferral: AdReferralContext | null;
+  /** Latest Facebook post comment by this customer in the last 7 days (from Pancake). */
+  recentPostComment: RecentPostCommentContext | null;
   allMatchedCategories: string[];
 }
 
@@ -74,7 +82,7 @@ interface RawSafeProduct {
 
 const VISUAL_MATCH_THRESHOLD = 0.72;
 
-async function searchProductsForInquiry(
+export async function searchProductsForInquiry(
   supabase: SupabaseClient,
   queryText: string,
   imageInput?: { url?: string | null; dataUri?: string | null },
@@ -328,7 +336,13 @@ export async function retrieveChatbotContext(
 ): Promise<RetrievedChatbotContext> {
   try {
     const imageInput = { url: input.attachmentUrl, dataUri: input.imageDataUri };
-    const adPromise = getRecentAdReferral(supabase, input.psid);
+    const adPromise = (async () => {
+      if (!input.hideOwnPastAnswers) {
+        await syncPancakeAdReferralForPsid(supabase, input.psid).catch(() => null);
+      }
+      return getRecentAdReferral(supabase, input.psid);
+    })();
+    const commentPromise = getRecentPostCommentContext(supabase, input.psid);
     // Customer's own words first; if they name nothing, the ad they clicked (title + photo),
     // then the last chat lines.
     const productSearch = (async () => {
@@ -354,16 +368,34 @@ export async function retrieveChatbotContext(
       const ad = await adPromise;
       if (ad) {
         const ownImage = Boolean(input.attachmentUrl || input.imageDataUri);
+        const adQuery = [
+          input.searchText,
+          ad.campaignName ?? '',
+          ad.adTitle ?? '',
+          ad.postCaption ? ad.postCaption.slice(0, 400) : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
         const viaAd = await searchProductsForInquiry(
           supabase,
-          `${input.searchText}\n${ad.adTitle ?? ''}`,
+          adQuery,
           ownImage ? imageInput : { url: ad.photoUrl }
         );
         if (viaAd.length) return merge(viaAd);
       }
+      const postComment = await commentPromise;
+      if (postComment && (postComment.postCaption || postComment.postImageUrl)) {
+        const ownImage = Boolean(input.attachmentUrl || input.imageDataUri);
+        const viaComment = await searchProductsForInquiry(
+          supabase,
+          `${input.searchText}\n${postComment.postCaption ? postComment.postCaption.slice(0, 400) : ''}`,
+          ownImage ? imageInput : { url: postComment.postImageUrl }
+        );
+        if (viaComment.length) return merge(viaComment);
+      }
       return own;
     })();
-    const [customer, matchedProducts, matchedFaqs, pastAnswers, adReferral] = await Promise.all([
+    const [customer, matchedProducts, matchedFaqs, pastAnswers, adReferral, recentPostComment] = await Promise.all([
       loadCustomerContext(supabase, input.psid, input.customerId),
       productSearch,
       searchVerifiedFaqs(supabase, input.searchText, 4),
@@ -371,13 +403,14 @@ export async function retrieveChatbotContext(
         excludePsid: input.hideOwnPastAnswers ? input.psid : null,
       }),
       adPromise,
+      commentPromise,
     ]);
 
     const cats = Array.from(
       new Set(matchedProducts.map((p) => p.category).filter((c): c is string => Boolean(c && c !== 'Uncategorized')))
     );
 
-    return { customer, matchedProducts, matchedFaqs, pastAnswers, adReferral, allMatchedCategories: cats };
+    return { customer, matchedProducts, matchedFaqs, pastAnswers, adReferral, recentPostComment, allMatchedCategories: cats };
   } catch (err) {
     if (err instanceof ChatbotError) throw err;
     throw err;

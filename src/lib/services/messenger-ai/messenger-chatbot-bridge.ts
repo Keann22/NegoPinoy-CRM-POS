@@ -35,7 +35,7 @@ export async function handleChatbotCopilotHandoff(
     generated: GeneratedChatbotReply;
     transferReason: MetaTransferReason | null;
   }
-): Promise<{ outcome: ChatbotHandoffOutcome }> {
+): Promise<{ outcome: ChatbotHandoffOutcome; stagedActionType?: MessengerAiActionType }> {
   const { psid, customerMessages, chatExcerpt, attachmentUrl, generated, transferReason } = params;
   const customerLogIds = customerMessages.map((m) => m.id);
   if (customerLogIds.length === 0) return { outcome: 'none' };
@@ -62,12 +62,14 @@ export async function handleChatbotCopilotHandoff(
     return { outcome: 'skipped_inquiry' };
   }
 
-  // Only proceed if at least one Copilot rule is enabled.
+  // Only proceed if at least one Copilot analyzer rule is enabled.
   const { data: ruleRows } = await supabase
     .from('messenger_ai_action_rules')
     .select('action_type, enabled')
     .eq('enabled', true);
-  const enabledTypes = (ruleRows ?? []).map((r) => String(r.action_type) as MessengerAiActionType);
+  const enabledTypes = (ruleRows ?? [])
+    .map((r) => String(r.action_type) as MessengerAiActionType)
+    .filter((t) => t !== 'chatbot_escalation');
   if (enabledTypes.length === 0) return { outcome: 'none' };
 
   if (!(await claimBurstLogs(supabase, customerLogIds).catch(() => false))) {
@@ -156,7 +158,7 @@ export async function handleChatbotCopilotHandoff(
         ...guard,
       });
       if (insErr) throw insErr;
-      return { outcome: 'staged_direct' };
+      return { outcome: 'staged_direct', stagedActionType: 'order_create' };
     }
 
     // Case C: Complex CRM action or ambiguous photo -> run Copilot analyzer with Chatbot's instruction in context.
@@ -216,7 +218,7 @@ export async function handleChatbotCopilotHandoff(
       ...guard,
     });
     if (insErr) throw insErr;
-    return { outcome: 'staged_via_analyzer' };
+    return { outcome: 'staged_via_analyzer', stagedActionType: result.actionType };
   } catch (err) {
     await releaseBurstLogs(supabase, customerLogIds, false).catch(() => undefined);
     throw err;

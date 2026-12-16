@@ -18,6 +18,7 @@ import { LiveChatMatchCard } from '@/components/dashboard/customers/LiveChatMatc
 import { CustomerPersonaCard } from '@/components/dashboard/customers/CustomerPersonaCard';
 import { CustomerDetailHeader } from '@/components/dashboard/customers/CustomerDetailHeader';
 import { RefundStoreCreditDialog } from '@/components/dashboard/customers/RefundStoreCreditDialog';
+import { PendingShopOrdersCard } from '@/components/dashboard/shop/PendingShopOrdersCard';
 import { useCustomerDetail, type CustomerProfileData } from '@/hooks/useCustomerDetail';
 import { useRoleCheck } from '@/hooks/useRoleCheck';
 import {
@@ -201,6 +202,13 @@ export default function CustomerDetailPage() {
             </Table>
           </CardContent>
         </Card>
+
+        {/* Messenger Cart Orders awaiting verification/approval */}
+        <PendingShopOrdersCard
+          customerId={customer.id}
+          psid={customer.psid ?? null}
+          onApproved={() => refresh()}
+        />
 
         {/* Order History Section */}
         <Card>

@@ -92,5 +92,22 @@ export function MessengerAiPhase2Preview({
     );
   }
 
+  if (payload.kind === 'chatbot_escalation') {
+    return (
+      <div className="space-y-0.5">
+        <div className="flex items-center gap-1.5 font-medium text-indigo-700 dark:text-indigo-300">
+          <MessageSquareReply className="w-3.5 h-3.5 shrink-0" />
+          <span>Chatbot Escalated ({payload.topic})</span>
+        </div>
+        <div className="text-foreground">{payload.escalationReason}</div>
+        <div className="text-muted-foreground">
+          {payload.holdingReplySent
+            ? 'Polite holding reply sent · Bot paused until sales replies'
+            : 'Bot paused · Waiting for sales reply'}
+        </div>
+      </div>
+    );
+  }
+
   return null;
 }

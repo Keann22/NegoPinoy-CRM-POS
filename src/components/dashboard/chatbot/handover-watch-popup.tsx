@@ -17,6 +17,8 @@ interface HandoverAlert {
   transferAt: string;
   assignedAgentName: string | null;
   alertKind: HandoverAlertKind;
+  source?: 'meta_ai' | 'crm_chatbot';
+  escalationReason?: string | null;
 }
 
 const ALERT_LABELS: Record<Exclude<HandoverAlertKind, 'none'>, string> = {
@@ -123,16 +125,26 @@ export function HandoverWatchPopup() {
             <MessageSquareWarning className="h-5 w-5 shrink-0" /> Unanswered Handover Watch ({totalCount})
           </DialogTitle>
           <DialogDescription className="text-xs">
-            Chats handed over by Meta AI that still need a reply or an order.
+            Chats handed over by Meta AI or escalated by the CRM chatbot that still need a reply or an order.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-2.5 text-xs">
           {alerts.slice(0, 10).map((a) => (
             <div key={a.id} className="rounded-xl border p-3 space-y-2 bg-card">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-bold text-sm">{a.customerName || `Chat ${a.psid.slice(-4)}`}</span>
-                {a.assignedAgentName && <span className="text-muted-foreground">{a.assignedAgentName}</span>}
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="font-bold text-sm truncate">{a.customerName || `Chat ${a.psid.slice(-4)}`}</span>
+                  {a.source === 'crm_chatbot' && (
+                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 shrink-0">
+                      Chatbot Escalation
+                    </span>
+                  )}
+                </div>
+                {a.assignedAgentName && <span className="text-muted-foreground shrink-0">{a.assignedAgentName}</span>}
               </div>
+              {a.source === 'crm_chatbot' && a.escalationReason && (
+                <div className="text-[11px] text-muted-foreground">{a.escalationReason}</div>
+              )}
               <div className="flex items-center gap-1.5 text-amber-800 dark:text-amber-200 font-medium">
                 <Clock className="h-3.5 w-3.5 shrink-0" />
                 <span>{a.alertKind !== 'none' ? ALERT_LABELS[a.alertKind] : ''}</span>
@@ -169,7 +181,17 @@ export function HandoverWatchPopup() {
               missed.slice(0, 15).map((a) => (
                 <div key={a.id} className="rounded-lg border p-2.5 flex items-center justify-between gap-2 bg-muted/30">
                   <div className="min-w-0">
-                    <div className="font-semibold truncate">{a.customerName || `Chat ${a.psid.slice(-4)}`}</div>
+                    <div className="font-semibold truncate flex items-center gap-1.5">
+                      <span className="truncate">{a.customerName || `Chat ${a.psid.slice(-4)}`}</span>
+                      {a.source === 'crm_chatbot' && (
+                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 shrink-0">
+                          Chatbot Escalation
+                        </span>
+                      )}
+                    </div>
+                    {a.source === 'crm_chatbot' && a.escalationReason && (
+                      <div className="text-[11px] text-muted-foreground truncate">{a.escalationReason}</div>
+                    )}
                     <div className="text-[11px] text-muted-foreground">
                       {a.assignedAgentName || 'Unassigned'} · {a.alertKind !== 'none' ? ALERT_LABELS[a.alertKind] : ''}
                     </div>

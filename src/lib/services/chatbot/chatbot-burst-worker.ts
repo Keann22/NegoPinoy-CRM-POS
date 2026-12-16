@@ -9,8 +9,13 @@ import { ChatbotError } from './chatbot-knowledge-service';
 import { generateChatbotReply } from './chatbot-reply-engine';
 import { persistChatbotLifeNotes } from './chatbot-life-notes';
 import { retrieveChatbotContext } from './chatbot-retrieval-service';
-import { maybeDispatchAutoReply } from './chatbot-auto-dispatch';
+import { enrichEmptyCustomerFields, maybeDispatchAutoReply } from './chatbot-auto-dispatch';
+import { dispatchEscalationHandoff, shouldTriggerEscalationHandoff } from './chatbot-escalation-handoff';
 import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
+import {
+  tryHandleOpenShopOrderReply,
+  maybeAppendSignedShopLink,
+} from './chatbot-shop-verifier';
 import { handleChatbotCopilotHandoff } from '@/lib/services/messenger-ai/messenger-chatbot-bridge';
 import {
   chatContextForSearch,
@@ -33,35 +38,6 @@ async function markLogsProcessed(supabase: SupabaseClient, ids: string[]) {
   }
 }
 
-async function enrichEmptyCustomerFields(
-  supabase: SupabaseClient,
-  customerId: string | null,
-  needs: BuyerNeedsMemory
-) {
-  if (!customerId) return;
-  const { data: curr } = await supabase
-    .from('customers')
-    .select('stove_type, family_size')
-    .eq('id', customerId)
-    .maybeSingle();
-  if (!curr) return;
-
-  const patch: Record<string, string> = {};
-  if (!curr.stove_type && needs.stoveType) patch.stove_type = needs.stoveType;
-  if (!curr.family_size && needs.householdSize) patch.family_size = needs.householdSize;
-  if (Object.keys(patch).length > 0) {
-    await supabase.from('customers').update(patch).eq('id', customerId);
-    await supabase
-      .from('customer_profiles')
-      .update({ needs_refresh: true, needs_refresh_reason: 'chatbot_probing', needs_refresh_at: new Date().toISOString() })
-      .eq('customer_id', customerId);
-  }
-}
-
-/**
- * Scans unprocessed Messenger activity, detects Meta AI transfers vs human takeovers,
- * pairs Shadow Mode staff replies, and generates Wais na Nanay draft replies.
- */
 export async function scanTransferredInquiries(
   supabase: SupabaseClient,
   opts: {
@@ -250,6 +226,25 @@ export async function scanTransferredInquiries(
     remainingBudget--;
 
     try {
+      const custNameHint =
+        logsChron.find((l) => l.customer_name && !l.customer_name.startsWith('Customer-'))?.customer_name || null;
+      const shopRes = await tryHandleOpenShopOrderReply(supabase, {
+        psid,
+        customerName: custNameHint,
+        latestCustomerText,
+        settings,
+        lastCustomerMsgAt: cls.latestCustomerMessageAt,
+        sourceLogIds: unprocIds,
+        checkHumanSinceAt: logsChron[logsChron.length - 1]?.created_at ?? cls.latestCustomerMessageAt,
+        classifiedLogIds: logsChron.map((l) => l.id),
+      });
+      if (shopRes.handled) {
+        draftsCreated++;
+        await markLogsProcessed(supabase, unprocIds);
+        continue;
+      }
+      const pendingShopOrderSummary = shopRes.promptContext ?? null;
+
       const ctx = await retrieveChatbotContext(supabase, {
         psid,
         searchText: latestCustomerText,
@@ -271,6 +266,16 @@ export async function scanTransferredInquiries(
         transcriptText,
         latestCustomerText,
         attachmentUrl,
+        pendingShopOrderSummary,
+      });
+      generated.draftReply = maybeAppendSignedShopLink(generated.draftReply, {
+        settings,
+        attachShopProductId: generated.attachShopProductId,
+        matchedProducts: ctx.matchedProducts,
+        psid,
+        customerId: ctx.customer?.id ?? null,
+        hasOverdueInstallment: ctx.customer?.hasOverdueLayaway,
+        shouldEscalate: generated.shouldEscalate,
       });
 
       const nowIso = new Date().toISOString();
@@ -328,7 +333,7 @@ export async function scanTransferredInquiries(
 
       draftsCreated++;
       await markLogsProcessed(supabase, unprocIds);
-      await handleChatbotCopilotHandoff(supabase, {
+      const handoffResult: Awaited<ReturnType<typeof handleChatbotCopilotHandoff>> = await handleChatbotCopilotHandoff(supabase, {
         psid,
         customerId: ctx.customer?.id ?? null,
         customerName: custName,
@@ -345,24 +350,79 @@ export async function scanTransferredInquiries(
         attachmentUrl,
         generated,
         transferReason: cls.transferReason,
-      }).catch((handoffErr) => console.warn('[ChatbotHandoff] skipped:', handoffErr));
+      }).catch((handoffErr) => {
+        console.warn('[ChatbotHandoff] skipped:', handoffErr);
+        return { outcome: 'none' as const };
+      });
 
       const rule = ruleMap.get(generated.topic);
-      await maybeDispatchAutoReply(supabase, {
-        settings,
-        ruleMode: rule?.mode ?? 'draft_only',
-        ruleMinConfidence: rule?.minConfidence ?? 0.85,
-        confidence: generated.confidence,
-        shouldEscalate: generated.shouldEscalate,
-        sessionPaused: isManualPaused,
-        lastCustomerMsgAt: cls.latestCustomerMessageAt,
-        checkHumanSinceAt: logsChron[logsChron.length - 1]?.created_at ?? cls.latestCustomerMessageAt,
-        classifiedLogIds: logsChron.map((l) => l.id),
-        psid,
-        customerName: custName,
-        replyId: String(insertedReply.id),
-        text: generated.draftReply,
-      });
+      const ruleMode = rule?.mode ?? 'draft_only';
+      const ruleMinConf = rule?.minConfidence ?? 0.85;
+      const canNormalAutoReply =
+        settings.autoSendEnabled &&
+        ruleMode === 'auto_send' &&
+        !generated.shouldEscalate &&
+        generated.confidence >= ruleMinConf &&
+        !isManualPaused;
+
+      if (canNormalAutoReply) {
+        await maybeDispatchAutoReply(supabase, {
+          settings,
+          ruleMode,
+          ruleMinConfidence: ruleMinConf,
+          confidence: generated.confidence,
+          shouldEscalate: generated.shouldEscalate,
+          sessionPaused: isManualPaused,
+          lastCustomerMsgAt: cls.latestCustomerMessageAt,
+          checkHumanSinceAt: logsChron[logsChron.length - 1]?.created_at ?? cls.latestCustomerMessageAt,
+          classifiedLogIds: logsChron.map((l) => l.id),
+          psid,
+          customerName: custName,
+          replyId: String(insertedReply.id),
+          text: generated.draftReply,
+        });
+      } else if (
+        shouldTriggerEscalationHandoff({
+          settings,
+          ruleMode,
+          ruleMinConfidence: ruleMinConf,
+          confidence: generated.confidence,
+          shouldEscalate: generated.shouldEscalate,
+          sessionPaused: isManualPaused,
+        })
+      ) {
+        const highVisibilityTypes = new Set([
+          'payment_proof',
+          'order_create',
+          'order_edit_items',
+          'order_cancel',
+          'order_hold_or_reschedule',
+          'damage_or_complaint',
+        ]);
+        const copilotAlreadyStaged =
+          (handoffResult.outcome === 'staged_direct' || handoffResult.outcome === 'staged_via_analyzer') &&
+          Boolean(handoffResult.stagedActionType && highVisibilityTypes.has(handoffResult.stagedActionType));
+        await dispatchEscalationHandoff(supabase, {
+          settings,
+          psid,
+          customerId: ctx.customer?.id ?? null,
+          customerName: custName,
+          replyId: String(insertedReply.id),
+          topic: generated.topic,
+          confidence: generated.confidence,
+          escalationReason: generated.escalationReason,
+          draftReply: generated.draftReply,
+          photoGuarded: generated.photoGuarded,
+          photoDraftReplaced: generated.photoDraftReplaced,
+          chatExcerpt: latestCustomerText,
+          attachmentUrl,
+          sourceLogIds: unprocIds,
+          lastCustomerMsgAt: cls.latestCustomerMessageAt,
+          checkHumanSinceAt: logsChron[logsChron.length - 1]?.created_at ?? cls.latestCustomerMessageAt,
+          classifiedLogIds: logsChron.map((l) => l.id),
+          copilotAlreadyStaged,
+        });
+      }
     } catch (err) {
       if (err instanceof ChatbotError && err.status === 402) {
         creditError = err.message;

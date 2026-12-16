@@ -57,9 +57,7 @@ export {
 async function markLogsAnalyzed(supabase: SupabaseClient, ids: string[]) {
   if (ids.length === 0) return;
   const now = new Date().toISOString();
-  for (let i = 0; i < ids.length; i += 200) {
-    await supabase.from('conversation_logs').update({ ai_analyzed_at: now }).in('id', ids.slice(i, i + 200));
-  }
+  for (let i = 0; i < ids.length; i += 200) await supabase.from('conversation_logs').update({ ai_analyzed_at: now }).in('id', ids.slice(i, i + 200));
 }
 
 export async function scanAndAnalyzeBursts(
@@ -72,9 +70,9 @@ export async function scanAndAnalyzeBursts(
   if (ruleErr) throw ruleErr;
   const rules = (ruleRows ?? []).map((r) => toRule(r as Record<string, unknown>));
   const enabledRules = rules.filter((r) => r.enabled);
-  const enabledTypes = Array.from(
-    new Set(enabledRules.map((r) => (r.actionType === 'order_create' ? 'order_edit_items' : r.actionType)))
-  );
+  const enabledTypes = Array.from(new Set(
+    enabledRules.filter((r) => r.actionType !== 'chatbot_escalation').map((r) => (r.actionType === 'order_create' ? 'order_edit_items' : r.actionType))
+  ));
   const ruleMap = new Map(enabledRules.map((r) => [r.actionType, r]));
 
   const { readyBursts, trivialLogIds } = await findReadyMessageBursts(supabase, opts);
@@ -301,6 +299,9 @@ export async function reviewCopilotAction(
   // Form-only rule (owner, 2026-12-09): payment, new-order, hold, cancel, and edit cards never mutate the CRM directly.
   const checkOnly = input.verdict === 'correct' && Boolean(input.checkOnly);
   const appliedViaForm = input.appliedVia === 'form';
+  if (action.actionType === 'chatbot_escalation' && !checkOnly && input.verdict !== 'rejected') {
+    throw new CopilotError('Chatbot escalation cards close via Send Reply or Already Replied.', 400);
+  }
   const FORM_ONLY_TYPES = new Set(['payment_proof', 'order_edit_items', 'order_hold_or_reschedule', 'order_cancel']);
   if (FORM_ONLY_TYPES.has(action.actionType) && !checkOnly && !appliedViaForm && input.verdict !== 'rejected') {
     throw new CopilotError('This card must be saved through its CRM form.', 400);

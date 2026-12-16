@@ -102,6 +102,8 @@ export interface PhotoGuardResult {
   confidence: number;
   draftReply: string;
   guarded: boolean;
+  /** True only when `draftReply` was replaced by `buildSafeUnverifiedPhotoReply`. */
+  draftReplaced: boolean;
 }
 
 const PRICE_QUOTE_RE = /₱\s*\d|(?:\bphp|\bp)\s*\d{3,}/i;
@@ -166,6 +168,7 @@ export function applyUnverifiedPhotoGuard(input: PhotoGuardInput): PhotoGuardRes
       confidence: input.confidence,
       draftReply: input.draftReply,
       guarded: false,
+      draftReplaced: false,
     };
   }
 
@@ -176,29 +179,32 @@ export function applyUnverifiedPhotoGuard(input: PhotoGuardInput): PhotoGuardRes
   const quotesPrice = PRICE_QUOTE_RE.test(input.draftReply);
 
   if (input.photoMatchVerified === false) {
+    const replaceDraft = quotesPrice && !customerNamedProduct;
     return {
       shouldEscalate: true,
       escalationReason:
         input.escalationReason || 'Unverified product photo — needs human confirmation of exact item and price.',
       confidence: Math.min(input.confidence, 0.6),
-      draftReply:
-        quotesPrice && !customerNamedProduct
-          ? buildSafeUnverifiedPhotoReply(input.draftReply, input.matchedProducts)
-          : input.draftReply,
+      draftReply: replaceDraft
+        ? buildSafeUnverifiedPhotoReply(input.draftReply, input.matchedProducts)
+        : input.draftReply,
       guarded: true,
+      draftReplaced: replaceDraft,
     };
   }
 
   if (!input.customerImageLoaded && !customerNamedProduct && !hasVisualMatch) {
+    const replaceDraft = quotesPrice;
     return {
       shouldEscalate: true,
       escalationReason:
         input.escalationReason || 'Customer photo could not be loaded for visual verification.',
       confidence: Math.min(input.confidence, 0.55),
-      draftReply: quotesPrice
+      draftReply: replaceDraft
         ? buildSafeUnverifiedPhotoReply(input.draftReply, input.matchedProducts)
         : input.draftReply,
       guarded: true,
+      draftReplaced: replaceDraft,
     };
   }
 
@@ -210,6 +216,7 @@ export function applyUnverifiedPhotoGuard(input: PhotoGuardInput): PhotoGuardRes
       confidence: Math.min(input.confidence, 0.6),
       draftReply: buildSafeUnverifiedPhotoReply(input.draftReply, input.matchedProducts),
       guarded: true,
+      draftReplaced: true,
     };
   }
 
@@ -219,5 +226,6 @@ export function applyUnverifiedPhotoGuard(input: PhotoGuardInput): PhotoGuardRes
     confidence: input.confidence,
     draftReply: input.draftReply,
     guarded: false,
+    draftReplaced: false,
   };
 }

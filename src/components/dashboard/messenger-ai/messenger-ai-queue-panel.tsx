@@ -61,7 +61,7 @@ export function MessengerAiQueuePanel({
     [actions]
   );
   const counts = useMemo(() => {
-    const c = { all: actions.length, urgent: urgentIds.size, payments: 0, new_orders: 0, edits: 0, holds: 0, cancels: 0, promises: 0, other: 0 };
+    const c = { all: actions.length, urgent: urgentIds.size, escalations: 0, payments: 0, new_orders: 0, edits: 0, holds: 0, cancels: 0, promises: 0, other: 0 };
     for (const a of actions) c[queueFilterKeyOf(ruleTypeForAction(a))]++;
     return c;
   }, [actions, urgentIds]);
@@ -89,6 +89,7 @@ export function MessengerAiQueuePanel({
   const chips: Array<{ key: QueueFilterKey; label: string; count: number; highlight?: boolean }> = [
     { key: 'all', label: 'All', count: counts.all },
     { key: 'urgent', label: 'Urgent', count: counts.urgent, highlight: counts.urgent > 0 },
+    ...(counts.escalations > 0 ? [{ key: 'escalations' as const, label: 'Needs Reply', count: counts.escalations, highlight: true }] : []),
     { key: 'payments', label: 'Payments', count: counts.payments, highlight: counts.payments > 0 },
     { key: 'new_orders', label: 'New Orders', count: counts.new_orders, highlight: counts.new_orders > 0 },
     { key: 'edits', label: 'Edits', count: counts.edits },

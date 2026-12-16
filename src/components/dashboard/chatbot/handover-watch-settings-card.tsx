@@ -17,6 +17,8 @@ interface HandoverWatchPreviewItem {
   transferAt: string;
   assignedAgentName: string | null;
   alertKind: HandoverAlertKind;
+  source?: 'meta_ai' | 'crm_chatbot';
+  escalationReason?: string | null;
 }
 
 const ALERT_LABELS: Record<Exclude<HandoverAlertKind, 'none'>, string> = {
@@ -94,7 +96,7 @@ export function HandoverWatchSettingsCard() {
             </Badge>
           </div>
           <p className="text-xs text-muted-foreground">
-            Flags Meta AI handovers with no human reply in 2 shift hours (8 AM–9 PM) or no order by 6 PM / next morning.
+            Flags Meta AI handovers and CRM chatbot escalations with no human reply in 2 shift hours (8 AM–9 PM) or no order by 6 PM / next morning.
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -130,8 +132,13 @@ export function HandoverWatchSettingsCard() {
           {[...alerts, ...missed].slice(0, 20).map((a) => (
             <div key={a.id} className="flex items-center justify-between gap-2 rounded-lg border p-2 bg-muted/20">
               <div className="min-w-0">
-                <div className="font-semibold truncate">
-                  {a.customerName || `Chat ${a.psid.slice(-4)}`}
+                <div className="font-semibold truncate flex items-center gap-1.5">
+                  <span className="truncate">{a.customerName || `Chat ${a.psid.slice(-4)}`}</span>
+                  {a.source === 'crm_chatbot' && (
+                    <Badge variant="outline" className="text-[10px] bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/25 shrink-0">
+                      Chatbot Escalation
+                    </Badge>
+                  )}
                   {a.assignedAgentName ? <span className="font-normal text-muted-foreground"> · {a.assignedAgentName}</span> : null}
                 </div>
                 <div className="text-[11px] text-amber-800 dark:text-amber-300 flex items-center gap-1">

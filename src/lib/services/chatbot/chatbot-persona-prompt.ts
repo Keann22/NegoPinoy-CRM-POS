@@ -19,6 +19,7 @@ export interface PromptInput {
   transcriptText: string;
   latestCustomerText: string;
   hasImage: boolean;
+  pendingShopOrderSummary?: string | null;
 }
 
 export function buildChatbotPrompt(input: PromptInput): string {
@@ -209,7 +210,11 @@ ${examplesBlock}
 === ${customerBlock} ===
 
 === CURRENT ORDER INTAKE DRAFT ===
-${orderDraft ? JSON.stringify(orderDraft) : 'None yet'}
+${orderDraft ? JSON.stringify(orderDraft) : 'None yet'}${
+  input.pendingShopOrderSummary
+    ? `\n\n=== PENDING MESSENGER CART ORDER ===\n${input.pendingShopOrderSummary}\nIf the customer asks to edit/change this cart order or asks a question about it, answer warmly and let them know our sales team will update it.`
+    : ''
+}
 
 === RETRIEVED VERIFIED FAQS ===
 ${faqsBlock}
@@ -217,8 +222,20 @@ ${faqsBlock}
 === AD THE CUSTOMER CLICKED ===
 ${
   context.adReferral
-    ? `The customer came from our ad${context.adReferral.adTitle ? `: "${context.adReferral.adTitle}"` : ''} (clicked ${new Date(context.adReferral.clickedAt).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', timeZone: 'Asia/Manila' })}). If they ask "hm / how much / magkano ito / available?" without naming a product, they mean the product in this ad (see RETRIEVED CATALOG PRODUCTS).`
+    ? `Came from Ad: ${context.adReferral.isFromAd ? 'YES' : 'Link/Referral'}${context.adReferral.campaignName ? ` | Campaign: "${context.adReferral.campaignName}"` : ''}${context.adReferral.adTitle ? ` | Ad: "${context.adReferral.adTitle}"` : ''} (clicked ${new Date(context.adReferral.clickedAt).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', timeZone: 'Asia/Manila' })}).${
+        context.adReferral.postCaption
+          ? `\nAd Post Caption (context only — ALWAYS use RETRIEVED CATALOG PRODUCTS prices as authoritative):\n"${context.adReferral.postCaption.slice(0, 350)}"`
+          : ''
+      }\nIf they ask "hm / how much / magkano ito / available?" without naming a product, they mean the product in this ad (see RETRIEVED CATALOG PRODUCTS).`
     : 'None recorded.'
+}${
+  context.recentPostComment
+    ? `\n\n=== RECENT POST COMMENT BY THIS CUSTOMER ===\nCommented on ${new Date(context.recentPostComment.commentedAt).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', timeZone: 'Asia/Manila' })}: "${context.recentPostComment.commentText.slice(0, 200)}"${
+        context.recentPostComment.postCaption
+          ? `\nPost Caption: "${context.recentPostComment.postCaption.slice(0, 280)}"`
+          : ''
+      }`
+    : ''
 }
 
 === HOW OUR SALES TEAM ANSWERED SIMILAR QUESTIONS (past chats; prices may be outdated) ===
@@ -282,6 +299,7 @@ Return ONLY valid JSON:
     "intent": "new_order|edit_order|payment_proof|order_hold|order_cancel|bus_shipping|damage_complaint|delivery_note|none",
     "instruction": "1-sentence instruction for CRM Copilot if needed=true, else null",
     "order_id": "matching order uuid from Recent Orders if relevant, else null"
-  }
+  },
+  "attach_shop_product_id": "exact productId from RETRIEVED CATALOG PRODUCTS ONLY when customer wants to browse variants/photos or is ready to order (never on overdue installments, complaints, or life moments), else null"
 }`;
 }

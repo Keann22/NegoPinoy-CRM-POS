@@ -6,24 +6,34 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useToast } from '@/hooks/use-toast';
 import { usePopupSnooze } from '@/hooks/usePopupSnooze';
-import { answerFollowup, fetchDueFollowups } from '@/hooks/useChatFollowups';
+import {
+  answerFollowup,
+  fetchDueFollowupsWithConfig,
+  sendFollowupViaPancakeClient,
+} from '@/hooks/useChatFollowups';
 import type { ChatFollowup, ChatFollowupAnswer } from '@/types/chat-followups.types';
 import { ChatFollowupCard } from './chat-followup-card';
 
 const REFRESH_MS = 5 * 60 * 1000;
 
 /**
- * Follow up before Facebook's 24-hour window closes (owner, 2026-12-01). Interested
- * customers who went quiet come back to the sales agent ~3 h and ~21 h after their last
- * message, with a Wais na Nanay draft to copy into Business Suite. Agents don't watch the
- * bell, so it pops up; "Later" hides it 30 minutes.
+ * Option A 3-stage follow-ups before Facebook's 24-hour window closes.
+ * Supports 1-click Send via Pancake (with Stage 2 catalog photo) or Copy + Mark Sent.
  */
 export function ChatFollowupPopup() {
   const { toast } = useToast();
   const [items, setItems] = useState<ChatFollowup[]>([]);
+  const [defaultIncludePhoto, setDefaultIncludePhoto] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  const load = useCallback(() => fetchDueFollowups().then(setItems), []);
+  const load = useCallback(
+    () =>
+      fetchDueFollowupsWithConfig().then((res) => {
+        setItems(res.followups);
+        setDefaultIncludePhoto(res.defaultIncludePhoto);
+      }),
+    []
+  );
   useEffect(() => {
     const initial = setTimeout(() => { void load(); }, 2400);
     const t = setInterval(load, REFRESH_MS);
@@ -33,6 +43,27 @@ export function ChatFollowupPopup() {
     };
   }, [load]);
   const { minimized, setMinimized } = usePopupSnooze('chat-followups', load);
+
+  const sendPancake = async (f: ChatFollowup, draft: string, includePhoto: boolean) => {
+    setBusyId(f.id);
+    try {
+      const res = await sendFollowupViaPancakeClient(f.id, draft, includePhoto);
+      toast({
+        title: res.photoSent ? 'Follow-up + photo sent via Pancake' : 'Follow-up sent via Pancake',
+        description: f.customerName ?? undefined,
+      });
+      await load();
+    } catch (e) {
+      toast({
+        title: 'Could not send via Pancake',
+        description: e instanceof Error ? e.message : String(e),
+        variant: 'destructive',
+      });
+      await load();
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const answer = async (f: ChatFollowup, a: ChatFollowupAnswer) => {
     setBusyId(f.id);
@@ -79,8 +110,7 @@ export function ChatFollowupPopup() {
             <MessageCircleHeart className="h-5 w-5" /> Follow up before the chat window closes
           </DialogTitle>
           <DialogDescription>
-            These customers were interested, then went quiet. Facebook only lets us message them within 24 hours of their
-            last message. Copy the draft (edit it if you like), send it in Business Suite, then tap Sent.
+            Interested customers who went quiet. Review or edit the message, then tap <b>Send via Pancake</b> (or Copy &amp; Mark Sent).
           </DialogDescription>
         </DialogHeader>
         <ul className="space-y-3">
@@ -89,8 +119,10 @@ export function ChatFollowupPopup() {
               key={f.id}
               f={f}
               busy={busyId === f.id}
+              defaultIncludePhoto={defaultIncludePhoto}
+              onSendPancake={sendPancake}
               onAnswer={answer}
-              onCopied={(ok) => toast({ title: ok ? 'Copied: paste it in Business Suite' : 'Could not copy: select the text and copy it' })}
+              onCopied={(ok) => toast({ title: ok ? 'Copied to clipboard' : 'Could not copy: select the text and copy it' })}
             />
           ))}
         </ul>

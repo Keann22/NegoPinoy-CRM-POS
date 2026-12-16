@@ -160,6 +160,11 @@ export function ChatbotShadowQueuePanel({
                           <AlertTriangle className="w-3 h-3" /> Escalate
                         </Badge>
                       )}
+                      {r.handoffSentAt && (
+                        <Badge variant="outline" className="text-[10px] bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/25">
+                          Handoff sent
+                        </Badge>
+                      )}
                     </div>
                   </div>
 

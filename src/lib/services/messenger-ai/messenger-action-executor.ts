@@ -23,6 +23,7 @@ import {
   applyWaitingPromptReply,
 } from './messenger-phase2-executor';
 import { assertCanShipTo, assertCopilotItemsNotFlagged } from './messenger-card-helpers';
+import { isMetaHandoffMessage, isMetaSystemOrNoise } from '@/lib/services/chatbot/meta-thread-state';
 
 export interface ExecutorCaller {
   id: string;
@@ -278,16 +279,33 @@ export async function executeCopilotAction(
   if (payload.kind === 'damage_or_complaint') return applyDamageOrComplaint(supabase, action, payload, caller);
   if (payload.kind === 'waiting_prompt_reply') return applyWaitingPromptReply(supabase, payload, caller);
   if (payload.kind === 'delivery_or_order_note') return applyDeliveryOrOrderNote(supabase, payload, caller);
+  if (payload.kind === 'chatbot_escalation') return 'Handled — sales replied';
   throw new CopilotError('Unsupported action payload.');
 }
 
 export async function isActionSuperseded(
   supabase: SupabaseClient,
-  action: { orderId: string | null; actionType: string; createdAt: string; proposedPayload?: unknown },
+  action: { orderId: string | null; psid?: string; actionType: string; createdAt: string; proposedPayload?: unknown },
   // The customer's last message in the card. Staff acting after it handled the request, even if the
   // card was made later (found 2026-11-30: edits/holds done before the scan never cleared the card).
   sinceIso?: string | null
 ): Promise<boolean> {
+  if (action.actionType === 'chatbot_escalation' && action.psid) {
+    const since = sinceIso || action.createdAt;
+    const { data } = await supabase
+      .from('conversation_logs')
+      .select('message_text, metadata')
+      .eq('customer_psid', action.psid)
+      .eq('sender_type', 'agent')
+      .gt('created_at', since)
+      .limit(10);
+    return (data ?? []).some((row) => {
+      const meta = (row.metadata as Record<string, unknown> | null) ?? null;
+      if (meta?.sent_by_bot === true || meta?.delivery === 'failed') return false;
+      const txt = row.message_text as string | null;
+      return !isMetaSystemOrNoise(txt) && !isMetaHandoffMessage(txt);
+    });
+  }
   if (action.actionType === 'payment_proof') {
     // The same GCash reference already logged (on any order) = this screenshot is already in Payments.
     const payload = action.proposedPayload as { referenceNumber?: string | null } | undefined;

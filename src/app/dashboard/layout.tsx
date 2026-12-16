@@ -36,6 +36,7 @@ const BusSfPopup = dynamic(() => import('@/components/dashboard/bus-shipping/bus
 const SupplierStockPopup = dynamic(() => import('@/components/dashboard/supplier-stock/supplier-stock-popup').then((m) => m.SupplierStockPopup), { ssr: false });
 const ShipHoldPopup = dynamic(() => import('@/components/dashboard/ship-holds/ship-hold-popup').then((m) => m.ShipHoldPopup), { ssr: false });
 const ChatFollowupPopup = dynamic(() => import('@/components/dashboard/chatbot/chat-followup-popup').then((m) => m.ChatFollowupPopup), { ssr: false });
+const ChatbotEscalationPill = dynamic(() => import('@/components/dashboard/chatbot/chatbot-escalation-pill').then((m) => m.ChatbotEscalationPill), { ssr: false });
 import { MessengerAiCheckPopup } from '@/components/dashboard/messenger-ai/messenger-ai-check-popup';
 import { AiChecksNavBadge } from '@/components/dashboard/messenger-ai/ai-checks-nav-badge';
 import { ChatbotShadowScanTicker } from '@/components/dashboard/chatbot/chatbot-shadow-scan-ticker';
@@ -214,6 +215,7 @@ export default function DashboardLayout({
             <ShipHoldPopup />
             {/* Interested customers who went quiet: follow up inside Facebook's 24-hour window. */}
             <ChatFollowupPopup />
+            <ChatbotEscalationPill />
           </>
         )}
         <HandoverWatchPopup />

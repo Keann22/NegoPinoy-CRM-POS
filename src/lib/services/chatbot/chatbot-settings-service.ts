@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
   BuyerNeedsMemory,
+  ChatbotHandoffMeta,
   ChatbotReply,
   ChatbotReplyStatus,
   ChatbotSettings,
@@ -16,6 +17,7 @@ import type {
   ProbingStyle,
   RecommendedPick,
 } from '@/types';
+import { DEFAULT_ESCALATION_HANDOFF_MESSAGE } from './chatbot-escalation-handoff';
 
 export function mapSettingsRow(r: Record<string, unknown>): ChatbotSettings {
   return {
@@ -42,6 +44,20 @@ export function mapSettingsRow(r: Record<string, unknown>): ChatbotSettings {
     exampleDialogues: Array.isArray(r.example_dialogues_json)
       ? (r.example_dialogues_json as PersonaExampleDialogue[])
       : [],
+    escalationHandoffSendEnabled: r.escalation_handoff_send_enabled !== false,
+    escalationHandoffMessage: String(r.escalation_handoff_message || DEFAULT_ESCALATION_HANDOFF_MESSAGE),
+    escalationTelegramEnabled: Boolean(r.escalation_telegram_enabled),
+    escalateDraftOnlyTopics: r.escalate_draft_only_topics !== false,
+    commentAiEnabled: r.comment_ai_enabled !== false,
+    commentAutoReplyPublic: Boolean(r.comment_auto_reply_public),
+    commentAutoSendPm: Boolean(r.comment_auto_send_pm),
+    commentMinConfidence: Number(r.comment_min_confidence ?? 0.8),
+    followupAutoSendEnabled: Boolean(r.followup_auto_send_enabled),
+    followupStage3Enabled: r.followup_stage3_enabled !== false,
+    followupIncludeProductPhoto: r.followup_include_product_photo !== false,
+    shopLinksEnabled: r.shop_links_enabled !== false,
+    shopAutoCreateSukiCod: Boolean(r.shop_auto_create_suki_cod),
+    shopBaseUrl: r.shop_base_url ? String(r.shop_base_url) : null,
     updatedAt: String(r.updated_at || new Date().toISOString()),
     updatedByName: r.updated_by_name ? String(r.updated_by_name) : null,
   };
@@ -97,6 +113,8 @@ export function mapReplyRow(r: Record<string, unknown>): ChatbotReply {
     reviewedAt: r.reviewed_at ? String(r.reviewed_at) : null,
     deliveryError: r.delivery_error ? String(r.delivery_error) : null,
     fbMid: r.fb_mid ? String(r.fb_mid) : null,
+    handoffSentAt: r.handoff_sent_at ? String(r.handoff_sent_at) : null,
+    handoffMeta: (r.handoff_meta as ChatbotHandoffMeta | null) ?? null,
     createdAt: String(r.created_at),
   };
 }
@@ -141,6 +159,49 @@ export async function updateChatbotSettings(
   if (typeof patch.maxQuestionsPerTurn === 'number') dbPatch.max_questions_per_turn = Math.max(1, Math.min(3, patch.maxQuestionsPerTurn));
   if (Array.isArray(patch.probingPlaybooks)) dbPatch.probing_playbooks_json = patch.probingPlaybooks;
   if (Array.isArray(patch.exampleDialogues)) dbPatch.example_dialogues_json = patch.exampleDialogues;
+  if (typeof patch.escalationHandoffSendEnabled === 'boolean') {
+    dbPatch.escalation_handoff_send_enabled = patch.escalationHandoffSendEnabled;
+  }
+  if (typeof patch.escalationHandoffMessage === 'string') {
+    const cleaned = patch.escalationHandoffMessage.trim().slice(0, 1000);
+    dbPatch.escalation_handoff_message = cleaned || DEFAULT_ESCALATION_HANDOFF_MESSAGE;
+  }
+  if (typeof patch.escalationTelegramEnabled === 'boolean') {
+    dbPatch.escalation_telegram_enabled = patch.escalationTelegramEnabled;
+  }
+  if (typeof patch.escalateDraftOnlyTopics === 'boolean') {
+    dbPatch.escalate_draft_only_topics = patch.escalateDraftOnlyTopics;
+  }
+  if (typeof patch.commentAiEnabled === 'boolean') {
+    dbPatch.comment_ai_enabled = patch.commentAiEnabled;
+  }
+  if (typeof patch.commentAutoReplyPublic === 'boolean') {
+    dbPatch.comment_auto_reply_public = patch.commentAutoReplyPublic;
+  }
+  if (typeof patch.commentAutoSendPm === 'boolean') {
+    dbPatch.comment_auto_send_pm = patch.commentAutoSendPm;
+  }
+  if (typeof patch.commentMinConfidence === 'number') {
+    dbPatch.comment_min_confidence = Math.max(0.5, Math.min(0.99, patch.commentMinConfidence));
+  }
+  if (typeof patch.followupAutoSendEnabled === 'boolean') {
+    dbPatch.followup_auto_send_enabled = patch.followupAutoSendEnabled;
+  }
+  if (typeof patch.followupStage3Enabled === 'boolean') {
+    dbPatch.followup_stage3_enabled = patch.followupStage3Enabled;
+  }
+  if (typeof patch.followupIncludeProductPhoto === 'boolean') {
+    dbPatch.followup_include_product_photo = patch.followupIncludeProductPhoto;
+  }
+  if (typeof patch.shopLinksEnabled === 'boolean') {
+    dbPatch.shop_links_enabled = patch.shopLinksEnabled;
+  }
+  if (typeof patch.shopAutoCreateSukiCod === 'boolean') {
+    dbPatch.shop_auto_create_suki_cod = patch.shopAutoCreateSukiCod;
+  }
+  if (patch.shopBaseUrl !== undefined) {
+    dbPatch.shop_base_url = patch.shopBaseUrl ? patch.shopBaseUrl.trim() : null;
+  }
 
   const { data, error } = await supabase
     .from('chatbot_settings')

@@ -41,10 +41,25 @@ export async function POST(req: Request) {
 
     if (body.action === 'dismiss' && body.id) {
       if (!caller.isManagement) return NextResponse.json({ error: 'Owners only' }, { status: 403 });
-      const { error } = await supabase
+      const { data: row, error: rowErr } = await supabase
         .from('chat_handover_watch')
-        .update({ status: 'dismissed', updated_at: new Date().toISOString() })
-        .eq('id', body.id);
+        .select('psid')
+        .eq('id', body.id)
+        .maybeSingle();
+      if (rowErr) throw rowErr;
+      // Dismiss every open row of the chat (Meta handover + chatbot escalation), or the other one
+      // would pop up right after.
+      const nowIso = new Date().toISOString();
+      const { error } = row?.psid
+        ? await supabase
+            .from('chat_handover_watch')
+            .update({ status: 'dismissed', updated_at: nowIso })
+            .eq('psid', String(row.psid))
+            .in('status', ['watching', 'replied_no_order'])
+        : await supabase
+            .from('chat_handover_watch')
+            .update({ status: 'dismissed', updated_at: nowIso })
+            .eq('id', body.id);
       if (error) throw error;
       return NextResponse.json({ ok: true });
     }

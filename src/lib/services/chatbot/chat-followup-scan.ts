@@ -1,67 +1,16 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { ChatFollowupStage } from '@/types/chat-followups.types';
 import { people } from '@/lib/services/staff-tasks/task-people';
+import { closeStaleFollowups } from './chat-followup-cleanup';
 import { writeFollowupDraft } from './chat-followup-draft';
-import { followupDueAt, followupReason, matchMetaAgent, WINDOW_MS } from './chat-followup-rules';
+import { pickTailoredFollowupProduct } from './chat-followup-recommender';
+import { followupDueAt, followupReason, matchMetaAgent, nextFollowupStage, WINDOW_MS } from './chat-followup-rules';
+import { sendFollowupViaPancake } from './chat-followup-sender';
+import { countTodayAiCalls } from './chatbot-dashboard-service';
+import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
 import { classifyMetaThread, earlierTranscriptText, isMetaSystemOrNoise, type ThreadLogRow } from './meta-thread-state';
 
-/**
- * Finds interested Messenger customers who went quiet after our page replied, and creates
- * the sales follow-up (pop-up + Wais na Nanay draft) at ~3 h and ~21 h, inside Facebook's
- * 24-hour window (owner, 2026-12-01). Chats that don't qualify are saved once as "skipped".
- * Runs from open dashboards (throttled, like the chatbot shadow scan).
- */
-
-interface Candidate {
-  customer_psid: string;
-  customer_name: string | null;
-  last_customer_at: string;
-}
-
-interface ExistingRow {
-  customer_psid: string;
-  customer_last_at: string;
-  stage: ChatFollowupStage;
-  status: string;
-  id: string;
-}
-
-const PHT_MS = 8 * 3600_000;
-const isNightNow = () => {
-  const h = new Date(Date.now() + PHT_MS).getUTCHours();
-  return h < 8 || h >= 21;
-};
-
-/** Closes open follow-ups the customer already answered, or whose 24-hour window ended. */
-export async function closeStaleFollowups(supabase: SupabaseClient): Promise<{ replied: number; expired: number }> {
-  const nowIso = new Date().toISOString();
-  const { data: expired } = await supabase
-    .from('chat_followups')
-    .update({ status: 'expired' })
-    .eq('status', 'open')
-    .lt('window_closes_at', nowIso)
-    .select('id');
-  const { data: open } = await supabase
-    .from('chat_followups')
-    .select('id, customer_psid, customer_last_at')
-    .eq('status', 'open')
-    .limit(200);
-  let replied = 0;
-  for (const row of open ?? []) {
-    const { data: newer } = await supabase
-      .from('conversation_logs')
-      .select('message_text')
-      .eq('customer_psid', row.customer_psid)
-      .eq('sender_type', 'customer')
-      .gt('created_at', row.customer_last_at)
-      .limit(5);
-    if ((newer ?? []).some((m) => !isMetaSystemOrNoise(m.message_text))) {
-      await supabase.from('chat_followups').update({ status: 'replied' }).eq('id', row.id);
-      replied++;
-    }
-  }
-  return { replied, expired: (expired ?? []).length };
-}
+export { closeStaleFollowups };
 
 async function latestMetaAssignee(supabase: SupabaseClient, psid: string): Promise<string | null> {
   const { data } = await supabase
@@ -78,7 +27,6 @@ async function latestMetaAssignee(supabase: SupabaseClient, psid: string): Promi
   return mManual ? mManual[1].trim() : null;
 }
 
-/** Did this chat's customer place an order since the conversation started? */
 async function orderedSince(supabase: SupabaseClient, psid: string, sinceIso: string): Promise<boolean> {
   const { data: cust } = await supabase.from('customers').select('id').eq('psid', psid).limit(1);
   if (!cust?.length) return false;
@@ -91,157 +39,263 @@ async function orderedSince(supabase: SupabaseClient, psid: string, sinceIso: st
   return (orders ?? []).some((o) => !/cancel/i.test(String(o.status || '')));
 }
 
+/**
+ * Option A 3-stage follow-up scanner:
+ * - Stage 1 (~2h high-intent / ~3h standard): check-in on exact item asked.
+ * - Stage 2 (~10h high-intent / ~20h standard): tailored in-stock product pick + photo.
+ * - Stage 3 (~21.5h, high-intent ONLY, >=6h after Stage 2): gentle zero-pressure close.
+ * Never sends links; auto-send runs only when both Master Auto-Send & Follow-Up Auto-Send are ON.
+ */
+
+interface Candidate {
+  customer_psid: string;
+  customer_name: string | null;
+  last_customer_at: string;
+}
+
+interface ExistingRow {
+  id: string;
+  customer_psid: string;
+  customer_last_at: string;
+  stage: ChatFollowupStage;
+  status: string;
+  due_at: string;
+  sent_at: string | null;
+}
+
+const PHT_MS = 8 * 3600_000;
+const isNightNow = () => {
+  const h = new Date(Date.now() + PHT_MS).getUTCHours();
+  return h < 8 || h >= 21;
+};
+
 export async function runFollowupScan(
   supabase: SupabaseClient,
-  /** dryRun: write nothing, return what would be created (for checking drafts). */
-  opts: { maxDrafts?: number; timeBudgetMs?: number; dryRun?: boolean } = {}
+  opts: { maxDrafts?: number; maxAutoSends?: number; timeBudgetMs?: number; dryRun?: boolean } = {}
 ): Promise<{
-  closed: { replied: number; expired: number };
+  closed: { replied: number; expired: number; recovered: number };
   created: number;
+  autoSent: number;
   skipped: number;
   errors: string[];
-  previews: Array<{ name: string | null; stage: ChatFollowupStage; reason: string; customerSaid: string; draft: string; metaAgent: string | null; assignedTo: string | null }>;
+  previews: Array<{ name: string | null; stage: ChatFollowupStage; reason: string; customerSaid: string; draft: string; recommendedProduct: string | null; metaAgent: string | null; assignedTo: string | null }>;
 }> {
   const deadline = Date.now() + (opts.timeBudgetMs ?? 35_000);
   const maxDrafts = opts.maxDrafts ?? 5;
-  const closed = opts.dryRun ? { replied: 0, expired: 0 } : await closeStaleFollowups(supabase);
-  const result = { closed, created: 0, skipped: 0, errors: [] as string[], previews: [] as Awaited<ReturnType<typeof runFollowupScan>>['previews'] };
+  const maxAutoSends = opts.maxAutoSends ?? 5;
+  const closed = opts.dryRun ? { replied: 0, expired: 0, recovered: 0 } : await closeStaleFollowups(supabase);
+  const result = {
+    closed,
+    created: 0,
+    autoSent: 0,
+    skipped: 0,
+    errors: [] as string[],
+    previews: [] as Awaited<ReturnType<typeof runFollowupScan>>['previews'],
+  };
   if (isNightNow() && !opts.dryRun) return result;
 
-  const { data: cands, error } = await supabase.rpc('chat_followup_candidates');
+  const [{ settings }, { data: cands, error }, todayAiCalls] = await Promise.all([
+    loadChatbotSettingsAndRules(supabase),
+    supabase.rpc('chat_followup_candidates', { min_age: '02:00:00', max_age: '24:00:00' }),
+    opts.dryRun ? Promise.resolve(0) : countTodayAiCalls(supabase).catch(() => 0),
+  ]);
   if (error) throw error;
+  const remainingAiBudget = opts.dryRun ? maxDrafts : Math.max(0, settings.maxDailyAiCalls - todayAiCalls);
   const candidates = ((cands ?? []) as Candidate[]).sort((a, b) => a.last_customer_at.localeCompare(b.last_customer_at));
-  if (!candidates.length) return result;
 
-  const { data: existingRows } = await supabase
-    .from('chat_followups')
-    .select('id, customer_psid, customer_last_at, stage, status')
-    .in('customer_psid', candidates.map((c) => c.customer_psid))
-    .gte('customer_last_at', new Date(Date.now() - WINDOW_MS - 3600_000).toISOString());
-  const existing = (existingRows ?? []) as ExistingRow[];
-  const salesPeople = (await people(supabase)).filter((p) => p.roles.some((r) => r.toLowerCase() === 'sales'));
+  if (candidates.length && remainingAiBudget > 0) {
+    const { data: existingRows } = await supabase
+      .from('chat_followups')
+      .select('id, customer_psid, customer_last_at, stage, status, due_at, sent_at')
+      .in('customer_psid', candidates.map((c) => c.customer_psid))
+      .gte('customer_last_at', new Date(Date.now() - WINDOW_MS - 3600_000).toISOString());
+    const existing = (existingRows ?? []) as ExistingRow[];
+    const salesPeople = (await people(supabase)).filter((p) => p.roles.some((r) => r.toLowerCase() === 'sales'));
 
-  for (const c of candidates) {
-    if (result.created >= maxDrafts || Date.now() > deadline) break;
-    const lastMs = new Date(c.last_customer_at).getTime();
-    const rows = existing.filter((r) => r.customer_psid === c.customer_psid && new Date(r.customer_last_at).getTime() === lastMs);
-    if (rows.some((r) => ['skipped', 'not_needed', 'ordered', 'replied'].includes(r.status))) continue;
-    const s1 = rows.find((r) => r.stage === 1);
-    const stage: ChatFollowupStage | null = !s1 ? 1 : rows.some((r) => r.stage === 2) ? null : 2;
-    if (!stage) continue;
-    let due = followupDueAt(stage, lastMs);
-    let useStage = stage;
-    if (stage === 1 && due == null) {
-      useStage = 2; // the 3-hour slot fell in the night and couldn't fit; the next-day nudge may
-      due = followupDueAt(2, lastMs);
-    }
-    if (due == null || (due > Date.now() && !opts.dryRun)) continue;
+    for (const c of candidates) {
+      if (result.created >= Math.min(maxDrafts, remainingAiBudget) || Date.now() > deadline) break;
+      const lastMs = new Date(c.last_customer_at).getTime();
+      const rows = existing.filter((r) => r.customer_psid === c.customer_psid && new Date(r.customer_last_at).getTime() === lastMs);
 
-    const base = {
-      customer_psid: c.customer_psid,
-      customer_name: c.customer_name,
-      stage: useStage,
-      customer_last_at: c.last_customer_at,
-      window_closes_at: new Date(lastMs + WINDOW_MS).toISOString(),
-      due_at: new Date(due).toISOString(),
-    };
-    const skip = async () => {
-      if (!opts.dryRun) await supabase.from('chat_followups').upsert({ ...base, status: 'skipped' }, { onConflict: 'customer_psid,customer_last_at,stage', ignoreDuplicates: true });
-      result.skipped++;
-    };
-
-    try {
-      const { data: logs } = await supabase
-        .from('conversation_logs')
-        .select('id, sender_type, message_text, created_at, metadata')
-        .eq('customer_psid', c.customer_psid)
-        .lte('created_at', new Date(Date.now()).toISOString())
-        .order('created_at', { ascending: false })
-        .limit(45);
-      const chron = ((logs ?? []) as ThreadLogRow[]).reverse();
-      const windowStart = lastMs - WINDOW_MS;
-      const customerMsgs = chron
-        .filter((l) => l.sender_type === 'customer' && !isMetaSystemOrNoise(l.message_text) && new Date(l.created_at).getTime() >= windowStart)
-        .map((l) => String(l.message_text));
-      const pageMsgs = chron
-        .filter((l) => l.sender_type !== 'customer' && !isMetaSystemOrNoise(l.message_text) && new Date(l.created_at).getTime() >= windowStart)
-        .map((l) => String(l.message_text));
-      const reason = followupReason(customerMsgs, pageMsgs);
-      if (!reason || (await orderedSince(supabase, c.customer_psid, new Date(windowStart).toISOString()))) {
-        await skip();
-        continue;
-      }
-      const cls = classifyMetaThread(chron);
-      const transcript = earlierTranscriptText(cls.cleanTranscript, null, { maxLines: 20, maxChars: 3000 });
-      const customerText = customerMsgs.slice(-4).join('\n');
-      let draft: string;
       try {
-        draft = await writeFollowupDraft(supabase, { psid: c.customer_psid, stage: useStage, reason, transcript, customerText });
-      } catch (e) {
-        if (String(e).includes('overdue lay-away')) {
-          await skip();
+        const { data: logs } = await supabase
+          .from('conversation_logs')
+          .select('id, sender_type, message_text, created_at, metadata')
+          .eq('customer_psid', c.customer_psid)
+          .lte('created_at', new Date().toISOString())
+          .order('created_at', { ascending: false })
+          .limit(45);
+        const chron = ((logs ?? []) as ThreadLogRow[]).reverse();
+        const windowStart = lastMs - WINDOW_MS;
+        const customerMsgs = chron
+          .filter((l) => l.sender_type === 'customer' && !isMetaSystemOrNoise(l.message_text) && new Date(l.created_at).getTime() >= windowStart)
+          .map((l) => String(l.message_text));
+        const pageMsgs = chron
+          .filter((l) => l.sender_type !== 'customer' && !isMetaSystemOrNoise(l.message_text) && new Date(l.created_at).getTime() >= windowStart)
+          .map((l) => String(l.message_text));
+        const reason = followupReason(customerMsgs, pageMsgs);
+        const nextStage = reason ? nextFollowupStage(rows, reason, settings.followupStage3Enabled) : null;
+        if (!reason || !nextStage) continue;
+
+        let useStage = nextStage.stage;
+        let due = followupDueAt(useStage, lastMs, { reason, prevStageAtMs: nextStage.prevStageAtMs });
+        if (useStage === 1 && due == null) {
+          useStage = 2;
+          due = followupDueAt(2, lastMs, { reason });
+        }
+        if (due == null || (due > Date.now() && !opts.dryRun)) continue;
+
+        const base = {
+          customer_psid: c.customer_psid,
+          customer_name: c.customer_name,
+          stage: useStage,
+          customer_last_at: c.last_customer_at,
+          window_closes_at: new Date(lastMs + WINDOW_MS).toISOString(),
+          due_at: new Date(due).toISOString(),
+        };
+        if (await orderedSince(supabase, c.customer_psid, new Date(lastMs - 2 * 3600_000).toISOString())) {
+          if (!opts.dryRun) {
+            await supabase.from('chat_followups').upsert({ ...base, status: 'skipped' }, { onConflict: 'customer_psid,customer_last_at,stage', ignoreDuplicates: true });
+          }
+          result.skipped++;
           continue;
         }
-        throw e;
-      }
-      // CRM customer owner ALWAYS wins; fall back to Meta assignee only when unassigned.
-      const { data: custOwner } = await supabase
-        .from('customers')
-        .select('id, assigned_agent_id, assigned_agent_name')
-        .eq('psid', c.customer_psid)
-        .maybeSingle();
-      const metaAgent = await latestMetaAssignee(supabase, c.customer_psid);
-      let agent = null as (typeof salesPeople)[number] | null;
-      let assignedIds: string[] = [];
-      let assignedName: string | null = null;
 
-      if (custOwner?.assigned_agent_id) {
-        agent = salesPeople.find((p) => p.ids.includes(String(custOwner.assigned_agent_id))) ?? null;
-        assignedIds = agent ? agent.ids : [String(custOwner.assigned_agent_id)];
-        assignedName = agent?.name ?? (custOwner.assigned_agent_name ? String(custOwner.assigned_agent_name) : null);
-      } else {
-        agent = matchMetaAgent(metaAgent, salesPeople);
-        assignedIds = agent?.ids ?? [];
-        assignedName = agent?.name ?? null;
-        if (!opts.dryRun && custOwner?.id && agent) {
-          await supabase
-            .from('customers')
-            .update({
-              assigned_agent_id: agent.ids[0],
-              assigned_agent_name: agent.name,
-              assigned_source: 'meta_auto',
-              assigned_at: new Date().toISOString(),
-            })
-            .eq('id', custOwner.id)
-            .is('assigned_agent_id', null);
+        const cls = classifyMetaThread(chron);
+        const transcript = earlierTranscriptText(cls.cleanTranscript, null, { maxLines: 20, maxChars: 3000 });
+        const customerText = customerMsgs.slice(-4).join('\n');
+        const recRes = useStage === 2
+          ? await pickTailoredFollowupProduct(supabase, { psid: c.customer_psid, reason, customerText, transcript }).catch(() => null)
+          : null;
+        const recProduct = recRes?.product ?? null;
+        const willAttachPhoto = Boolean(settings.followupIncludeProductPhoto && recProduct?.imageUrl);
+
+        let draft: string;
+        try {
+          draft = await writeFollowupDraft(supabase, {
+            psid: c.customer_psid,
+            stage: useStage,
+            reason,
+            transcript,
+            customerText,
+            recommendedProduct: recProduct,
+            preloadedContext: recRes?.context,
+            willAttachPhoto,
+          });
+        } catch (e) {
+          if (String(e).includes('overdue lay-away')) {
+            if (!opts.dryRun) {
+              await supabase.from('chat_followups').upsert({ ...base, status: 'skipped' }, { onConflict: 'customer_psid,customer_last_at,stage', ignoreDuplicates: true });
+            }
+            result.skipped++;
+            continue;
+          }
+          throw e;
         }
-      }
 
-      if (opts.dryRun) {
-        result.previews.push({ name: c.customer_name, stage: useStage, reason, customerSaid: customerText, draft, metaAgent, assignedTo: assignedName });
+        const { data: custOwner } = await supabase
+          .from('customers')
+          .select('id, assigned_agent_id, assigned_agent_name')
+          .eq('psid', c.customer_psid)
+          .maybeSingle();
+        const metaAgent = await latestMetaAssignee(supabase, c.customer_psid);
+        let agent = null as (typeof salesPeople)[number] | null;
+        let assignedIds: string[] = [];
+        let assignedName: string | null = null;
+
+        if (custOwner?.assigned_agent_id) {
+          agent = salesPeople.find((p) => p.ids.includes(String(custOwner.assigned_agent_id))) ?? null;
+          assignedIds = agent ? agent.ids : [String(custOwner.assigned_agent_id)];
+          assignedName = agent?.name ?? (custOwner.assigned_agent_name ? String(custOwner.assigned_agent_name) : null);
+        } else {
+          agent = matchMetaAgent(metaAgent, salesPeople);
+          assignedIds = agent?.ids ?? [];
+          assignedName = agent?.name ?? null;
+          if (!opts.dryRun && custOwner?.id && agent) {
+            await supabase
+              .from('customers')
+              .update({
+                assigned_agent_id: agent.ids[0],
+                assigned_agent_name: agent.name,
+                assigned_source: 'meta_auto',
+                assigned_at: new Date().toISOString(),
+              })
+              .eq('id', custOwner.id)
+              .is('assigned_agent_id', null);
+          }
+        }
+
+        if (opts.dryRun) {
+          result.previews.push({
+            name: c.customer_name,
+            stage: useStage,
+            reason,
+            customerSaid: customerText,
+            draft,
+            recommendedProduct: recProduct?.name ?? null,
+            metaAgent,
+            assignedTo: assignedName,
+          });
+          result.created++;
+          continue;
+        }
+
+        const prevOpen = rows.find((r) => r.stage === useStage - 1 && r.status === 'open');
+        if (prevOpen) {
+          await supabase.from('chat_followups').update({ status: 'expired' }).eq('id', prevOpen.id);
+        }
+
+        const { error: insErr } = await supabase.from('chat_followups').upsert(
+          {
+            ...base,
+            meta_agent_name: metaAgent,
+            assigned_user_ids: assignedIds,
+            reason,
+            customer_said: customerText.slice(0, 600),
+            draft,
+            recommended_product_id: recProduct?.productId ?? null,
+            recommended_product_name: recProduct?.name ?? null,
+            recommended_product_price: recProduct?.price ?? null,
+            recommended_image_url: recProduct?.imageUrl ?? null,
+            recommendation_angle: recProduct?.angle ?? null,
+            status: 'open',
+          },
+          { onConflict: 'customer_psid,customer_last_at,stage', ignoreDuplicates: true }
+        );
+        if (insErr) throw insErr;
         result.created++;
-        continue;
+      } catch (e) {
+        result.errors.push(`${c.customer_psid.slice(-4)}: ${e instanceof Error ? e.message : String(e)}`);
       }
-      if (useStage === 2 && s1?.status === 'open') {
-        await supabase.from('chat_followups').update({ status: 'expired' }).eq('id', s1.id);
-      }
-      const { error: insErr } = await supabase.from('chat_followups').upsert(
-        {
-          ...base,
-          meta_agent_name: metaAgent,
-          assigned_user_ids: assignedIds,
-          reason,
-          customer_said: customerText.slice(0, 600),
-          draft,
-          status: 'open',
-        },
-        { onConflict: 'customer_psid,customer_last_at,stage', ignoreDuplicates: true }
-      );
-      if (insErr) throw insErr;
-      result.created++;
-    } catch (e) {
-      result.errors.push(`${c.customer_psid.slice(-4)}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
+
+  // Controlled Pancake Auto-Send (only when BOTH Master Auto-Send & Follow-Up Auto-Send are ON)
+  if (!opts.dryRun && settings.autoSendEnabled && settings.followupAutoSendEnabled && Date.now() < deadline - 3_000) {
+    const nowIso = new Date().toISOString();
+    const sendableCutoffIso = new Date(Date.now() + 30 * 60_000).toISOString();
+    const { data: dueOpen } = await supabase
+      .from('chat_followups')
+      .select('id')
+      .eq('status', 'open')
+      .is('delivery_error', null)
+      .lte('due_at', nowIso)
+      .gt('window_closes_at', sendableCutoffIso)
+      .order('due_at', { ascending: true })
+      .limit(maxAutoSends);
+    for (const row of dueOpen ?? []) {
+      if (Date.now() > deadline - 1_500) break;
+      const sendRes = await sendFollowupViaPancake(supabase, {
+        followupId: String(row.id),
+        isAuto: true,
+        includePhoto: settings.followupIncludeProductPhoto,
+      }).catch((e) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }));
+      if (sendRes.ok) result.autoSent++;
+      else if (sendRes.error && !('skippedReason' in sendRes && sendRes.skippedReason)) {
+        result.errors.push(`auto-send: ${sendRes.error}`);
+      }
+    }
+  }
+
   return result;
 }

@@ -20,12 +20,26 @@ export function startOfTodayPhtIso(): string {
   return new Date(`${y}-${m}-${d}T00:00:00+08:00`).toISOString();
 }
 
+export async function countTodayAiCalls(supabase: SupabaseClient): Promise<number> {
+  const todayIso = startOfTodayPhtIso();
+  const [repliesRes, commentsRes, followupsRes] = await Promise.all([
+    supabase.from('chatbot_replies').select('id', { count: 'exact', head: true }).gte('created_at', todayIso),
+    supabase.from('pancake_post_comments').select('id', { count: 'exact', head: true }).gte('ai_generated_at', todayIso),
+    supabase
+      .from('chat_followups')
+      .select('id', { count: 'exact', head: true })
+      .gte('created_at', todayIso)
+      .neq('draft', ''),
+  ]);
+  return Number(repliesRes.count || 0) + Number(commentsRes.count || 0) + Number(followupsRes.count || 0);
+}
+
 export async function getChatbotDashboardData(supabase: SupabaseClient): Promise<ChatbotDashboardData> {
-  const [{ settings, rules }, repliesRes, statsRes, todayRes] = await Promise.all([
+  const [{ settings, rules }, repliesRes, statsRes, todayAiCallCount] = await Promise.all([
     loadChatbotSettingsAndRules(supabase),
     supabase.from('chatbot_replies').select('*').order('created_at', { ascending: false }).limit(80),
     supabase.from('chatbot_replies').select('topic, verdict').not('verdict', 'is', null).limit(2000),
-    supabase.from('chatbot_replies').select('id', { count: 'exact', head: true }).gte('created_at', startOfTodayPhtIso()),
+    countTodayAiCalls(supabase),
   ]);
   if (repliesRes.error) throw repliesRes.error;
 
@@ -59,7 +73,7 @@ export async function getChatbotDashboardData(supabase: SupabaseClient): Promise
     rules,
     replies: (repliesRes.data || []).map((r) => mapReplyRow(r as Record<string, unknown>)),
     accuracyByTopic,
-    todayAiCallCount: Number(todayRes.count || 0),
+    todayAiCallCount,
     deliveryStatus: getMessengerDeliveryStatus(),
   };
 }

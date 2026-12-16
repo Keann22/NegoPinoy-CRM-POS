@@ -151,17 +151,23 @@ export function MessengerAiAccuracyPanel({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void onUpdateRule(rule.actionType, { enabled: !rule.enabled })}
-                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${
-                        rule.enabled
-                          ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
-                          : 'bg-muted text-muted-foreground border-border'
-                      }`}
-                    >
-                      {rule.enabled ? 'Scanner ON' : 'Scanner OFF'}
-                    </button>
+                    {rule.actionType === 'chatbot_escalation' ? (
+                      <span className="px-2.5 py-1 rounded-lg border border-indigo-500/25 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold">
+                        From Chatbot
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void onUpdateRule(rule.actionType, { enabled: !rule.enabled })}
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${
+                          rule.enabled
+                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
+                            : 'bg-muted text-muted-foreground border-border'
+                        }`}
+                      >
+                        {rule.enabled ? 'Scanner ON' : 'Scanner OFF'}
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -193,12 +199,19 @@ export function MessengerAiAccuracyPanel({
                     </button>
 
                     {(() => {
+                      const isEscalation = rule.actionType === 'chatbot_escalation';
                       const formOnlyRule = ['payment_proof', 'order_cancel', 'order_edit_items', 'order_create'].includes(rule.actionType);
                       return (
                         <button
                           type="button"
-                          disabled={rule.phase > 1 || formOnlyRule}
-                          title={formOnlyRule ? 'Always opens the real CRM form — never auto-applied.' : undefined}
+                          disabled={rule.phase > 1 || formOnlyRule || isEscalation}
+                          title={
+                            isEscalation
+                              ? 'Always opens an inline reply box — never auto-applied.'
+                              : formOnlyRule
+                                ? 'Always opens the real CRM form — never auto-applied.'
+                                : undefined
+                          }
                           onClick={() =>
                             void onUpdateRule(rule.actionType, {
                               mode: rule.mode === 'stage_confirm' ? 'auto_apply' : 'stage_confirm',
@@ -206,12 +219,12 @@ export function MessengerAiAccuracyPanel({
                           }
                           className="px-2.5 py-1 rounded-lg border border-border bg-background hover:bg-muted text-[11px] font-semibold disabled:opacity-40"
                         >
-                          {formOnlyRule ? 'Form only' : rule.mode === 'auto_apply' ? 'Auto-Apply' : 'Approval First'}
+                          {isEscalation ? 'Reply only' : formOnlyRule ? 'Form only' : rule.mode === 'auto_apply' ? 'Auto-Apply' : 'Approval First'}
                         </button>
                       );
                     })()}
 
-                    {rule.actionType !== 'payment_proof' && rule.actionType !== 'bus_shipping_request' && (
+                    {rule.actionType !== 'payment_proof' && rule.actionType !== 'bus_shipping_request' && rule.actionType !== 'chatbot_escalation' && (
                       <button
                         type="button"
                         title="Card Guard: close a card at once when the checker says the customer only asked or is still deciding. Off = the card only gets a label."

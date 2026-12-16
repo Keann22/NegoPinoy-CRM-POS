@@ -2,8 +2,11 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { acquireScanLease, releaseScanLease } from '@/lib/services/chatbot/chatbot-auto-scan';
 import { scanTransferredInquiries } from '@/lib/services/chatbot/chatbot-burst-worker';
+import { scanAndProcessPancakeComments } from '@/lib/services/chatbot/chatbot-comment-reply-service';
 import { loadChatbotSettingsAndRules } from '@/lib/services/chatbot/chatbot-settings-service';
+import { syncRecentPancakeComments } from '@/lib/services/pancake/pancake-comment-sync-service';
 import { runThrottledHandoverWatchScan } from '@/lib/services/chatbot/handover-watch-service';
+import { runThrottledFollowupScan } from '@/lib/services/chatbot/chat-followup-service';
 import { verifyPancakeWebhookSecret } from '@/lib/services/pancake/pancake-webhook-parser';
 
 export const dynamic = 'force-dynamic';
@@ -52,12 +55,43 @@ export async function GET(req: Request) {
     }
 
     try {
+      const deadlineMs = Date.now() + 50_000;
       const result = await scanTransferredInquiries(supabase, {
         maxThreads: Math.min(15, Math.max(1, Number(params.get('max')) || 8)),
         lookbackHours: Math.min(168, Math.max(1, Number(params.get('hours')) || 48)),
-        timeBudgetMs: 42_000,
+        timeBudgetMs: 32_000,
       });
-      await runThrottledHandoverWatchScan(supabase).catch(() => undefined);
+      if (settings.commentAiEnabled && Date.now() < deadlineMs - 4_000) {
+        await syncRecentPancakeComments(supabase, {
+          limit: 15,
+          maxAgeHours: 24,
+          deadlineMs,
+        }).catch((err) => {
+          console.warn('[CronChatbotScan] comment sync failed:', err);
+          return undefined;
+        });
+        if (Date.now() < deadlineMs - 3_000) {
+          await scanAndProcessPancakeComments(supabase, {
+            maxComments: 5,
+            maxAgeHours: 24,
+            deadlineMs,
+          }).catch((err) => {
+            console.warn('[CronChatbotScan] comment AI failed:', err);
+            return undefined;
+          });
+        }
+      }
+      await runThrottledHandoverWatchScan(supabase).catch((err) => {
+        console.warn('[CronChatbotScan] handover watch failed:', err);
+        return undefined;
+      });
+      if (Date.now() < deadlineMs - 5_000) {
+        const remainingMs = Math.max(5_000, deadlineMs - Date.now() - 2_000);
+        await runThrottledFollowupScan(supabase, { timeBudgetMs: remainingMs }).catch((err) => {
+          console.warn('[CronChatbotScan] follow-up scan failed:', err);
+          return undefined;
+        });
+      }
 
       await supabase
         .from('chatbot_settings')

@@ -3,7 +3,14 @@
 import React, { useState } from 'react';
 import { useToast } from '@/hooks/use-toast';
 import type { ReviewActionInput } from '@/hooks/useMessengerAiActions';
-import type { CopilotActionPayload, CopilotCardAudience, MessengerAiAction, MessengerAiErrorCategory } from '@/types';
+import type {
+  CopilotActionPayload,
+  CopilotCardAudience,
+  HandledReason,
+  MessengerAiAction,
+  MessengerAiErrorCategory,
+} from '@/types';
+import { HANDLED_REASONS } from '@/types';
 import { copyReplyToastAction } from './copy-reply-toast-action';
 import { CopilotNewOrderLauncher } from './copilot-new-order-launcher';
 import { MessengerAiEditDialog } from './messenger-ai-edit-dialog';
@@ -61,6 +68,21 @@ export function useCopilotReviewHandlers({
     }
   };
 
+  const handleCloseAsHandled = async (
+    action: MessengerAiAction,
+    reason: HandledReason,
+    opts?: { silent?: boolean }
+  ) => {
+    try {
+      await onReview({ actionId: action.id, verdict: 'correct', handledReason: reason });
+      if (!opts?.silent) {
+        toast({ title: `Closed — ${HANDLED_REASONS[reason]}` });
+      }
+    } catch (err) {
+      fail('Could not close card', err);
+    }
+  };
+
   const dialogs = (
     <>
       <MessengerAiEditDialog
@@ -108,6 +130,8 @@ export function useCopilotReviewHandlers({
     onEdit: (p: CopilotActionPayload) => setEditing({ action: a, payload: p }),
     onReject: () => setRejecting(a),
     onMarkDoneRight: () => void handleMarkDoneRight(a),
+    onCloseAsHandled: (reason: HandledReason, opts?: { silent?: boolean }) =>
+      handleCloseAsHandled(a, reason, opts),
     onCreateNewOrder: () => setNewOrderAction(a),
   });
 

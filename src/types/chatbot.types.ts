@@ -91,6 +91,20 @@ export interface ChatbotSettings {
   maxQuestionsPerTurn: number;
   probingPlaybooks: ProbingPlaybook[];
   exampleDialogues: PersonaExampleDialogue[];
+  escalationHandoffSendEnabled: boolean;
+  escalationHandoffMessage: string;
+  escalationTelegramEnabled: boolean;
+  escalateDraftOnlyTopics: boolean;
+  commentAiEnabled: boolean;
+  commentAutoReplyPublic: boolean;
+  commentAutoSendPm: boolean;
+  commentMinConfidence: number;
+  followupAutoSendEnabled: boolean;
+  followupStage3Enabled: boolean;
+  followupIncludeProductPhoto: boolean;
+  shopLinksEnabled: boolean;
+  shopAutoCreateSukiCod: boolean;
+  shopBaseUrl: string | null;
   updatedAt: string;
   updatedByName: string | null;
 }
@@ -201,6 +215,17 @@ export interface ChatbotSession {
   updatedAt: string;
 }
 
+export interface ChatbotHandoffMeta {
+  channel?: 'pancake' | 'meta' | null;
+  messageId?: string | null;
+  holdingReplySent?: boolean;
+  copilotActionId?: string | null;
+  handoverWatchRecorded?: boolean;
+  telegramSent?: boolean;
+  pausedUntil?: string | null;
+  error?: string | null;
+}
+
 export interface ChatbotReply {
   id: string;
   psid: string;
@@ -233,6 +258,8 @@ export interface ChatbotReply {
   reviewedAt: string | null;
   deliveryError: string | null;
   fbMid: string | null;
+  handoffSentAt?: string | null;
+  handoffMeta?: ChatbotHandoffMeta | null;
   createdAt: string;
 }
 

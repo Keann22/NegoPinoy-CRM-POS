@@ -1,8 +1,8 @@
 'use client';
 
 import React from 'react';
-import { Search, Bot, User, MessageCircle, Star, Sparkles } from 'lucide-react';
-import type { ChatThread } from '@/types';
+import { Search, Bot, User, MessageCircle, Sparkles, Megaphone, MessageSquareText } from 'lucide-react';
+import type { ChatThread, ChatThreadPancakeBadge } from '@/types';
 import type { ChatFilterTab } from '@/hooks/useChat';
 
 interface ChatSidebarProps {
@@ -15,6 +15,7 @@ interface ChatSidebarProps {
   onFilterChange: (tab: ChatFilterTab) => void;
   loading: boolean;
   isRealtimeActive: boolean;
+  pancakeBadges?: Record<string, ChatThreadPancakeBadge>;
 }
 
 export function getPsidColor(psid: string) {
@@ -50,6 +51,7 @@ export function ChatSidebar({
   onFilterChange,
   loading,
   isRealtimeActive,
+  pancakeBadges = {},
 }: ChatSidebarProps) {
   return (
     <div className="w-80 md:w-88 border-r border-border flex flex-col bg-card/60 shrink-0 h-full">
@@ -187,6 +189,23 @@ export function ChatSidebar({
                     {thread.unread && (
                       <span className="text-[9px] font-bold px-1.5 py-0.2 bg-amber-500 text-white rounded-full">
                         NEW
+                      </span>
+                    )}
+
+                    {pancakeBadges[thread.psid]?.fromAd && (
+                      <span
+                        title={pancakeBadges[thread.psid]?.adCampaignName || 'From Facebook Ad'}
+                        className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/20"
+                      >
+                        <Megaphone className="w-2.5 h-2.5" />
+                        Ad
+                      </span>
+                    )}
+
+                    {(pancakeBadges[thread.psid]?.commentCount ?? 0) > 0 && (
+                      <span className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.2 rounded bg-blue-500/15 text-blue-700 dark:text-blue-300">
+                        <MessageSquareText className="w-2.5 h-2.5" />
+                        {pancakeBadges[thread.psid]?.commentCount}
                       </span>
                     )}
                   </div>

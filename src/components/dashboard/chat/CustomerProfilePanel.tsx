@@ -16,11 +16,13 @@ import { ChatAvatar } from './ChatSidebar';
 import { CustomerMatchBanner, LinkCustomerAccountDialog } from './CustomerMatchBanner';
 import { CustomerInfoTab } from './CustomerInfoTab';
 import { CustomerOrdersTab } from './CustomerOrdersTab';
+import { CustomerActivityTab } from './CustomerActivityTab';
 import { AddCustomerDialog } from '@/components/dashboard/add-customer-dialog';
 import { CustomerOwnerBadge } from '@/components/dashboard/customers/CustomerOwnerControls';
 import type {
   CustomerDossier,
   CustomerOrderSummary,
+  CustomerPancakeContext,
   MatchedCustomerCandidate,
 } from '@/types';
 
@@ -41,6 +43,10 @@ interface CustomerProfilePanelProps {
   onReloadDossier?: () => void;
   onCreateOrder?: () => void;
   onUseDraft?: (text: string) => void;
+  pancakeContext?: CustomerPancakeContext | null;
+  loadingPancakeContext?: boolean;
+  onRefreshPancakeContext?: () => void;
+  onOpenComment?: (commentId: string) => void;
 }
 
 export function CustomerProfilePanel({
@@ -60,8 +66,12 @@ export function CustomerProfilePanel({
   onReloadDossier,
   onCreateOrder,
   onUseDraft,
+  pancakeContext = null,
+  loadingPancakeContext = false,
+  onRefreshPancakeContext,
+  onOpenComment,
 }: CustomerProfilePanelProps) {
-  const [activeTab, setActiveTab] = useState<'profile' | 'orders'>('profile');
+  const [activeTab, setActiveTab] = useState<'profile' | 'orders' | 'activity'>('profile');
   const [isEditingName, setIsEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
@@ -274,6 +284,17 @@ export function CustomerProfilePanel({
             <Package className="w-3 h-3" />
             <span>Orders ({orders.length})</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('activity')}
+            className={`flex-1 py-1 rounded-lg transition-all ${
+              activeTab === 'activity'
+                ? 'bg-background text-foreground shadow-xs'
+                : 'hover:text-foreground'
+            }`}
+          >
+            Activity{(pancakeContext?.fromAd || (pancakeContext?.commentCount ?? 0) > 0) ? ' •' : ''}
+          </button>
         </div>
       </div>
 
@@ -306,11 +327,21 @@ export function CustomerProfilePanel({
                 onSaveNotes={onSaveNotes}
                 onUseDraft={onUseDraft}
               />
-            ) : (
+            ) : activeTab === 'orders' ? (
               <CustomerOrdersTab
                 customerName={name}
+                customerId={customerDetail?.id ?? null}
+                psid={psid}
                 orders={orders}
                 onCreateOrder={onCreateOrder}
+                onApprovedShopOrder={onReloadDossier}
+              />
+            ) : (
+              <CustomerActivityTab
+                context={pancakeContext}
+                loading={loadingPancakeContext}
+                onRefresh={() => onRefreshPancakeContext?.()}
+                onOpenComment={onOpenComment}
               />
             )}
           </>

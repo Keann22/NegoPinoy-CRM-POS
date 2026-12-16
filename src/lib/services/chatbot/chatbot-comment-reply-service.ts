@@ -1,0 +1,267 @@
+/**
+ * AI Comment Responder: generates Public Comment + Private PM drafts for `pancake_post_comments`,
+ * enforcing daily AI caps, overdue-installment rules, and recency cutoffs.
+ */
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type {
+  ChatbotSettings,
+  PancakeCommentIntent,
+  PancakePostCommentRecord,
+  PancakePostCommentStatus,
+} from '@/types';
+import { callColabChatJson, isColabLlmEnabled } from '@/lib/ai/colab-llm';
+import { mapCommentDbRow } from '@/lib/services/pancake/pancake-ad-context-service';
+import { buildCommentReplyPrompt } from './chatbot-comment-prompt';
+import {
+  adjustPublicReplyWithoutPm,
+  sendCommentReplies,
+  shouldAutoSendCommentPm,
+  shouldAutoSendCommentPublic,
+} from './chatbot-comment-dispatch';
+import { loadCustomerContext } from './chatbot-customer-context';
+import { countTodayAiCalls } from './chatbot-dashboard-service';
+import { searchVerifiedFaqs } from './chatbot-knowledge-service';
+import { loadInlineImageFromUrl } from './chatbot-photo-guard';
+import { toMessengerText } from './chatbot-reply-engine';
+import { searchProductsForInquiry } from './chatbot-retrieval-service';
+import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
+
+export {
+  adjustPublicReplyWithoutPm,
+  sendCommentReplies,
+  shouldAutoSendCommentPm,
+  shouldAutoSendCommentPublic,
+};
+
+export const COMMENT_AI_MAX_AGE_HOURS = 24;
+const SEVEN_DAYS_MS = 7 * 86400_000;
+const VALID_INTENTS = new Set<PancakeCommentIntent>([
+  'price_inquiry',
+  'buy_intent',
+  'general_question',
+  'praise_or_tag',
+  'complaint_or_complex',
+  'non_product_banter',
+]);
+
+async function callCommentAiJson(promptText: string, postImageUrl: string | null): Promise<string | null> {
+  const inlineImg = postImageUrl ? await loadInlineImageFromUrl(postImageUrl, 6000) : null;
+  if (isColabLlmEnabled()) {
+    return callColabChatJson({
+      promptText,
+      inlineImageBase64: inlineImg?.data,
+      temperature: 0.2,
+      maxTokens: 1024,
+    });
+  }
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) throw new Error('GEMINI_API_KEY is not configured.');
+  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const parts: Array<Record<string, unknown>> = [{ text: promptText }];
+  if (inlineImg) {
+    parts.push({ text: '--- POST PHOTO ---' });
+    parts.push({ inline_data: { mime_type: inlineImg.mimeType, data: inlineImg.data } });
+  }
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts }],
+        generationConfig: {
+          temperature: 0.2,
+          responseMimeType: 'application/json',
+          maxOutputTokens: 1024,
+          thinkingConfig: { thinkingBudget: 0 },
+        },
+      }),
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Gemini comment AI failed (${res.status}): ${errText.slice(0, 150)}`);
+  }
+  const json = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+  return json?.candidates?.[0]?.content?.parts?.[0]?.text ?? null;
+}
+
+/** Generates & persists AI Public Comment + Private PM drafts for a `pancake_post_comments` row. */
+export async function generateCommentReplyDraft(
+  supabase: SupabaseClient,
+  commentId: string,
+  opts: { settings?: ChatbotSettings; forceRegenerate?: boolean } = {}
+): Promise<PancakePostCommentRecord> {
+  const { data: raw, error } = await supabase
+    .from('pancake_post_comments')
+    .select('*')
+    .eq('id', commentId)
+    .single();
+  if (error || !raw) throw new Error(error?.message || 'Comment not found');
+  const comment = mapCommentDbRow(raw as Record<string, unknown>);
+
+  if (comment.aiGeneratedAt && !opts.forceRegenerate) {
+    return comment;
+  }
+
+  const settings = opts.settings ?? (await loadChatbotSettingsAndRules(supabase)).settings;
+  const searchQuery = [comment.commentText, comment.postCaption?.slice(0, 400) || '', comment.adCampaignName || '']
+    .filter(Boolean)
+    .join('\n');
+
+  const [matchedProducts, matchedFaqs, customer] = await Promise.all([
+    searchProductsForInquiry(supabase, searchQuery, { url: comment.postImageUrl }),
+    searchVerifiedFaqs(supabase, comment.commentText, 3),
+    loadCustomerContext(supabase, comment.customerPsid, null).catch(() => null),
+  ]);
+
+  const hasOverdueLayaway = Boolean(customer?.hasOverdueLayaway);
+  const canPrivateReply =
+    comment.canReplyPrivately && Date.now() - Date.parse(comment.commentedAt) <= SEVEN_DAYS_MS;
+
+  const customerSummary = customer
+    ? `${customer.fullName || 'Customer'} | Tier: ${customer.sukiTier || 'Standard'} | Orders: ${customer.orders.length}`
+    : null;
+
+  const promptText = buildCommentReplyPrompt({
+    settings,
+    comment,
+    matchedProducts,
+    matchedFaqs,
+    customerSummary,
+    hasOverdueLayaway,
+    canPrivateReply,
+  });
+
+  const rawAi = await callCommentAiJson(promptText, comment.postImageUrl);
+  let parsed: Record<string, unknown> = {};
+  if (rawAi) {
+    try {
+      parsed = JSON.parse(rawAi.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim()) as Record<string, unknown>;
+    } catch {
+      parsed = {};
+    }
+  }
+
+  const rawIntent = String(parsed.intent || 'general_question') as PancakeCommentIntent;
+  const intent: PancakeCommentIntent = VALID_INTENTS.has(rawIntent) ? rawIntent : 'general_question';
+  const confidence = Math.max(0, Math.min(1, Number(parsed.confidence ?? 0.55)));
+  const isNonProductBanter = intent === 'non_product_banter';
+  const shouldEscalate = Boolean(parsed.should_escalate) || !rawAi || hasOverdueLayaway || isNonProductBanter;
+  const shouldSendPm = !shouldEscalate && canPrivateReply && Boolean(parsed.should_send_pm);
+  const fallbackPublic = 'Hello po! Ipapasa po namin agad ang tanong ninyo sa aming sales team para ma-assist kayo. Salamat po!';
+  const rawPublicReply = typeof parsed.public_reply === 'string' ? parsed.public_reply.trim() : '';
+  let publicDraft = isNonProductBanter
+    ? toMessengerText(rawPublicReply)
+    : toMessengerText(rawPublicReply || fallbackPublic);
+  if (!shouldSendPm && !shouldEscalate && !canPrivateReply) {
+    publicDraft = adjustPublicReplyWithoutPm(publicDraft);
+  }
+  const pmDraft = shouldSendPm ? toMessengerText(String(parsed.pm_reply || '')) : '';
+
+  const nextStatus: PancakePostCommentStatus =
+    comment.publicReplySentAt || comment.pmReplySentAt
+      ? comment.status
+      : shouldEscalate
+      ? 'escalated'
+      : 'drafted';
+
+  const nowIso = new Date().toISOString();
+  const { data: updated, error: updErr } = await supabase
+    .from('pancake_post_comments')
+    .update({
+      ai_intent: intent,
+      ai_confidence: confidence,
+      ai_reasoning: parsed.ai_reasoning ? String(parsed.ai_reasoning).slice(0, 500) : null,
+      ai_should_escalate: shouldEscalate,
+      ai_should_send_pm: shouldSendPm,
+      ai_public_reply_draft: publicDraft || null,
+      ai_pm_reply_draft: pmDraft || null,
+      ai_generated_at: nowIso,
+      status: nextStatus,
+      updated_at: nowIso,
+    })
+    .eq('id', comment.id)
+    .select('*')
+    .single();
+
+  if (updErr) throw updErr;
+  return mapCommentDbRow(updated as Record<string, unknown>);
+}
+
+/** Generates draft for a single comment and auto-sends Public/PM only when all safety gates pass. */
+export async function processSingleCommentWithAi(
+  supabase: SupabaseClient,
+  commentId: string,
+  opts: { autoSendAllowed?: boolean; bypassDailyCap?: boolean; settings?: ChatbotSettings } = {}
+): Promise<PancakePostCommentRecord | null> {
+  const settings = opts.settings ?? (await loadChatbotSettingsAndRules(supabase)).settings;
+  if (!settings.commentAiEnabled) return null;
+
+  if (!opts.bypassDailyCap) {
+    const todayCalls = await countTodayAiCalls(supabase);
+    if (todayCalls >= settings.maxDailyAiCalls) return null;
+  }
+
+  let comment = await generateCommentReplyDraft(supabase, commentId, { settings });
+  const ageMs = Date.now() - Date.parse(comment.commentedAt);
+  const withinAutoAge = Number.isFinite(ageMs) && ageMs <= COMMENT_AI_MAX_AGE_HOURS * 3600_000;
+
+  if (opts.autoSendAllowed !== false && withinAutoAge) {
+    const sendPublic = shouldAutoSendCommentPublic(settings, comment);
+    const sendPm = shouldAutoSendCommentPm(settings, comment);
+    if (sendPublic || sendPm) {
+      const res = await sendCommentReplies(supabase, {
+        commentId: comment.id,
+        sendPublic,
+        sendPm,
+        actorName: 'Ate AI (Comment Bot)',
+        isBot: true,
+      });
+      comment = res.comment;
+    }
+  }
+  return comment;
+}
+
+/** Processes up to `maxComments` recent un-drafted comments (`status = 'new'`), respecting `maxDailyAiCalls`. */
+export async function scanAndProcessPancakeComments(
+  supabase: SupabaseClient,
+  opts: { maxComments?: number; autoSendAllowed?: boolean; maxAgeHours?: number; deadlineMs?: number } = {}
+): Promise<{ processed: number }> {
+  const { settings } = await loadChatbotSettingsAndRules(supabase);
+  if (!settings.commentAiEnabled) return { processed: 0 };
+
+  const todayCalls = await countTodayAiCalls(supabase);
+  const remainingBudget = Math.max(0, settings.maxDailyAiCalls - todayCalls);
+  if (remainingBudget <= 0) return { processed: 0 };
+
+  const maxAgeHours = opts.maxAgeHours ?? COMMENT_AI_MAX_AGE_HOURS;
+  const cutoffIso = new Date(Date.now() - maxAgeHours * 3600_000).toISOString();
+  const limit = Math.min(10, remainingBudget, Math.max(1, opts.maxComments ?? 5));
+
+  const { data } = await supabase
+    .from('pancake_post_comments')
+    .select('id')
+    .eq('status', 'new')
+    .is('ai_generated_at', null)
+    .gte('commented_at', cutoffIso)
+    .order('commented_at', { ascending: false })
+    .limit(limit);
+
+  let processed = 0;
+  for (const row of data || []) {
+    if (opts.deadlineMs && Date.now() >= opts.deadlineMs) break;
+    try {
+      await processSingleCommentWithAi(supabase, String(row.id), {
+        autoSendAllowed: opts.autoSendAllowed,
+        bypassDailyCap: true,
+        settings,
+      });
+      processed++;
+    } catch (err) {
+      console.warn('[CommentAI] process skipped:', err);
+    }
+  }
+  return { processed };
+}

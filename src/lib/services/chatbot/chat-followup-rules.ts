@@ -1,57 +1,140 @@
 import type { ChatFollowupReason, ChatFollowupStage } from '@/types/chat-followups.types';
 
 /**
- * When and for whom a follow-up is due (owner decisions, 2026-12-01):
- * - Facebook allows promo messages only within 24 h of the customer's LAST message.
- * - Two follow-ups after the customer goes quiet: ~3 h (gentle check-in) and ~21 h
- *   (last nudge before the window closes). Never between 9 PM and 8 AM (PHT).
- * - Only customers who showed buying interest; never complaints. No urgency in drafts.
+ * Option A 3-stage follow-up timing inside Facebook's 24-hour window:
+ * - Never between 9 PM and 8 AM (PHT).
+ * - Stage 1: ~2h (high-intent) / ~3h (standard) check-in.
+ * - Stage 2: ~10h (high-intent) / ~20h (standard) tailored product recommendation.
+ * - Stage 3: ~21.5h, HIGH-INTENT ONLY (ready/deciding/budget), >= 6h after Stage 2.
  */
 
 export const WINDOW_MS = 24 * 3600_000;
-const STAGE_DELAY_MS: Record<ChatFollowupStage, number> = { 1: 3 * 3600_000, 2: 21 * 3600_000 };
-/** A follow-up later than this before the window closes may not get sent in time. */
 const MIN_LEFT_MS = 45 * 60_000;
+const STAGE2_MIN_GAP_MS = 4 * 3600_000;
+const STAGE3_MIN_GAP_MS = 6 * 3600_000;
 const DAY_START_H = 8;
 const DAY_END_H = 21;
-const EVENING_SLOT_MIN = 20 * 60 + 30; // 8:30 PM: an early-morning last nudge moves back here
+const EVENING_SLOT_MIN = 20 * 60 + 30; // 8:30 PM PHT
+
+export const HIGH_INTENT_REASONS: ReadonlySet<ChatFollowupReason> = new Set(['ready', 'deciding', 'budget']);
+
+export function isHighIntentReason(reason: ChatFollowupReason | null | undefined): boolean {
+  return Boolean(reason && HIGH_INTENT_REASONS.has(reason));
+}
 
 const PHT_MS = 8 * 3600_000;
 const phtMinutesOfDay = (ms: number) => {
   const d = new Date(ms + PHT_MS);
   return d.getUTCHours() * 60 + d.getUTCMinutes();
 };
+
 /** UTC ms of hh:mm PHT on the PHT calendar day of `ms` (dayOffset days later). */
 function phtTimeOnDay(ms: number, minutes: number, dayOffset = 0): number {
   const d = new Date(ms + PHT_MS);
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + dayOffset) - PHT_MS + minutes * 60_000;
 }
+
 const isNight = (ms: number) => {
   const m = phtMinutesOfDay(ms);
   return m < DAY_START_H * 60 || m >= DAY_END_H * 60;
 };
 
+function nextMorningPht(ms: number): number {
+  return phtMinutesOfDay(ms) < DAY_START_H * 60
+    ? phtTimeOnDay(ms, DAY_START_H * 60)
+    : phtTimeOnDay(ms, DAY_START_H * 60, 1);
+}
+
+function eveningBeforePht(ms: number): number {
+  return phtMinutesOfDay(ms) >= DAY_END_H * 60
+    ? phtTimeOnDay(ms, EVENING_SLOT_MIN)
+    : phtTimeOnDay(ms, EVENING_SLOT_MIN, -1);
+}
+
+function stageDelayMs(stage: ChatFollowupStage, reason?: ChatFollowupReason): number {
+  const highIntent = isHighIntentReason(reason);
+  if (stage === 1) return (highIntent ? 2 : 3) * 3600_000;
+  if (stage === 2) return (highIntent ? 10 : 20) * 3600_000;
+  return 21.5 * 3600_000;
+}
+
 /**
- * When the stage is due, moved out of the night; null when it can't fit in the window.
- * Stage 1 moves forward to 8 AM. Stage 2 moves back to 8:30 PM the evening before
- * (if it's still well after stage 1), else forward to 8 AM.
+ * When `stage` is due, shifted out of 9 PM–8 AM PHT; null if it cannot fit safely
+ * inside the 24h window or violates minimum spacing after the previous stage.
  */
-export function followupDueAt(stage: ChatFollowupStage, customerLastMs: number): number | null {
+export function followupDueAt(
+  stage: ChatFollowupStage,
+  customerLastMs: number,
+  opts: { reason?: ChatFollowupReason; prevStageAtMs?: number | null } = {}
+): number | null {
+  if (stage === 3 && !isHighIntentReason(opts.reason)) return null;
+
   const closes = customerLastMs + WINDOW_MS;
-  let due = customerLastMs + STAGE_DELAY_MS[stage];
+  let due = customerLastMs + stageDelayMs(stage, opts.reason);
+
+  if (stage === 1) {
+    if (isNight(due)) due = nextMorningPht(due);
+    return closes - due >= MIN_LEFT_MS ? due : null;
+  }
+
+  if (stage === 2) {
+    const s1 = opts.prevStageAtMs ?? followupDueAt(1, customerLastMs, { reason: opts.reason });
+    const minStage2 = s1 != null ? s1 + STAGE2_MIN_GAP_MS : 0;
+    if (isNight(due)) {
+      const morning = nextMorningPht(due);
+      const evening = eveningBeforePht(due);
+      due = evening >= minStage2 ? evening : morning;
+    }
+    if (due < minStage2) {
+      due = isNight(minStage2) ? nextMorningPht(minStage2) : minStage2;
+    }
+    if (due < minStage2 || isNight(due)) return null;
+    return closes - due >= MIN_LEFT_MS ? due : null;
+  }
+
+  // Stage 3: high-intent only, >= 6h after Stage 2
+  const s2 = opts.prevStageAtMs ?? followupDueAt(2, customerLastMs, { reason: opts.reason });
+  if (s2 == null) return null;
+  const minStage3 = s2 + STAGE3_MIN_GAP_MS;
+
   if (isNight(due)) {
-    const morning = phtMinutesOfDay(due) < DAY_START_H * 60 ? phtTimeOnDay(due, DAY_START_H * 60) : phtTimeOnDay(due, DAY_START_H * 60, 1);
-    if (stage === 1) {
-      due = morning;
+    const morning = nextMorningPht(due);
+    const evening = eveningBeforePht(due);
+    due = evening >= minStage3 ? evening : morning;
+  } else if (due < minStage3) {
+    if (!isNight(minStage3)) {
+      due = minStage3;
     } else {
-      const eveningBefore = phtMinutesOfDay(due) >= DAY_END_H * 60
-        ? phtTimeOnDay(due, EVENING_SLOT_MIN)
-        : phtTimeOnDay(due, EVENING_SLOT_MIN, -1);
-      const stage1 = followupDueAt(1, customerLastMs);
-      due = stage1 != null && eveningBefore >= stage1 + 4 * 3600_000 ? eveningBefore : morning;
+      due = nextMorningPht(minStage3);
     }
   }
+
+  if (due < minStage3 || isNight(due)) return null;
   return closes - due >= MIN_LEFT_MS ? due : null;
+}
+
+const STOPPED_STATUSES = new Set(['sending', 'skipped', 'not_needed', 'ordered', 'replied']);
+
+export function nextFollowupStage(
+  existingStages: Array<{ stage: ChatFollowupStage; status: string; due_at?: string; sent_at?: string | null }>,
+  reason: ChatFollowupReason,
+  stage3Enabled: boolean
+): { stage: ChatFollowupStage; prevStageAtMs: number | null } | null {
+  if (existingStages.some((r) => STOPPED_STATUSES.has(r.status))) return null;
+  const s1 = existingStages.find((r) => r.stage === 1);
+  if (!s1) return { stage: 1, prevStageAtMs: null };
+
+  const s2 = existingStages.find((r) => r.stage === 2);
+  if (!s2) {
+    const s1Ref = s1.sent_at || s1.due_at;
+    return { stage: 2, prevStageAtMs: s1Ref ? new Date(s1Ref).getTime() : null };
+  }
+
+  if (!stage3Enabled || !isHighIntentReason(reason)) return null;
+  const s3 = existingStages.find((r) => r.stage === 3);
+  if (s3) return null;
+  const s2Ref = s2.sent_at || s2.due_at;
+  return { stage: 3, prevStageAtMs: s2Ref ? new Date(s2Ref).getTime() : null };
 }
 
 const COMPLAINT_RE = /\b(sira|nasira|basag|damaged?|defect|refund|ibalik|isauli|reklamo|complain|kulang|mali (ang|yung) (item|dumating|binigay)|wrong item|hindi gumagana|di gumagana|scam|niloko)\b/i;
@@ -68,8 +151,7 @@ const PAGE_CONFIRMED_RE = /(\bnoted po\b|invoice|naka-?order|order (is )?confirm
 
 /**
  * Why a follow-up fits this chat, or null: no buying interest, a complaint, or the customer
- * is already ordering / has ordered (sent their details, asks about delivery, or our page
- * confirmed the order).
+ * is already ordering / has ordered.
  */
 export function followupReason(customerMessages: string[], pageMessages: string[] = []): ChatFollowupReason | null {
   const text = customerMessages.join('\n');
@@ -85,7 +167,7 @@ export function followupReason(customerMessages: string[], pageMessages: string[
 
 /** Meta inbox names that don't share a first + last name with the staff account (owner confirmed). */
 const META_AGENT_ALIASES: Record<string, string> = {
-  'jhey em': 'jan marie sabado', // owner, 2026-12-01
+  'jhey em': 'jan marie sabado',
   '제이엠': 'jan marie sabado',
   'cza ri na': 'czarina suyat',
   'czrn almnd syt': 'czarina suyat',

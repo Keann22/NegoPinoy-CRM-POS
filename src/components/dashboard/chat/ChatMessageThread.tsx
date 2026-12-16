@@ -3,12 +3,15 @@
 import React, { useRef, useEffect } from 'react';
 import { Bot, User, ShieldCheck, ShoppingCart, MessageSquare, Image as ImageIcon } from 'lucide-react';
 import { ChatAvatar } from './ChatSidebar';
-import type { ConversationLog, ChatThread, CustomerDossier } from '@/types';
+import { ChatAdActivityStrip } from './ChatAdActivityStrip';
+import type { ConversationLog, ChatThread, CustomerDossier, CustomerPancakeContext } from '@/types';
 
 interface ChatMessageThreadProps {
   thread: ChatThread | null;
   messages: ConversationLog[];
   customerDetail: CustomerDossier | null;
+  pancakeContext?: CustomerPancakeContext | null;
+  onOpenComment?: (commentId: string) => void;
   onOpenOrderDialog?: () => void;
 }
 
@@ -16,6 +19,8 @@ export function ChatMessageThread({
   thread,
   messages,
   customerDetail,
+  pancakeContext = null,
+  onOpenComment,
   onOpenOrderDialog,
 }: ChatMessageThreadProps) {
   const scrollEndRef = useRef<HTMLDivElement>(null);
@@ -84,6 +89,9 @@ export function ChatMessageThread({
           </button>
         )}
       </div>
+
+      {/* Ad & Post Activity Strip */}
+      <ChatAdActivityStrip context={pancakeContext} onOpenComment={onOpenComment} />
 
       {/* Messages Stream */}
       <div className="flex-1 overflow-y-auto p-5 space-y-4">

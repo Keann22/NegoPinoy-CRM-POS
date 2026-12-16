@@ -6,8 +6,10 @@ import {
   updateChatbotSettings,
   updateChatbotTopicRule,
 } from '@/lib/services/chatbot/chatbot-settings-service';
+import { dispatchEscalationHandoff } from '@/lib/services/chatbot/chatbot-escalation-handoff';
 import { getMessengerDeliveryStatus, sendMessengerReply } from '@/lib/services/chatbot/messenger-send-service';
 import { getTaskCaller } from '@/lib/services/staff-tasks/task-caller';
+import { people } from '@/lib/services/staff-tasks/task-people';
 
 export const dynamic = 'force-dynamic';
 
@@ -70,10 +72,49 @@ export async function POST(req: Request) {
     }
 
     const body = (await req.json()) as {
-      action?: 'test_send' | 'test_meta_send';
+      action?: 'test_send' | 'test_meta_send' | 'test_escalation_handoff';
       psid?: string;
       text?: string;
     };
+    if (body.action === 'test_escalation_handoff') {
+      if (!body.psid?.trim()) {
+        return NextResponse.json({ error: 'Specify a test PSID.' }, { status: 400 });
+      }
+      const [{ settings }, staffPeople] = await Promise.all([
+        loadChatbotSettingsAndRules(supabase),
+        people(supabase).catch(() => []),
+      ]);
+      // The test card goes only to the owner who ran it, and leaves no handover-watch row behind.
+      const me = staffPeople.find((p) => p.ids.includes(caller.id));
+      const handoffMeta = await dispatchEscalationHandoff(supabase, {
+        settings,
+        psid: body.psid.trim(),
+        customerId: null,
+        customerName: 'Owner Test',
+        replyId: null,
+        topic: 'product_inquiry',
+        confidence: 0.4,
+        escalationReason: 'Owner test escalation handoff',
+        draftReply: '',
+        photoGuarded: false,
+        chatExcerpt: '[Test] Escalation handoff check',
+        attachmentUrl: null,
+        sourceLogIds: [],
+        lastCustomerMsgAt: new Date().toISOString(),
+        copilotAlreadyStaged: false,
+        bypassAutoSendGate: true,
+        skipPause: true,
+        skipHandoverWatch: true,
+        assigneeOverride: { ids: me?.ids?.length ? me.ids : [caller.id], name: me?.name || caller.name },
+      });
+      if (settings.escalationHandoffSendEnabled && !handoffMeta.holdingReplySent) {
+        return NextResponse.json(
+          { success: false, error: handoffMeta.error || 'Holding reply failed to send', handoffMeta },
+          { status: 400 }
+        );
+      }
+      return NextResponse.json({ success: true, handoffMeta });
+    }
     if ((body.action !== 'test_send' && body.action !== 'test_meta_send') || !body.psid?.trim()) {
       return NextResponse.json({ error: 'Specify action=test_send and a test PSID.' }, { status: 400 });
     }
