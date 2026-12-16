@@ -133,7 +133,7 @@ export function SpotlightTour() {
         <rect
           width="100%"
           height="100%"
-          fill="rgba(15, 23, 42, 0.65)"
+          fill="rgba(15, 23, 42, 0.55)"
           mask="url(#negopinoy-tour-mask)"
         />
       </svg>
@@ -141,7 +141,7 @@ export function SpotlightTour() {
       {/* Highlight ring around target */}
       {rect && !isCentered && (
         <div
-          className="pointer-events-none fixed rounded-[10px] ring-2 ring-amber-400 shadow-[0_0_0_4px_rgba(251,191,36,0.2)] transition-all duration-200"
+          className="pointer-events-none fixed rounded-[10px] bg-white/[0.06] ring-2 ring-amber-400 shadow-[0_0_0_4px_rgba(251,191,36,0.28)] transition-all duration-200"
           style={{
             top: rect.top,
             left: rect.left,

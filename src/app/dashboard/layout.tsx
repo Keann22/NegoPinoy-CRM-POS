@@ -44,7 +44,7 @@ import { InventoryGuardianAlertModal } from '@/components/dashboard/inventory/In
 import { InventoryGuardianTrigger } from '@/components/dashboard/inventory/InventoryGuardianTrigger';
 import { InventoryGuardianProvider } from '@/hooks/useInventoryGuardian';
 import { buildDashboardNavLinks } from '@/components/dashboard/dashboard-nav-links';
-import { TourProvider } from '@/components/demo/tour-context';
+import { HideDuringTour, TourProvider } from '@/components/demo/tour-context';
 import { SpotlightTour } from '@/components/demo/spotlight-tour';
 import { DemoBanner } from '@/components/demo/demo-banner';
 
@@ -199,29 +199,31 @@ export default function DashboardLayout({
     <TourProvider>
     <InventoryGuardianProvider>
       <SpotlightTour />
-      <DueDateAlert />
-      <StaffMessageFab />
-      <EscalationModal />
-      <SendTodayReminder />
-      {/* Owner asked Jas to count products: sticky until counted (Jas accounts only). */}
-      <RecountRequestPopup />
-      {(isManagement || isSales) && (
-        <>
-          <RtsDecisionPopup />
-          <BusSfPopup />
-          <SupplierStockPopup />
-          <ShipHoldPopup />
-          {/* Interested customers who went quiet: follow up inside Facebook's 24-hour window. */}
-          <ChatFollowupPopup />
-        </>
-      )}
-      <HandoverWatchPopup />
-      <StaffTaskPopup />
-      {/* Suspense: the pop-up reads the URL to stay hidden on the AI Checks tab. */}
-      <Suspense fallback={null}>
-        <MessengerAiCheckPopup />
-      </Suspense>
-      <InventoryGuardianAlertModal />
+      <HideDuringTour>
+        <DueDateAlert />
+        <StaffMessageFab />
+        <EscalationModal />
+        <SendTodayReminder />
+        {/* Owner asked Jas to count products: sticky until counted (Jas accounts only). */}
+        <RecountRequestPopup />
+        {(isManagement || isSales) && (
+          <>
+            <RtsDecisionPopup />
+            <BusSfPopup />
+            <SupplierStockPopup />
+            <ShipHoldPopup />
+            {/* Interested customers who went quiet: follow up inside Facebook's 24-hour window. */}
+            <ChatFollowupPopup />
+          </>
+        )}
+        <HandoverWatchPopup />
+        <StaffTaskPopup />
+        {/* Suspense: the pop-up reads the URL to stay hidden on the AI Checks tab. */}
+        <Suspense fallback={null}>
+          <MessengerAiCheckPopup />
+        </Suspense>
+        <InventoryGuardianAlertModal />
+      </HideDuringTour>
       <ChatbotShadowScanTicker />
       <div className="grid min-h-screen w-full md:grid-cols-[220px_1fr] lg:grid-cols-[280px_1fr] print:block">
         <div className="hidden border-r bg-sidebar md:block print:hidden">

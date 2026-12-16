@@ -21,6 +21,7 @@ const TOUR_SEEN_KEY = 'negopinoy_demo_tour_seen_v1';
 
 interface TourContextValue {
   isOpen: boolean;
+  isTourBlocking: boolean;
   activeSteps: TourStep[];
   stepIndex: number;
   currentStep: TourStep | null;
@@ -47,8 +48,10 @@ export function TourProvider({ children }: { children: ReactNode }) {
   const [isOpen, setIsOpen] = useState(false);
   const [activeSteps, setActiveSteps] = useState<TourStep[]>([]);
   const [stepIndex, setStepIndex] = useState(0);
+  const [tourSeen, setTourSeen] = useState<boolean>(() => !isDemoMode());
 
   const markSeen = useCallback(() => {
+    setTourSeen(true);
     if (typeof window !== 'undefined') {
       try {
         window.localStorage.setItem(TOUR_SEEN_KEY, '1');
@@ -111,10 +114,11 @@ export function TourProvider({ children }: { children: ReactNode }) {
   // Auto-launch overview tour on first visit to /dashboard in Demo Mode.
   useEffect(() => {
     if (!isDemoMode()) return;
-    if (pathname !== '/dashboard') return;
     if (typeof window === 'undefined') return;
     try {
-      if (window.localStorage.getItem(TOUR_SEEN_KEY) === '1') return;
+      const seen = window.localStorage.getItem(TOUR_SEEN_KEY) === '1';
+      setTourSeen(seen);
+      if (seen || pathname !== '/dashboard') return;
     } catch {
       return;
     }
@@ -124,11 +128,15 @@ export function TourProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [pathname, startOverviewTour]);
 
+  const isTourBlocking =
+    isDemoMode() && (isOpen || (pathname === '/dashboard' && !tourSeen));
+
   const currentStep = activeSteps[stepIndex] ?? null;
 
   const value = useMemo<TourContextValue>(
     () => ({
       isOpen,
+      isTourBlocking,
       activeSteps,
       stepIndex,
       currentStep,
@@ -141,6 +149,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
     }),
     [
       isOpen,
+      isTourBlocking,
       activeSteps,
       stepIndex,
       currentStep,
@@ -154,6 +163,12 @@ export function TourProvider({ children }: { children: ReactNode }) {
   );
 
   return <TourContext.Provider value={value}>{children}</TourContext.Provider>;
+}
+
+export function HideDuringTour({ children }: { children: ReactNode }) {
+  const { isTourBlocking } = useTour();
+  if (isTourBlocking) return null;
+  return <>{children}</>;
 }
 
 export function useTour(): TourContextValue {
