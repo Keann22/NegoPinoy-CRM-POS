@@ -58,14 +58,15 @@ export function ShopLinkSettingsCard({ settings, onSaveSettings }: ShopLinkSetti
 
       <div className="flex items-center justify-between gap-2 border-t pt-3">
         <div>
-          <div className="text-xs font-medium">Auto-create POS order for verified Suki COD (Phase 2)</div>
+          <div className="text-xs font-medium">Auto-create POS order for verified Suki COD (Coming in Phase 2)</div>
           <div className="text-[11px] text-muted-foreground">
             Currently Option A: customers confirm in Messenger, then Sales taps 1-Click Approve.
           </div>
         </div>
         <Switch
-          checked={settings.shopAutoCreateSukiCod}
-          onCheckedChange={(v) => void onSaveSettings({ shopAutoCreateSukiCod: v })}
+          checked={false}
+          disabled
+          onCheckedChange={() => undefined}
         />
       </div>
 

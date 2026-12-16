@@ -20,8 +20,9 @@ export async function GET(req: Request) {
     const url = new URL(req.url);
     const code = url.searchParams.get('code');
     const token = url.searchParams.get('t');
+    const receiptToken = url.searchParams.get('r');
     if (code) {
-      const order = await getPublicShopOrderStatus(supabase, code, token);
+      const order = await getPublicShopOrderStatus(supabase, code, token, receiptToken);
       if (!order) {
         return NextResponse.json({ error: 'Order not found' }, { status: 404 });
       }
@@ -43,6 +44,7 @@ export async function POST(req: Request) {
     const result = await submitMessengerShopOrder(supabase, body);
     return NextResponse.json({
       orderCode: result.order.orderCode,
+      receiptToken: result.receiptToken,
       status: result.order.status,
       messengerConfirmStatus: result.order.messengerConfirmStatus,
       messengerFallbackUrl: result.messengerFallbackUrl,

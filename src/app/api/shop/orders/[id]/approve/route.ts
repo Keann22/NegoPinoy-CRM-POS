@@ -24,11 +24,13 @@ export async function POST(
     const { id } = await context.params;
     const body = (await req.json().catch(() => ({}))) as {
       ackSupplierFlags?: boolean;
+      ackPriceChange?: boolean;
       sendMessengerConfirmation?: boolean;
     };
 
     const result = await approveMessengerShopOrder(supabase, id, caller, {
       ackSupplierFlags: Boolean(body.ackSupplierFlags),
+      ackPriceChange: Boolean(body.ackPriceChange),
       sendMessengerConfirmation: body.sendMessengerConfirmation !== false,
     });
     return NextResponse.json({ ok: true, ...result });

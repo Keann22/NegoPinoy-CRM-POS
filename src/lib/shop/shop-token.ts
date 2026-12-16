@@ -124,3 +124,63 @@ export function buildSignedShopUrl(opts: {
   });
   return `${base}${path}?t=${encodeURIComponent(token)}`;
 }
+
+export function signShopOrderReceiptToken(
+  orderCode: string,
+  ttlDays = 14,
+  nowSec = Math.floor(Date.now() / 1000)
+): string {
+  const key = getSigningKey();
+  if (!key) {
+    throw new Error('Shop link signing secret is not configured.');
+  }
+  const cleanCode = String(orderCode || '').trim().toUpperCase();
+  if (!cleanCode) {
+    throw new Error('orderCode is required to sign a receipt token.');
+  }
+  const payload = {
+    o: cleanCode,
+    exp: nowSec + Math.max(1, Math.round(ttlDays)) * 86400,
+  };
+  const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = createHmac('sha256', key).update(body).digest('base64url');
+  return `${body}.${sig}`;
+}
+
+export function verifyShopOrderReceiptToken(
+  receiptToken: string | null | undefined,
+  orderCode: string,
+  nowSec = Math.floor(Date.now() / 1000)
+): boolean {
+  if (!receiptToken || typeof receiptToken !== 'string') return false;
+  const parts = receiptToken.trim().split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return false;
+  const key = getSigningKey();
+  if (!key) return false;
+
+  const expectedSig = createHmac('sha256', key).update(parts[0]).digest();
+  let actualSig: Buffer;
+  try {
+    actualSig = Buffer.from(parts[1], 'base64url');
+  } catch {
+    return false;
+  }
+  if (actualSig.length !== expectedSig.length || !timingSafeEqual(actualSig, expectedSig)) {
+    return false;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as {
+      o?: unknown;
+      exp?: unknown;
+    };
+    const expectedCode = String(orderCode || '').trim().toUpperCase();
+    if (!expectedCode || parsed.o !== expectedCode) return false;
+    if (typeof parsed.exp !== 'number' || !Number.isFinite(parsed.exp) || parsed.exp < nowSec) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}

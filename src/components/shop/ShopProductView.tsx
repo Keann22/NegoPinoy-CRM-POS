@@ -63,9 +63,12 @@ export function ShopProductView({
 
   if (!variant) return null;
 
+  const isInstallmentFirstTimer = !(session?.hasPastInstallment ?? false);
   const plan = computePaymentPlanBreakdown(
     variant.effectivePrice * qty,
-    variant.installmentPrice != null ? variant.installmentPrice * qty : null
+    variant.installmentPrice != null
+      ? (isInstallmentFirstTimer ? variant.installmentPrice : variant.effectivePrice) * qty
+      : null
   );
   const savings =
     variant.salePrice !== null && variant.regularPrice > variant.effectivePrice

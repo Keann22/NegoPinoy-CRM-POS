@@ -13,8 +13,10 @@ import { enrichEmptyCustomerFields, maybeDispatchAutoReply } from './chatbot-aut
 import { dispatchEscalationHandoff, shouldTriggerEscalationHandoff } from './chatbot-escalation-handoff';
 import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
 import {
-  tryHandleOpenShopOrderReply,
+  findOpenShopOrderForThread,
+  formatPendingShopOrderContext,
   maybeAppendSignedShopLink,
+  tryVerifyShopOrderOnBypassedThread,
 } from './chatbot-shop-verifier';
 import { handleChatbotCopilotHandoff } from '@/lib/services/messenger-ai/messenger-chatbot-bridge';
 import {
@@ -150,6 +152,30 @@ export async function scanTransferredInquiries(
       .eq('psid', psid)
       .maybeSingle();
 
+    const isManualPaused = Boolean(
+      existingSess?.bot_paused ||
+        (existingSess?.paused_until && new Date(String(existingSess.paused_until)).getTime() > Date.now())
+    );
+    const bypassMeta = settings.onlyAfterMetaTransfer && (cls.state === 'meta_ai' || cls.state !== 'transferred_to_us') && !opts.targetPsid;
+    const bypassHuman = !opts.bypassPause && (cls.state === 'human_taken_over' || isManualPaused);
+
+    if (unprocLogs.some((l) => l.sender_type === 'customer')) {
+      const verifiedShop = await tryVerifyShopOrderOnBypassedThread(supabase, {
+        psid,
+        logsChron,
+        unprocLogs,
+        unprocIds,
+        lastCustomerMsgAt: cls.latestCustomerMessageAt,
+        settings,
+        suppressAutoSend: bypassMeta || bypassHuman,
+      }).catch(() => false);
+      if (verifiedShop) {
+        draftsCreated++;
+        await markLogsProcessed(supabase, unprocIds);
+        continue;
+      }
+    }
+
     // If Meta AI owns the thread (and no unprocessed transfer event exists), stay silent.
     if (settings.onlyAfterMetaTransfer && cls.state === 'meta_ai' && !opts.targetPsid) {
       await markLogsProcessed(supabase, unprocIds);
@@ -173,10 +199,6 @@ export async function scanTransferredInquiries(
       continue;
     }
 
-    const isManualPaused = Boolean(
-      existingSess?.bot_paused ||
-        (existingSess?.paused_until && new Date(String(existingSess.paused_until)).getTime() > Date.now())
-    );
     if (isManualPaused && !opts.bypassPause) {
       await markLogsProcessed(supabase, unprocIds);
       skippedHumanOwned++;
@@ -226,24 +248,8 @@ export async function scanTransferredInquiries(
     remainingBudget--;
 
     try {
-      const custNameHint =
-        logsChron.find((l) => l.customer_name && !l.customer_name.startsWith('Customer-'))?.customer_name || null;
-      const shopRes = await tryHandleOpenShopOrderReply(supabase, {
-        psid,
-        customerName: custNameHint,
-        latestCustomerText,
-        settings,
-        lastCustomerMsgAt: cls.latestCustomerMessageAt,
-        sourceLogIds: unprocIds,
-        checkHumanSinceAt: logsChron[logsChron.length - 1]?.created_at ?? cls.latestCustomerMessageAt,
-        classifiedLogIds: logsChron.map((l) => l.id),
-      });
-      if (shopRes.handled) {
-        draftsCreated++;
-        await markLogsProcessed(supabase, unprocIds);
-        continue;
-      }
-      const pendingShopOrderSummary = shopRes.promptContext ?? null;
+      const openShopOrder = await findOpenShopOrderForThread(supabase, psid, latestCustomerText);
+      const pendingShopOrderSummary = openShopOrder ? formatPendingShopOrderContext(openShopOrder) : null;
 
       const ctx = await retrieveChatbotContext(supabase, {
         psid,

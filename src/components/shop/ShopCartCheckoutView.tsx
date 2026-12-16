@@ -99,9 +99,13 @@ export function ShopCartCheckoutView() {
       .catch(() => undefined);
   }, [token, anchorParentId, excludeKey, items.length]);
 
+  const isInstallmentFirstTimer = !(session?.hasPastInstallment ?? false);
   const installmentSubtotal = useMemo(
-    () => items.reduce((s, i) => s + (i.installmentPrice ?? i.unitPrice) * i.quantity, 0),
-    [items]
+    () =>
+      isInstallmentFirstTimer
+        ? items.reduce((s, i) => s + (i.installmentPrice ?? i.unitPrice) * i.quantity, 0)
+        : cartSubtotal,
+    [isInstallmentFirstTimer, items, cartSubtotal]
   );
   const effectiveSubtotal = paymentType === 'Installment' ? installmentSubtotal : cartSubtotal;
   const insuranceFee = useMemo(
@@ -146,6 +150,7 @@ export function ShopCartCheckoutView() {
       });
       const json = (await res.json().catch(() => ({}))) as {
         orderCode?: string;
+        receiptToken?: string;
         error?: string;
       };
       if (!res.ok || !json.orderCode) {
@@ -153,7 +158,10 @@ export function ShopCartCheckoutView() {
         return;
       }
       clearCart();
-      router.push(withToken(`/shop/order/${json.orderCode}`));
+      const orderPath = json.receiptToken
+        ? `/shop/order/${json.orderCode}?r=${encodeURIComponent(json.receiptToken)}`
+        : `/shop/order/${json.orderCode}`;
+      router.push(withToken(orderPath));
     } catch {
       setError('Nagkaroon ng network error. Pakisubukan po ulit.');
     } finally {

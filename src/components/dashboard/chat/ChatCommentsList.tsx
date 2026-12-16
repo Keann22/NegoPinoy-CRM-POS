@@ -20,6 +20,9 @@ interface ChatCommentsListProps {
 }
 
 function intentBadge(intent: PancakePostCommentRecord['aiIntent'], escalate: boolean) {
+  if (intent === 'non_product_banter') {
+    return { label: 'Banter', cls: 'bg-slate-500/15 text-slate-700 dark:text-slate-300' };
+  }
   if (escalate) {
     return { label: 'Escalate', cls: 'bg-rose-500/15 text-rose-700 dark:text-rose-300' };
   }

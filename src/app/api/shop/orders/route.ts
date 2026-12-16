@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { resolveCallerAgentIds } from '@/lib/services/shop/shop-order-access';
 import { listMessengerShopOrders } from '@/lib/services/shop/shop-order-service';
 import { getTaskCaller } from '@/lib/services/staff-tasks/task-caller';
 
@@ -24,12 +25,14 @@ export async function GET(req: Request) {
     const search = url.searchParams.get('search') || undefined;
     const limit = Number(url.searchParams.get('limit') || 50);
 
+    const allowedAgentIds = caller.isManagement ? undefined : await resolveCallerAgentIds(supabase, caller);
     const orders = await listMessengerShopOrders(supabase, {
       status,
       customerId,
       psid,
       search,
       limit,
+      allowedAgentIds,
     });
     return NextResponse.json({ orders });
   } catch (err) {

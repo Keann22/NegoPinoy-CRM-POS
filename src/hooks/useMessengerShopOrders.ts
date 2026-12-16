@@ -51,7 +51,7 @@ export function useMessengerShopOrders(opts: {
   const approveOrder = useCallback(
     async (
       shopOrderId: string,
-      params: { ackSupplierFlags?: boolean; sendMessengerConfirmation?: boolean } = {}
+      params: { ackSupplierFlags?: boolean; ackPriceChange?: boolean; sendMessengerConfirmation?: boolean } = {}
     ) => {
       setBusyId(shopOrderId);
       try {

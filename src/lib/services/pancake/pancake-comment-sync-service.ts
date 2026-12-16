@@ -339,7 +339,10 @@ export async function syncRecentPancakeComments(
         newCommentIds.push(String(ins.id));
       }
     } else {
-      const patch: Record<string, unknown> = { updated_at: nowIso };
+      const patch: Record<string, unknown> = {
+        updated_at: nowIso,
+        can_reply_privately: targetMsg.canReplyPrivately,
+      };
       if (!existing.public_reply_sent_at && pagePublicReply) {
         patch.public_reply_text = pagePublicReply.text;
         patch.public_reply_sent_at = pagePublicReply.insertedAt;

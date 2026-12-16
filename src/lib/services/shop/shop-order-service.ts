@@ -4,13 +4,18 @@ import { buildPriceList, defaultPriceType, resolvePrice, selectWithPriceColumns 
 import { saveBotSentLogRow } from '@/lib/services/chatbot/chatbot-auto-dispatch';
 import { sendMessengerReply } from '@/lib/services/chatbot/messenger-send-service';
 import { normalizePhMobile } from '@/lib/services/customers/ph-address-normalizer';
-import { listActiveFlags } from '@/lib/services/supplier-stock/supplier-flag-service';
+import {
+  isHiddenOrInvalidShopProduct,
+  isUuid,
+  loadEffectiveFlagsForProducts,
+  ShopOrderError,
+} from './shop-order-access';
+import { signShopOrderReceiptToken, verifyShopToken } from '@/lib/shop/shop-token';
 import {
   evaluateOrderVerificationChecks,
   formatMessengerOrderSummary,
   generateShopOrderCode,
 } from '@/lib/shop/shop-rules';
-import { verifyShopToken } from '@/lib/shop/shop-token';
 import { checkOrderAgainstFlags } from '@/lib/supplier-stock/order-flag-check';
 import type {
   MessengerShopOrder,
@@ -20,21 +25,22 @@ import type {
 } from '@/types';
 import { buildMessengerPageUrl } from './shop-catalog-service';
 import {
+  cancelMessengerShopOrder,
   getPublicShopOrderStatus,
+  listMessengerShopOrders,
   mapShopOrderRow,
   resolveInternalCustomer,
   resolveShopSession,
 } from './shop-order-session';
 
-export { getPublicShopOrderStatus, mapShopOrderRow, resolveShopSession };
-
-export class ShopOrderError extends Error {
-  status: number;
-  constructor(message: string, status = 400) {
-    super(message);
-    this.status = status;
-  }
-}
+export {
+  cancelMessengerShopOrder,
+  getPublicShopOrderStatus,
+  listMessengerShopOrders,
+  mapShopOrderRow,
+  resolveShopSession,
+  ShopOrderError,
+};
 
 export interface SubmitShopOrderInput {
   token?: string | null;
@@ -59,7 +65,7 @@ const VALID_PAYMENT_TYPES = new Set<MessengerShopPaymentType>([
 export async function submitMessengerShopOrder(
   supabase: SupabaseClient,
   input: SubmitShopOrderInput
-): Promise<{ order: MessengerShopOrder; messengerFallbackUrl: string }> {
+): Promise<{ order: MessengerShopOrder; messengerFallbackUrl: string; receiptToken: string }> {
   const idemp = input.idempotencyKey?.trim() || null;
   if (idemp) {
     const { data: existing } = await supabase
@@ -72,6 +78,7 @@ export async function submitMessengerShopOrder(
       return {
         order: mapped,
         messengerFallbackUrl: buildMessengerPageUrl(`CONFIRM ${mapped.orderCode}`),
+        receiptToken: signShopOrderReceiptToken(mapped.orderCode),
       };
     }
   }
@@ -124,26 +131,42 @@ export async function submitMessengerShopOrder(
   for (const line of input.items) {
     const pid = String(line.productId || '').trim();
     const qty = Math.round(Number(line.quantity || 0));
-    if (!pid || !Number.isFinite(qty) || qty < 1 || qty > 99) {
+    if (!isUuid(pid)) {
+      throw new ShopOrderError('Invalid product selected.', 400);
+    }
+    if (!Number.isFinite(qty) || qty < 1 || qty > 99) {
       throw new ShopOrderError('Each item must have a valid quantity (1-99).', 400);
     }
     qtyByProduct.set(pid, Math.min(99, (qtyByProduct.get(pid) ?? 0) + qty));
   }
   const productIds = Array.from(qtyByProduct.keys());
 
-  const [{ data: childRows }, { data: prodRows }, activeFlags] = await Promise.all([
+  const [{ data: childRows }, { data: prodRows }] = await Promise.all([
     supabase.from('products').select('parent_id').in('parent_id', productIds).limit(1),
     selectWithPriceColumns((cols) =>
-      supabase.from('products').select(`id, name, variant_name, images, ${cols}`).in('id', productIds)
+      supabase
+        .from('products')
+        .select(`id, name, category, variant_name, parent_id, images, ${cols}`)
+        .in('id', productIds)
     ),
-    listActiveFlags(supabase, productIds),
   ]);
 
   if (childRows && childRows.length > 0) {
     throw new ShopOrderError('Please select a specific size/color variant before placing your order.', 400);
   }
 
-  const flagsByProduct = Object.fromEntries(activeFlags.map((f) => [f.productId, f]));
+  const rawProdList = (prodRows ?? []) as unknown as Array<{
+    id: string;
+    parent_id?: string | null;
+    name?: unknown;
+    category?: unknown;
+    variant_name?: unknown;
+  }>;
+  if (rawProdList.some((p) => isHiddenOrInvalidShopProduct(p))) {
+    throw new ShopOrderError('One of the selected items is no longer available.', 400);
+  }
+
+  const flagsByProduct = await loadEffectiveFlagsForProducts(supabase, rawProdList);
   const flagCheck = checkOrderAgainstFlags(
     productIds.map((pid) => ({
       productId: pid,
@@ -267,6 +290,21 @@ export async function submitMessengerShopOrder(
       break;
     }
     if (error?.code !== '23505') throw error;
+    if (idemp) {
+      const { data: raced } = await supabase
+        .from('messenger_shop_orders')
+        .select('*')
+        .eq('idempotency_key', idemp)
+        .maybeSingle();
+      if (raced) {
+        const mapped = mapShopOrderRow(raced as Record<string, unknown>);
+        return {
+          order: mapped,
+          messengerFallbackUrl: buildMessengerPageUrl(`CONFIRM ${mapped.orderCode}`),
+          receiptToken: signShopOrderReceiptToken(mapped.orderCode),
+        };
+      }
+    }
   }
   if (!inserted) {
     throw new ShopOrderError('Could not generate a unique order code. Please try again.', 500);
@@ -343,83 +381,6 @@ export async function submitMessengerShopOrder(
   return {
     order,
     messengerFallbackUrl: buildMessengerPageUrl(`CONFIRM ${order.orderCode}`),
+    receiptToken: signShopOrderReceiptToken(order.orderCode),
   };
-}
-
-export async function listMessengerShopOrders(
-  supabase: SupabaseClient,
-  filter: {
-    status?: string;
-    customerId?: string;
-    psid?: string;
-    search?: string;
-    limit?: number;
-  } = {}
-): Promise<MessengerShopOrder[]> {
-  let query = supabase
-    .from('messenger_shop_orders')
-    .select('*')
-    .order('created_at', { ascending: false })
-    .limit(Math.min(100, Math.max(1, Number(filter.limit || 50))));
-
-  if (filter.status && filter.status !== 'all') {
-    if (filter.status === 'open') {
-      query = query.in('status', ['pending_confirmation', 'customer_confirmed', 'needs_attention']);
-    } else {
-      query = query.eq('status', filter.status);
-    }
-  }
-  if (filter.customerId && filter.psid) {
-    query = query.or(`customer_id.eq.${filter.customerId},psid.eq.${filter.psid}`);
-  } else if (filter.customerId) {
-    query = query.eq('customer_id', filter.customerId);
-  } else if (filter.psid) {
-    query = query.eq('psid', filter.psid);
-  }
-  if (filter.search?.trim()) {
-    const q = filter.search.trim();
-    query = query.or(`order_code.ilike.%${q}%,receiver_name.ilike.%${q}%,receiver_phone.ilike.%${q}%`);
-  }
-
-  const { data, error } = await query;
-  if (error) throw error;
-  return ((data ?? []) as Array<Record<string, unknown>>).map(mapShopOrderRow);
-}
-
-export async function cancelMessengerShopOrder(
-  supabase: SupabaseClient,
-  shopOrderId: string,
-  caller: { id: string; name: string; isManagement?: boolean },
-  reason?: string
-): Promise<MessengerShopOrder> {
-  const { data: existing, error } = await supabase
-    .from('messenger_shop_orders')
-    .select('*')
-    .eq('id', shopOrderId)
-    .maybeSingle();
-  if (error || !existing) throw new ShopOrderError('Web order not found.', 404);
-
-  const row = mapShopOrderRow(existing as Record<string, unknown>);
-  if (row.status === 'converted') {
-    throw new ShopOrderError('This web order was already converted into a POS order.', 409);
-  }
-  if (row.assignedAgentId && row.assignedAgentId !== caller.id && !caller.isManagement) {
-    throw new ShopOrderError('Only the assigned sales agent or an Admin/Owner can cancel this order.', 403);
-  }
-
-  const { data: updated, error: updErr } = await supabase
-    .from('messenger_shop_orders')
-    .update({
-      status: 'cancelled',
-      cancel_reason: reason?.trim() || `Cancelled by ${caller.name}`,
-      reviewed_by_id: caller.id,
-      reviewed_by_name: caller.name,
-      reviewed_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', shopOrderId)
-    .select('*')
-    .single();
-  if (updErr) throw updErr;
-  return mapShopOrderRow(updated as Record<string, unknown>);
 }

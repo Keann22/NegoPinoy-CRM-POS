@@ -599,11 +599,12 @@ async function run() {
   assert.equal(sb3.logs.length, 1);
   assert.equal((sb3.logs[0].metadata as Record<string, unknown>).sent_by_bot, true);
 
-  // 10. adjustPublicReplyWithoutPm & PM-first order strips false "Nag-PM na po kami" when PM fails
+  // 10. adjustPublicReplyWithoutPm strips false "Nag-PM na po kami" without force-appending CTA to praise replies
   assert.equal(
     adjustPublicReplyWithoutPm('₱3,250 po! Nag-PM na rin po kami sa inyo!').includes('Nag-PM'),
     false
   );
+  assert.equal(adjustPublicReplyWithoutPm('Salamat po! 😊'), 'Salamat po! 😊');
   const postedTexts: string[] = [];
   const sbFailPm = fakeSupabase({
     comments: [
@@ -948,6 +949,64 @@ async function run() {
   };
   assert.equal(shouldAutoSendCommentPublic(baseSettings, banterComment), false);
   assert.equal(shouldAutoSendCommentPm(baseSettings, banterComment), false);
+
+  // 18. syncRecentPancakeComments refreshes can_reply_privately on existing rows
+  const prevPid2 = process.env.PANCAKE_PAGE_ID;
+  const prevTok2 = process.env.PANCAKE_PAGE_ACCESS_TOKEN;
+  process.env.PANCAKE_PAGE_ID = '101';
+  process.env.PANCAKE_PAGE_ACCESS_TOKEN = 'tok';
+  try {
+    const sbRefresh = fakeSupabase({
+      comments: [
+        {
+          id: 'cmt_refresh',
+          pancake_conversation_id: 'conv_ref',
+          pancake_message_id: 'msg_ref',
+          post_id: '101_999',
+          customer_psid: '202',
+          can_reply_privately: true,
+          status: 'new',
+          commented_at: new Date().toISOString(),
+        },
+      ],
+    });
+    await syncRecentPancakeComments(sbRefresh.client, {
+      limit: 5,
+      maxAgeHours: 48,
+      fetchImpl: makeMockFetch((url) => {
+        if (url.includes('/conversations?')) {
+          return {
+            body: {
+              success: true,
+              conversations: [{ id: 'conv_ref', type: 'COMMENT', page_id: '101', post_id: '101_999', ad_ids: [] }],
+            },
+          };
+        }
+        return {
+          body: {
+            success: true,
+            conversation_id: 'conv_ref',
+            messages: [
+              {
+                id: 'msg_ref',
+                from: { id: '202', name: 'Celyn' },
+                original_message: 'Hm po?',
+                inserted_at: new Date().toISOString(),
+                can_reply_privately: false,
+              },
+            ],
+            post: { id: '101_999', message: 'Rice Dispenser' },
+          },
+        };
+      }),
+    });
+    assert.equal(sbRefresh.comments[0].can_reply_privately, false);
+  } finally {
+    if (prevPid2 === undefined) delete process.env.PANCAKE_PAGE_ID;
+    else process.env.PANCAKE_PAGE_ID = prevPid2;
+    if (prevTok2 === undefined) delete process.env.PANCAKE_PAGE_ACCESS_TOKEN;
+    else process.env.PANCAKE_PAGE_ACCESS_TOKEN = prevTok2;
+  }
 
   console.log('ALL PANCAKE ADS & COMMENTS TESTS PASSED');
 }

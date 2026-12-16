@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { sendMessengerReply } from '@/lib/services/chatbot/messenger-send-service';
+import { assertShopCustomerAccess, ShopOrderError } from '@/lib/services/shop/shop-order-access';
 import { getTaskCaller } from '@/lib/services/staff-tasks/task-caller';
 import { buildSignedShopUrl } from '@/lib/shop/shop-token';
 
@@ -29,6 +30,12 @@ export async function POST(req: Request) {
     };
 
     const psid = body.psid?.trim() || null;
+    if (psid || body.customerId) {
+      await assertShopCustomerAccess(supabase, caller, {
+        customerId: body.customerId,
+        psid,
+      });
+    }
     const { data: settingsRow } = await supabase
       .from('chatbot_settings')
       .select('shop_base_url')
@@ -108,9 +115,10 @@ export async function POST(req: Request) {
       error: res.error,
     });
   } catch (err) {
+    const status = err instanceof ShopOrderError ? err.status : 500;
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Failed to build shop link' },
-      { status: 500 }
+      { status }
     );
   }
 }

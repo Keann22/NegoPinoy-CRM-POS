@@ -5,6 +5,7 @@ import { closeStaleFollowups } from './chat-followup-cleanup';
 import { writeFollowupDraft } from './chat-followup-draft';
 import { pickTailoredFollowupProduct } from './chat-followup-recommender';
 import { followupDueAt, followupReason, matchMetaAgent, nextFollowupStage, WINDOW_MS } from './chat-followup-rules';
+import { customerOrderedSince } from './chat-followup-order-check';
 import { sendFollowupViaPancake } from './chat-followup-sender';
 import { countTodayAiCalls } from './chatbot-dashboard-service';
 import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
@@ -25,18 +26,6 @@ async function latestMetaAssignee(supabase: SupabaseClient, psid: string): Promi
   if (mAuto) return mAuto[1].trim();
   const mManual = txt.match(/^.+? assigned this conversation to (.+?)\.?$/i);
   return mManual ? mManual[1].trim() : null;
-}
-
-async function orderedSince(supabase: SupabaseClient, psid: string, sinceIso: string): Promise<boolean> {
-  const { data: cust } = await supabase.from('customers').select('id').eq('psid', psid).limit(1);
-  if (!cust?.length) return false;
-  const { data: orders } = await supabase
-    .from('orders')
-    .select('id, status')
-    .eq('customer_id', cust[0].id)
-    .gte('created_at', sinceIso)
-    .limit(5);
-  return (orders ?? []).some((o) => !/cancel/i.test(String(o.status || '')));
 }
 
 /**
@@ -153,7 +142,7 @@ export async function runFollowupScan(
           window_closes_at: new Date(lastMs + WINDOW_MS).toISOString(),
           due_at: new Date(due).toISOString(),
         };
-        if (await orderedSince(supabase, c.customer_psid, new Date(lastMs - 2 * 3600_000).toISOString())) {
+        if (await customerOrderedSince(supabase, c.customer_psid, new Date(lastMs - 2 * 3600_000).toISOString())) {
           if (!opts.dryRun) {
             await supabase.from('chat_followups').upsert({ ...base, status: 'skipped' }, { onConflict: 'customer_psid,customer_last_at,stage', ignoreDuplicates: true });
           }

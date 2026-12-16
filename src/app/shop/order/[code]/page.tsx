@@ -15,10 +15,10 @@ export default async function ShopOrderStatusPage({
   searchParams,
 }: {
   params: Promise<{ code: string }>;
-  searchParams: Promise<{ t?: string }>;
+  searchParams: Promise<{ t?: string; r?: string }>;
 }) {
   const [{ code }, sp] = await Promise.all([params, searchParams]);
-  const order = await getPublicShopOrderStatus(supabase, code, sp.t);
+  const order = await getPublicShopOrderStatus(supabase, code, sp.t, sp.r);
 
   if (!order) {
     return (

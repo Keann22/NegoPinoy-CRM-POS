@@ -1124,6 +1124,12 @@ How it works (built 2026-11-20):
   **Hindi pa** (pick the next date), **Asked customer, waiting** (back in 4
   hours), **Change hold**. Owners see what sales didn't answer for 3 days. Only
   once something in the group is picked or packed.
+  - **Send back to SA (2026-12-12):** On escalated or unassigned cards in the
+    **Orders on hold** pop-up, owners/admins can tap **Send back to SA** to
+    assign a task back to the sales agent (pre-filled with order, SA, Today
+    deadline, and prompt to set a new date). While an open SA task exists for
+    the order (<3 days old), the card clears from the owner's hold pop-up and
+    only re-appears if still unanswered after 3 days.
 - **Held from Picked onward (owner, 2026-11-25).** Found #ECB5662: paid,
   waiting for the customer's other orders, 138 days "late" on Ready to pack,
   because a hold only counted once Packed. Now a held **Picked / Photo** order is
@@ -1427,6 +1433,13 @@ How it works (built 2026-11-20):
   - **Fixes after the first check (2026-11-28):**
     - Scans look at the **last 2 hours only**, newest first (owner): older chats are
       treated as handled by sales. Meta "[System]" handover notices are skipped.
+    - **Off-hours payment catch-up (2026-12-13):** Unanalyzed payment-proof photos and
+      explicit payment-sent confirmations from **2–36 hours ago** (`copilot-offhours-catchup.ts`)
+      are still caught up if no human sales reply or `payment_proof` card followed them
+      (skipping product-price, order-intent, parcel-received, and sticker photos).
+      `runThrottledAutoScan` also triggers on `/api/webhooks/pancake` (`after()`) and
+      the twice-daily `/api/cron/recount-reminder` cron so Sundays/off-hours don't wait
+      for a staff dashboard tab to be open.
     - Each message is claimed before the AI reads it (no duplicate cards from two
       scans); a message that fails 3 scans is given up (`ai_scan_attempts`).
     - A card can only be applied once, even if two people tap it.
@@ -1644,6 +1657,18 @@ How it works (built 2026-11-20):
     receiver), including all 11 ad openers ("Can you check the price of a product?", "Get
     offers"...), and the sync has no ad data. Meta's AI usually names the ad's product in its
     first reply, and the chatbot's search falls back to those chat lines, so this is covered.
+  - **Pancake Ad Attribution & Post Comments (Level 1 + Level 2, 2026-12-12).** Pancake's
+    `GET /conversations/{id}/messages` returns `ad_clicks` (`ad_id`, `post_id`, `inserted_at`)
+    and `activities`, while `/ads` and `/posts` resolve campaign names, captions, and creative
+    photos (with `comment_paging` stripped so no Facebook tokens are ever stored). On live
+    inquiries, `syncPancakeAdReferralForPsid` caches and saves ad attribution to
+    `messenger_ad_referrals` (`source = 'pancake_api'`) so the AI Sales Chatbot knows when a
+    customer came from an ad and which product they clicked. Live Chat (`/dashboard/chat`)
+    shows **From Ad** badges, an inline **Ad & Post Activity** strip, a right-panel **Activity**
+    tab, and a **Comments** tab (`pancake_post_comments`) where the AI Sales Chatbot drafts both
+    a **Public Comment Reply** and a **Private PM** (e.g. price inquiry or *"mine"* → public
+    reply + Messenger PM via `private_replies` / `reply_inbox`, logged to `conversation_logs`).
+    Comment auto-reply and auto-PM default to OFF and require `Master Auto-Send` ON.
   - **Re-asking fixed (2026-12-01).** The chatbot got the customer's last 6 messages of the day,
     already-answered ones included, under "latest message", so it re-sent prices and missed
     that the newest message was only "thanks". Now it gets only what our page hasn't answered
@@ -1671,6 +1696,13 @@ How it works (built 2026-11-20):
     as replies wherever sales reply speed is measured. Also "Hi X, Meron po ba kayong
     additional question?" and a holiday "Get Updates" broadcast (2026-12-01; 1,454 library
     pairs rebuilt without them).
+  - **Sales Chatbot Escalation Handoff (2026-12-12):**
+    - Stays 100% silent while **Master Auto-Send** is OFF (Shadow Mode).
+    - When Master Auto-Send is ON and the bot escalates (`shouldEscalate`), has low confidence (`< minConfidence`), or hits a `draft_only` topic (when `escalate_draft_only_topics = true`): re-checks for human takeover, auto-pauses the bot on that chat, sends the polite holding reply via Pancake/Meta (using the safe photo-prompt reply only when `applyUnverifiedPhotoGuard` actually replaced an unverified price guess; never auto-sending raw unvetted drafts), stages a deduplicated `chatbot_escalation` Copilot card (unless a high-visibility CRM action card was already staged; checklist-only cards do not suppress it) with multi-account `assignee_ids` and open orders, logs `source = 'crm_chatbot'` in `chat_handover_watch` (without abandoning older open `meta_ai` rows for the same PSID), and optionally pings Telegram.
+    - **Left-side floating bar & inline Pancake reply:** `ChatbotEscalationPill` (`N chat(s) need reply`) opens `chatbot_escalation` cards without blocking the screen. Sales' inline `Send Reply` box starts blank (Owners see unvetted AI drafts as a read-only reference with an explicit **Use draft** button), sends via Pancake, and closes the card as handled (`replied_to_customer`), or auto-closes when Sales replies in Business Suite/Pancake.
+    - **Owner Test Escalation Handoff:** on `/dashboard/simulator`, sends a holding reply & stages a card to the owner's test PSID without pausing the test PSID. The test card goes **only to the owner who ran it** (a test chat has no customer, so the card used to go to every sales agent), and the test writes no handover-watch row (it would raise a real "no reply" alert 2 shift hours later).
+    - **Draft-only topics + Auto-Send (Claude review, 2026-12-12):** with **Hand Off Draft-Only Topics** ON (the default), every topic still on Draft & Copy Only gets the holding reply once Master Auto-Send is ON. While all topics are draft-only (all 6 were on 2026-12-12), turning on Auto-Send would make the bot answer nothing itself: every handed-over chat gets "Sandali lang po…" and the bot pauses 12 h. The settings card warns about this, and turning on Master Auto-Send asks a second time. Set topics to Auto-Send first, or turn the hand-off switch off.
+    - **One handover alert per chat:** a chat Meta handed over and the chatbot then escalated keeps two watch rows (both are checked for a reply), but the owner pop-up shows one alert per chat, and dismissing it closes both rows.
   Full context, Meta transfer rules, and API usage status:
   `docs/handover/2026-11-28_wais_na_nanay_inquiry_chatbot_context.md`.
 
@@ -1693,11 +1725,12 @@ Owner decisions (2026-12-01):
 - **Never urgency**, not even when a supplier flag is real: no "maubusan", "ilan na lang",
   "ngayon lang", "price going up". The prompt forbids it and a filter in code removes any that
   slips through (`withoutUrgency` in chatbot-reply-engine.ts).
-- **Two follow-ups inside Facebook's 24-hour window** (promo messages are allowed only within
-  24 h of the customer's last message): ~3 h after the customer went quiet, and a last nudge
-  ~21 h after. Never 9 PM - 8 AM (moved to 8 AM, or the last nudge back to 8:30 PM).
-- **Delivered as a pop-up with a draft** to the sales agent (sales send it in Business Suite;
-  Meta hasn't approved automatic sending).
+- **Option A 3-stage follow-ups inside Facebook's 24-hour window (updated 2026-12-13, zero Meta AI dependency):**
+  - **Touch 1 (~2h high-intent / ~3h standard):** warm Wais na Nanay check-in on the exact item asked about.
+  - **Touch 2 (~10h high-intent / ~20h standard):** **Tailored Product Recommendation** — picks 1 in-stock (`shelfNumberOf() > 0`, no active Out-at-Supplier flag, not recently bought) alternative or natural pairing + catalog product photo + exact price (**no product links/URLs** until reviewed by owner).
+  - **Touch 3 (~21.5h, high-intent `ready` / `deciding` / `budget` ONLY, `>= 6h` after Touch 2):** ultra-short zero-pressure closing door-opener. Cold `asked`/`thinking` leads stop at Touch 2.
+  - Quiet hours remain 9 PM–8 AM PHT; stops immediately if the customer replies, orders, complains, or has an overdue lay-away.
+- **Delivered via Pancake (1-click Send via Pancake or controlled Auto-Send):** Sales can send directly from the follow-up pop-up (with optional Stage 2 catalog photo toggle), or Copy + Mark Sent. Auto-Send only fires when **both** `auto_send_enabled` (Master Auto-Send) and `followup_auto_send_enabled` are ON in `/dashboard/simulator`. Touch 1/2/3 reply rates and 7-day orders/revenue are tracked on `/dashboard/simulator`.
 
 How it works (built 2026-12-01):
 
@@ -1870,6 +1903,17 @@ How it works (built 2026-12-01):
     aren't flagged red.
 
 
+## Moving a payment between orders (2026-12-12)
+
+- **Why:** when a customer has two separate orders and asks to apply what they already paid on one order (e.g. a lay-away still waiting on missing items) onto another order that is ready to ship first, doing Merge → Split would cancel an invoice and change Order #s / QR codes.
+- **Move Payment** on Order Detail (Sales for their own/unassigned customers, Owners): moves part or all of an order's logged item payments directly onto another unpaid open order of the **same customer** in one atomic database step (`public.move_order_payment` via `POST /api/payments/move`), with zero Store Credit bounce, zero cancelled orders, and unchanged Order #s / QR codes.
+- **Rules & safeguards:**
+  - Source order must be pre-shipping (`Pending Payment` through `For Shipping`), with no tracking # (order or box), not assigned to a bus shipment, and no blocking open return case (nor on the target order). Fee-tagged portions (`SF`, `Penalty`, `Tip`), legacy `[Tip / Keep the change` notes, `[SPX Shipping Fee covered by Store Credit:` rows, and `SPX COD Remittance` rows stay on the source order; only movable item payments up to `LEAST(amount_paid, total_amount)` move (excess already credited to store credit cannot be double-spent).
+  - Whole payment rows re-point `order_id`; partial rows split cleanly while preserving `transfer_id` and `transfer_amount` so Payments Log `Amount ≠ OCR` and GCash statement matching stay exact.
+  - If a `COD` target reaches `₱0` balance, staff can optionally switch it to `Full Payment` (checkbox defaults on; strictly gated on `COD` hitting `₱0` in the RPC); `Lay-away` / `Installment` targets keep their payment type, and hitting `₱0` triggers `checkNewlyPaid`.
+  - If the source order drops back to owing a balance while `shipping_verified` or `Free Shipping` / `Paid items, SF only` was set, `shipping_verified` is automatically reset so Verify Shipping re-checks it. Both orders log `Payment Moved Out` / `Payment Moved In` in `order_logs` (shown in Order Activity & Notes).
+
+
 ## Warm Suki Acknowledgement & Privacy-Safe Life Notes (owner, 2026-12-10)
 
 - **Warm suki storekeeper, not an AI companion (Meta ToS compliant):** The Wais na Nanay chatbot stays strictly scoped as Negosyanteng Pinoy's buying assistant (within the 24-hour window, with human handoff). When a customer shares a personal/life moment without asking a product question (or says `"pass muna"` with a personal reason), it acknowledges warmly in 1–2 natural Taglish lines with **zero forced upsell or lay-away pitch**. When they share a life moment *and* ask a product/buying question, it gives 1 warm line first and then engages the full Buying Assistant (probing + Best Fit / Wais Budget / Upgrade picks). For off-topic/distress messages, it never acts as a therapist or open-ended chat buddy, never asks prying personal questions, and gives 1 brief kind line with zero selling.
@@ -1887,7 +1931,34 @@ How it works (built 2026-12-01):
   - On `/dashboard/customers/[id]` (`CustomerDetailHeader`), `Refund Store Credit` (`RefundStoreCreditDialog`) atomically locks the customer row, verifies `store_credit >= amount` (no zero-clamping), deducts the refunded amount in `store_credit_entries` (`reason = 'store_credit_refund'`), and logs an expense under `Customer Refund (store credit cash-out)` plus `audit_logs` in one transaction.
   - Excluded from P&L and Owner Dashboard `Net Profit` operating expenses (to avoid double-counting when the customer's prior overpayment/return was already booked) and **included** in Cash Flow (by `expense_date`) as cash out. (Distinct from `Customer Refund (store credit)` on returns, which is P&L-only / non-cash.)
 
+## Messenger Product-Link Ordering & Hybrid Verification (Option A, 2026-12-13)
+
+- **How it works:** Both Sales Agents (`Send Product Link` in Live Chat or `Copy Shop Link` on Products) and the Wais na Nanay Chatbot (when `shop_links_enabled = true`) can send HMAC-signed `/shop/p/[id]?t=...` links in Messenger. Customers open the mobile-first `/shop` storefront without logging in, pick exact child variants, browse/add multiple items to cart, choose COD / Lay-away / Installment / Full Payment, and submit directly into the CRM staging table `messenger_shop_orders`.
+- **Staging before POS (zero phantom stock/procurement impact):** Submitted web orders do **not** create a real `orders` row, lower `stock_level`, or enter Procurement Need-to-Buy / Picker until approved.
+- **Privacy on link forwarding:** Signed tokens never send raw phone numbers or addresses to the browser. Returning *suki* buyers see only a masked saved-details option hydrated server-side on submit.
+- **Instant Messenger summary & chatbot verification:** On submit, the server sends a formatted Taglish Order Summary to Messenger via Pancake (`sent_by_bot: true`) asking the customer to reply `CONFIRM` (or provides an `m.me` tap-to-confirm fallback if outside Meta's 24-hour window). Wais na Nanay classifies `CONFIRM` → `customer_confirmed` (or `needs_attention` if phone/address/flags need review) and Sales/Owners tap **Approve → Create POS Order** in Live Chat, Customer Detail, or `/dashboard/orders/web-orders`, which creates the POS order and sends a final Messenger confirmation.
+- **Review fixes (Claude, 2026-12-16, before the first live web order):**
+  - **A "no" inside a yes isn't a cancel.** "Confirm po, wag na po yung insurance" and "Sige, hindi na po ako
+    magpapalit" were read as cancellations. Now only a plain no ("Wag na po", "Cancel nalang") cancels; a no
+    mixed with a yes or a change request marks the order **needs attention** for sales.
+  - **Chats sales (or Meta AI) are handling:** a customer's "no" there may answer something else sales asked,
+    so the web order is never cancelled from it: it is marked needs attention and the agent gets a bell.
+    In chats the bot handles, a cancel still cancels the web order, and the agent now gets a bell too.
+  - **A reply never undoes an approval:** the bot changes a web order only while it is still open and not
+    converted (it waits 60-90 s before reading a message, and sales may approve in that time).
+  - **Cancel or change after CONFIRM is still caught**; a second "ok po" after confirming is ordinary chat.
+  - **No follow-ups after a web order:** a customer who sent a /shop cart (open, confirmed or converted)
+    doesn't get the Touch 1/2/3 "interested pa po ba?" messages.
+  - **Prices that changed since the customer ordered:** Approve asks first (old vs new prices); the order
+    uses today's price, so tell the customer. The Messenger "Na-process na po" message quotes the real
+    POS total.
+  - **Installment web orders** get the usual terms: half down (COD), the rest over 3 months.
+  - **A phone match alone doesn't link the chat.** OFWs order for family with the receiver's phone: the order
+    goes on the receiver's customer record, but the buyer's Messenger is linked to it only when the name
+    matches too (owner rule: auto-link needs phone + name).
+
 ## All Notifications Page & Owner Action Tasks (owner, 2026-12-14)
 
 - **Full Notification History (`/dashboard/notifications`):** The Bell dropdown shows the latest 20 items (with the exact unread count) and a sticky **See all notifications** link at the bottom. `/dashboard/notifications` supports searching, filtering by status (`All`, `Unread`, `Action needed`, `Read`), category, and date range, opening full details, and a 1-click **Add to My Tasks** button.
 - **Discrete Owner Action Tasks (`owner_cancel_request`, `owner_refund`, `owner_action`):** When staff submit a **Paid order cancel request** or a discrete **Refund / Credit shortfall** alert that is not already tracked in `OwnerTodoCard`, the system creates a deduplicated shared task for the `Owners` team (`team = 'owners'`). It pops up in `StaffTaskPopup`, appears in the owner's **My tasks** (`Tasks` badge + top of `/dashboard/tasks`), exposes a 1-click **Decide Cancel (Store Credit / Refund)** button on cancel requests, and auto-closes as **Done** once the order is cancelled or the refund is recorded.
+

@@ -42,9 +42,18 @@ export function shouldAutoSendCommentPm(
 }
 
 /** Strips false "Nag-PM na po kami" claims when no PM is actually sent. */
-export function adjustPublicReplyWithoutPm(text: string): string {
-  const parts = text.trim().split(/(?<=[.!?])\s+|\n+/);
-  const kept = parts.map((p) => p.trim()).filter((p) => p && !PM_CLAIM_RE.test(p));
+export function adjustPublicReplyWithoutPm(
+  text: string,
+  opts: { requireInboxCta?: boolean } = {}
+): string {
+  const parts = text
+    .trim()
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const kept = parts.filter((p) => !PM_CLAIM_RE.test(p));
+  const hadPmClaim = kept.length < parts.length;
+  if (!hadPmClaim && !opts.requireInboxCta) return text.trim();
   if (kept.length === 0) return DEFAULT_NO_PM_PUBLIC;
   const joined = kept.join(' ').trim();
   if (/message\s+(?:po\s+)?kayo|inbox\s+namin/i.test(joined)) return joined;
@@ -309,7 +318,10 @@ export async function sendCommentReplies(
     }
 
     if (claimedPublic) {
-      const pubTextToSend = params.isBot && !hasPm ? adjustPublicReplyWithoutPm(rawPubText) : rawPubText;
+      const pubTextToSend =
+        params.isBot && !hasPm
+          ? adjustPublicReplyWithoutPm(rawPubText, { requireInboxCta: params.sendPm })
+          : rawPubText;
       const pubRes = await replyPancakeComment({
         conversationId: row.pancakeConversationId,
         messageId: row.pancakeMessageId,

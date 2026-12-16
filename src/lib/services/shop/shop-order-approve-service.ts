@@ -4,18 +4,33 @@ import { buildPriceList, defaultPriceType, resolvePrice, selectWithPriceColumns 
 import { sendMessengerReply } from '@/lib/services/chatbot/messenger-send-service';
 import { normalizePhMobile } from '@/lib/services/customers/ph-address-normalizer';
 import { createOrder } from '@/lib/services/orders/order-creation';
+import { computeOrderTotals } from '@/lib/services/orders/order-utils';
 import { recordAgreedOnOrder } from '@/lib/services/supplier-stock/supplier-flag-prompts';
-import { listActiveFlags } from '@/lib/services/supplier-stock/supplier-flag-service';
 import { shortOrderId } from '@/lib/shipping/ship-hold-rules';
-import { formatFinalPosConfirmedMessage } from '@/lib/shop/shop-rules';
+import {
+  computePaymentPlanBreakdown,
+  describeShopPriceChanges,
+  formatFinalPosConfirmedMessage,
+  shopNamesLikelySamePerson,
+} from '@/lib/shop/shop-rules';
 import { checkOrderAgainstFlags } from '@/lib/supplier-stock/order-flag-check';
 import { SUPPLIER_FLAG_LABELS } from '@/lib/supplier-stock/supplier-flag-rules';
-import { mapShopOrderRow, ShopOrderError } from './shop-order-service';
+import {
+  assertShopCustomerAccess,
+  isHiddenOrInvalidShopProduct,
+  isUuid,
+  loadEffectiveFlagsForProducts,
+  logStaffShopMessengerSend,
+  resolveCallerAgentIds,
+  ShopOrderError,
+} from './shop-order-access';
+import { mapShopOrderRow } from './shop-order-service';
 
 async function resolveOrCreateCustomerForShopOrder(
   supabase: SupabaseClient,
   order: ReturnType<typeof mapShopOrderRow>,
-  caller: { id: string; name: string; isManagement?: boolean }
+  caller: { id: string; name: string; isManagement?: boolean },
+  callerAgentIds?: Set<string>
 ): Promise<string> {
   if (order.customerId) {
     if (order.psid) {
@@ -31,10 +46,22 @@ async function resolveOrCreateCustomerForShopOrder(
   if (order.psid) {
     const { data: byPsid } = await supabase
       .from('customers')
-      .select('id')
+      .select('id, assigned_agent_id, assigned_agent_name')
       .eq('psid', order.psid)
       .maybeSingle();
-    if (byPsid?.id) return String(byPsid.id);
+    if (byPsid?.id) {
+      if (
+        !caller.isManagement &&
+        byPsid.assigned_agent_id &&
+        !(callerAgentIds ?? new Set([caller.id])).has(String(byPsid.assigned_agent_id))
+      ) {
+        throw new ShopOrderError(
+          `Customer is assigned to ${byPsid.assigned_agent_name || 'another sales agent'}.`,
+          403
+        );
+      }
+      return String(byPsid.id);
+    }
   }
 
   const normPhone = normalizePhMobile(order.receiverPhone);
@@ -42,14 +69,27 @@ async function resolveOrCreateCustomerForShopOrder(
     const tail = normPhone.slice(-10);
     const { data: byPhone } = await supabase
       .from('customers')
-      .select('id, mobile_number')
+      .select('id, full_name, mobile_number, assigned_agent_id, assigned_agent_name')
       .ilike('mobile_number', `%${tail.slice(-7)}%`)
       .limit(10);
     const match = (byPhone ?? []).find(
       (c) => normalizePhMobile(String(c.mobile_number || '')) === normPhone
     );
     if (match?.id) {
-      if (order.psid) {
+      if (
+        !caller.isManagement &&
+        match.assigned_agent_id &&
+        !(callerAgentIds ?? new Set([caller.id])).has(String(match.assigned_agent_id))
+      ) {
+        throw new ShopOrderError(
+          `Customer is assigned to ${match.assigned_agent_name || 'another sales agent'}.`,
+          403
+        );
+      }
+      // Link this Messenger chat to the customer only when the name matches too (owner rule:
+      // auto-link needs phone + name). An OFW ordering for family types the receiver's phone;
+      // the order still goes to the receiver's record, but the buyer's chat isn't linked to it.
+      if (order.psid && shopNamesLikelySamePerson(order.receiverName, match.full_name)) {
         await supabase
           .from('customers')
           .update({ psid: order.psid })
@@ -86,72 +126,12 @@ async function resolveOrCreateCustomerForShopOrder(
   return String(created.id);
 }
 
-async function logStaffMessengerSend(
-  supabase: SupabaseClient,
-  params: {
-    psid: string;
-    customerName: string;
-    staffName: string;
-    text: string;
-    channel: 'pancake' | 'meta';
-    fbMid: string | null;
-    sendStartedMs: number;
-    shopOrderId: string;
-    orderCode: string;
-  }
-) {
-  const metadata: Record<string, unknown> = {
-    sent_by_staff: params.staffName,
-    delivery: 'sent',
-    delivery_channel: params.channel,
-    messenger_shop_order_id: params.shopOrderId,
-    order_code: params.orderCode,
-    ...(params.fbMid ? { fb_mid: params.fbMid } : {}),
-  };
-  const recentCut = new Date(params.sendStartedMs - 10_000).toISOString();
-  const { data: recentEchoes } = await supabase
-    .from('conversation_logs')
-    .select('id, metadata')
-    .eq('customer_psid', params.psid)
-    .eq('sender_type', 'agent')
-    .eq('message_text', params.text)
-    .gte('created_at', recentCut)
-    .order('created_at', { ascending: false })
-    .limit(5);
-
-  const echoRow = (recentEchoes ?? []).find((row) => {
-    const meta = (row.metadata as Record<string, unknown> | null) ?? null;
-    return !meta?.sent_by_bot && !meta?.sent_by_staff && meta?.delivery !== 'failed';
-  });
-  if (echoRow) {
-    await supabase
-      .from('conversation_logs')
-      .update({ metadata: { ...((echoRow.metadata as Record<string, unknown>) || {}), ...metadata } })
-      .eq('id', echoRow.id);
-    return;
-  }
-
-  const { error } = await supabase.from('conversation_logs').insert({
-    customer_psid: params.psid,
-    customer_name: params.customerName,
-    message_text: params.text,
-    sender_type: 'agent',
-    chatbot_processed_at: new Date().toISOString(),
-    metadata,
-  });
-  if (error?.code === '23505' && params.fbMid) {
-    await supabase
-      .from('conversation_logs')
-      .update({ metadata })
-      .eq('metadata->>fb_mid', params.fbMid);
-  }
-}
 
 export async function approveMessengerShopOrder(
   supabase: SupabaseClient,
   shopOrderId: string,
   caller: { id: string; name: string; isManagement?: boolean; isSales?: boolean },
-  opts: { ackSupplierFlags?: boolean; sendMessengerConfirmation?: boolean } = {}
+  opts: { ackSupplierFlags?: boolean; ackPriceChange?: boolean; sendMessengerConfirmation?: boolean } = {}
 ): Promise<{
   orderId: string;
   shortId: string;
@@ -183,37 +163,47 @@ export async function approveMessengerShopOrder(
     throw new ShopOrderError('This web order has no items.', 400);
   }
 
-  if (order.customerId) {
-    const { data: custOwner } = await supabase
-      .from('customers')
-      .select('assigned_agent_id, assigned_agent_name')
-      .eq('id', order.customerId)
-      .maybeSingle();
-    if (
-      custOwner?.assigned_agent_id &&
-      String(custOwner.assigned_agent_id) !== caller.id &&
-      !caller.isManagement
-    ) {
-      throw new ShopOrderError(
-        `Customer is assigned to ${custOwner.assigned_agent_name || 'another sales agent'}.`,
-        403
-      );
-    }
-  }
+  const callerAgentIds = caller.isManagement ? undefined : await resolveCallerAgentIds(supabase, caller);
+  await assertShopCustomerAccess(supabase, caller, {
+    customerId: order.customerId,
+    psid: order.psid,
+    assignedAgentId: order.assignedAgentId,
+    callerAgentIds,
+  });
 
   const productIds = Array.from(new Set(order.items.map((i) => i.productId)));
-  const { data: childCheck } = await supabase
-    .from('products')
-    .select('parent_id')
-    .in('parent_id', productIds)
-    .limit(1);
+  if (productIds.some((id) => !isUuid(id))) {
+    throw new ShopOrderError('Order contains an invalid product reference.', 400);
+  }
+
+  const [{ data: childCheck }, { data: prodRows, error: prodErr }] = await Promise.all([
+    supabase.from('products').select('parent_id').in('parent_id', productIds).limit(1),
+    selectWithPriceColumns((cols) =>
+      supabase
+        .from('products')
+        .select(`id, name, category, variant_name, parent_id, initial_unit_cost, ${cols}`)
+        .in('id', productIds)
+    ),
+  ]);
+  if (prodErr) throw prodErr;
   if (childCheck && childCheck.length > 0) {
     throw new ShopOrderError('Orders must use specific variants, not a parent product.', 400);
   }
 
-  const flags = Object.fromEntries(
-    (await listActiveFlags(supabase, productIds)).map((f) => [f.productId, f])
-  );
+  const rawProdList = (prodRows ?? []) as unknown as Array<
+    Record<string, unknown> & {
+      id: string;
+      parent_id?: string | null;
+      name?: unknown;
+      category?: unknown;
+      variant_name?: unknown;
+    }
+  >;
+  if (rawProdList.some((p) => isHiddenOrInvalidShopProduct(p))) {
+    throw new ShopOrderError('One of the ordered products is no longer available.', 400);
+  }
+
+  const flags = await loadEffectiveFlagsForProducts(supabase, rawProdList);
   const flagRes = checkOrderAgainstFlags(
     order.items.map((i) => ({
       productId: i.productId,
@@ -258,8 +248,9 @@ export async function approveMessengerShopOrder(
       .eq('id', shopOrderId)
       .is('converted_order_id', null);
 
+  let posOrderId: string | null = null;
   try {
-    const customerId = await resolveOrCreateCustomerForShopOrder(supabase, order, caller);
+    const customerId = await resolveOrCreateCustomerForShopOrder(supabase, order, caller, callerAgentIds);
 
     let hasPastInstallment = false;
     if (order.paymentType === 'Installment') {
@@ -273,15 +264,7 @@ export async function approveMessengerShopOrder(
       hasPastInstallment = Boolean(instRows && instRows.length > 0);
     }
 
-    // Authoritative server-side cost & price lookup (never expose cost to public/clients).
-    const { data: prodRows, error: prodErr } = await selectWithPriceColumns((cols) =>
-      supabase.from('products').select(`id, name, initial_unit_cost, ${cols}`).in('id', productIds)
-    );
-    if (prodErr) throw prodErr;
-
-    const prodMap = new Map(
-      ((prodRows ?? []) as Array<Record<string, unknown>>).map((p) => [String(p.id), p])
-    );
+    const prodMap = new Map(rawProdList.map((p) => [String(p.id), p]));
     const isInstallmentFirstTimer = order.paymentType === 'Installment' && !hasPastInstallment;
 
     const orderItems = order.items.map((it) => {
@@ -307,6 +290,30 @@ export async function approveMessengerShopOrder(
       };
     });
 
+    // The customer confirmed the snapshot prices. If a price changed since (a sale ended,
+    // a price update), sales must agree and tell the customer before the order is made.
+    const priceChanges = describeShopPriceChanges(
+      order.items.map((it) => ({ productName: it.productName, quantity: it.quantity, unitPrice: it.unitPrice })),
+      orderItems.map((it) => ({ productName: it.productName, quantity: it.quantity, unitPrice: it.sellingPriceAtSale }))
+    );
+    const { subtotal: posSubtotal, totalDiscount: posDiscount, insuranceFee: posInsurance } = computeOrderTotals(
+      orderItems,
+      order.includeInsurance
+    );
+    const posTotal = Math.round((posSubtotal - posDiscount + posInsurance) * 100) / 100;
+    if (priceChanges.length > 0 && !opts.ackPriceChange) {
+      throw new ShopOrderError(
+        `PRICE_CHANGED: Total ₱${Math.round(order.estimatedTotal).toLocaleString('en-PH')} → ₱${Math.round(posTotal).toLocaleString('en-PH')} (${priceChanges.join('; ')})`,
+        409
+      );
+    }
+
+    // Installment: half down (COD), the rest over 3 months (owner-approved terms, 2026-11-30).
+    const installmentMonthly =
+      order.paymentType === 'Installment'
+        ? computePaymentPlanBreakdown(posTotal, posTotal).installmentMonthly
+        : null;
+
     const shippingDetails = [
       `Receiver: ${order.receiverName}`,
       `Phone: ${order.receiverPhone}`,
@@ -329,9 +336,12 @@ export async function approveMessengerShopOrder(
       isDownpaymentCOD: false,
       isInstallmentFirstTimer,
       amountPaid: 0,
+      ...(order.paymentType === 'Installment' && installmentMonthly
+        ? { installmentMonths: 3, monthlyPayment: installmentMonthly }
+        : {}),
     };
 
-    const posOrderId = await createOrder(supabase, values, {
+    posOrderId = await createOrder(supabase, values, {
       userId: caller.id,
       salesPersonId: caller.id,
       salesPersonName: caller.name,
@@ -339,12 +349,8 @@ export async function approveMessengerShopOrder(
       callerIsSales: Boolean(caller.isSales || !caller.isManagement),
     });
 
-    if (flagRes.agreedProductIds.length > 0) {
-      await recordAgreedOnOrder(supabase, posOrderId, flagRes.agreedProductIds, caller.name);
-    }
-
     const nowIso = new Date().toISOString();
-    await supabase
+    const { error: convErr } = await supabase
       .from('messenger_shop_orders')
       .update({
         status: 'converted',
@@ -357,39 +363,55 @@ export async function approveMessengerShopOrder(
         updated_at: nowIso,
       })
       .eq('id', shopOrderId);
+    if (convErr) {
+      console.error(`[ShopApprove] ${order.orderCode} -> POS ${posOrderId} created, but marking converted failed:`, convErr.message);
+    }
+
+    if (flagRes.agreedProductIds.length > 0) {
+      await recordAgreedOnOrder(supabase, posOrderId, flagRes.agreedProductIds, caller.name).catch((e) =>
+        console.error('[ShopApprove] recordAgreedOnOrder failed:', e)
+      );
+    }
 
     const shortId = shortOrderId(posOrderId);
     let messengerSent = false;
     let messengerError: string | undefined;
 
     if (opts.sendMessengerConfirmation !== false && order.psid) {
-      const confirmText = formatFinalPosConfirmedMessage(order, shortId);
-      const sendStartedMs = Date.now();
-      const sendRes = await sendMessengerReply(supabase, {
-        psid: order.psid,
-        text: confirmText,
-        isAutomated: false,
-      });
-      messengerSent = sendRes.ok;
-      messengerError = sendRes.error;
-      if (sendRes.ok) {
-        await logStaffMessengerSend(supabase, {
+      try {
+        const confirmText = formatFinalPosConfirmedMessage({ ...order, estimatedTotal: posTotal }, shortId);
+        const sendStartedMs = Date.now();
+        const sendRes = await sendMessengerReply(supabase, {
           psid: order.psid,
-          customerName: order.receiverName,
-          staffName: caller.name,
           text: confirmText,
-          channel: sendRes.channel,
-          fbMid: sendRes.messageId,
-          sendStartedMs,
-          shopOrderId: order.id,
-          orderCode: order.orderCode,
+          isAutomated: false,
         });
+        messengerSent = sendRes.ok;
+        messengerError = sendRes.error;
+        if (sendRes.ok) {
+          await logStaffShopMessengerSend(supabase, {
+            psid: order.psid,
+            customerName: order.receiverName,
+            staffName: caller.name,
+            text: confirmText,
+            channel: sendRes.channel,
+            fbMid: sendRes.messageId,
+            sendStartedMs,
+            shopOrderId: order.id,
+            orderCode: order.orderCode,
+          });
+        }
+      } catch (msgErr) {
+        messengerSent = false;
+        messengerError = msgErr instanceof Error ? msgErr.message : String(msgErr);
       }
     }
 
     return { orderId: posOrderId, shortId, customerId, messengerSent, messengerError };
   } catch (err) {
-    await releaseClaim();
+    if (!posOrderId) {
+      await releaseClaim();
+    }
     throw err;
   }
 }

@@ -78,10 +78,13 @@ export function PendingShopOrdersCard({
     search,
   });
 
-  const handleApprove = async (order: MessengerShopOrder, ackSupplierFlags = false) => {
+  const handleApprove = async (
+    order: MessengerShopOrder,
+    acks: { ackSupplierFlags?: boolean; ackPriceChange?: boolean } = {}
+  ) => {
     try {
       const res = await approveOrder(order.id, {
-        ackSupplierFlags,
+        ...acks,
         sendMessengerConfirmation: sendConfirmMsg,
       });
       toast({
@@ -98,7 +101,18 @@ export function PendingShopOrdersCard({
       if (e.status === 409 && e.message.startsWith('NEEDS_FLAG_ACK:')) {
         const items = e.message.replace('NEEDS_FLAG_ACK:', '').trim();
         if (window.confirm(`Supplier flag alert on: ${items}\n\nCustomer knows and agrees to proceed?`)) {
-          await handleApprove(order, true);
+          await handleApprove(order, { ...acks, ackSupplierFlags: true });
+        }
+        return;
+      }
+      if (e.status === 409 && e.message.startsWith('PRICE_CHANGED:')) {
+        const detail = e.message.replace('PRICE_CHANGED:', '').trim();
+        if (
+          window.confirm(
+            `Prices changed since the customer ordered ${order.orderCode}:\n${detail}\n\nCreate the order at today's prices? Tell the customer the new total first.`
+          )
+        ) {
+          await handleApprove(order, { ...acks, ackPriceChange: true });
         }
         return;
       }

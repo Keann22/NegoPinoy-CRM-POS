@@ -138,11 +138,11 @@ export function SendProductLinkDialog({
             size="sm"
             variant="outline"
             disabled={sendingId !== null}
-            onClick={() => handleAction(null, null, Boolean(psid))}
+            onClick={() => handleAction(null, null, false)}
             className="shrink-0 text-xs"
           >
             <Store className="mr-1 h-3.5 w-3.5" />
-            Full Catalog
+            Insert Catalog
           </Button>
         </div>
 

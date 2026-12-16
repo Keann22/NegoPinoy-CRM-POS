@@ -73,12 +73,22 @@ export function ChatCommentWorkspace({
   const combinedLabel = sending
     ? 'Sending...'
     : canSendPublic && canSendPm
-    ? 'Reply Comment + Send PM'
-    : canSendPublic
-    ? 'Send Remaining Comment'
-    : canSendPm
-    ? 'Send Remaining PM'
-    : 'Both Sent ✓';
+      ? 'Reply Comment + Send PM'
+      : canSendPublic
+        ? comment.pmReplySentAt
+          ? 'Send Remaining Comment'
+          : 'Send Comment Reply'
+        : canSendPm
+          ? comment.publicReplySentAt
+            ? 'Send Remaining PM'
+            : 'Send Private PM'
+          : comment.publicReplySentAt && comment.pmReplySentAt
+            ? 'Both Sent ✓'
+            : comment.publicReplySentAt
+              ? 'Comment Sent ✓'
+              : comment.pmReplySentAt
+                ? 'PM Sent ✓'
+                : 'Write a Reply to Send';
 
   return (
     <div className="flex-1 flex flex-col bg-background min-w-0 h-full overflow-y-auto">

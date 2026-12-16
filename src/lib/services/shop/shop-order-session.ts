@@ -2,7 +2,15 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AddOrNewOrderOption } from '@/lib/messenger-ai/new-order-rules';
 import { OPEN_ORDER_STATUSES, phtToday } from '@/lib/shipping/ship-hold-rules';
 import { maskAddress, maskPhPhone } from '@/lib/shop/shop-rules';
-import { verifyShopToken } from '@/lib/shop/shop-token';
+import {
+  assertShopCustomerAccess,
+  filterShopOrdersForAgent,
+  isUuid,
+  isValidPsid,
+  sanitizePostgrestSearch,
+  ShopOrderError,
+} from './shop-order-access';
+import { verifyShopOrderReceiptToken, verifyShopToken } from '@/lib/shop/shop-token';
 import { buildMessengerPageUrl } from './shop-catalog-service';
 import type {
   MessengerShopOrder,
@@ -249,6 +257,7 @@ export async function resolveShopSession(
     maskedAddress: hasSavedDetails ? maskAddress(cust?.fullAddress) : null,
     isReturningSuki: cust?.isReturningSuki ?? false,
     hasOverdueInstallment: cust?.hasOverdueInstallment ?? false,
+    hasPastInstallment: cust?.hasPastInstallment ?? false,
     preferredPayment: cust?.preferredPayment ?? null,
     greetingTagline: personaGreetingTagline(cust?.personaType ?? null),
   };
@@ -257,7 +266,8 @@ export async function resolveShopSession(
 export async function getPublicShopOrderStatus(
   supabase: SupabaseClient,
   orderCode: string,
-  token?: string | null
+  token?: string | null,
+  receiptToken?: string | null
 ) {
   const cleanCode = String(orderCode || '').trim().toUpperCase();
   if (!cleanCode) return null;
@@ -270,6 +280,10 @@ export async function getPublicShopOrderStatus(
   const order = mapShopOrderRow(data as Record<string, unknown>);
   const verified = verifyShopToken(token);
   const ownsToken = Boolean(verified && order.psid && verified.p === order.psid);
+  const hasReceipt = verifyShopOrderReceiptToken(receiptToken, order.orderCode);
+  if (!ownsToken && !hasReceipt) {
+    return null;
+  }
   return {
     orderCode: order.orderCode,
     status: order.status,
@@ -287,4 +301,93 @@ export async function getPublicShopOrderStatus(
     messengerFallbackUrl: buildMessengerPageUrl(`CONFIRM ${order.orderCode}`),
     createdAt: order.createdAt,
   };
+}
+
+export async function listMessengerShopOrders(
+  supabase: SupabaseClient,
+  filter: {
+    status?: string;
+    customerId?: string;
+    psid?: string;
+    search?: string;
+    limit?: number;
+    allowedAgentIds?: Set<string>;
+  } = {}
+): Promise<MessengerShopOrder[]> {
+  let query = supabase
+    .from('messenger_shop_orders')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(Math.min(100, Math.max(1, Number(filter.limit || 50))));
+
+  if (filter.status && filter.status !== 'all') {
+    if (filter.status === 'open') {
+      query = query.in('status', ['pending_confirmation', 'customer_confirmed', 'needs_attention']);
+    } else {
+      query = query.eq('status', filter.status);
+    }
+  }
+  const cleanCustId = isUuid(filter.customerId) ? filter.customerId!.trim() : null;
+  const cleanPsid = isValidPsid(filter.psid) ? filter.psid!.trim() : null;
+  if ((filter.customerId || filter.psid) && !cleanCustId && !cleanPsid) {
+    return [];
+  }
+  if (cleanCustId && cleanPsid) {
+    query = query.or(`customer_id.eq.${cleanCustId},psid.eq.${cleanPsid}`);
+  } else if (cleanCustId) {
+    query = query.eq('customer_id', cleanCustId);
+  } else if (cleanPsid) {
+    query = query.eq('psid', cleanPsid);
+  }
+  if (filter.search?.trim()) {
+    const q = sanitizePostgrestSearch(filter.search);
+    if (q) {
+      query = query.or(`order_code.ilike.%${q}%,receiver_name.ilike.%${q}%,receiver_phone.ilike.%${q}%`);
+    }
+  }
+
+  const { data, error } = await query;
+  if (error) throw error;
+  const mapped = ((data ?? []) as Array<Record<string, unknown>>).map(mapShopOrderRow);
+  return filterShopOrdersForAgent(supabase, mapped, filter.allowedAgentIds);
+}
+
+export async function cancelMessengerShopOrder(
+  supabase: SupabaseClient,
+  shopOrderId: string,
+  caller: { id: string; name: string; isManagement?: boolean },
+  reason?: string
+): Promise<MessengerShopOrder> {
+  const { data: existing, error } = await supabase
+    .from('messenger_shop_orders')
+    .select('*')
+    .eq('id', shopOrderId)
+    .maybeSingle();
+  if (error || !existing) throw new ShopOrderError('Web order not found.', 404);
+
+  const row = mapShopOrderRow(existing as Record<string, unknown>);
+  if (row.status === 'converted') {
+    throw new ShopOrderError('This web order was already converted into a POS order.', 409);
+  }
+  await assertShopCustomerAccess(supabase, caller, {
+    customerId: row.customerId,
+    psid: row.psid,
+    assignedAgentId: row.assignedAgentId,
+  });
+
+  const { data: updated, error: updErr } = await supabase
+    .from('messenger_shop_orders')
+    .update({
+      status: 'cancelled',
+      cancel_reason: reason?.trim() || `Cancelled by ${caller.name}`,
+      reviewed_by_id: caller.id,
+      reviewed_by_name: caller.name,
+      reviewed_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', shopOrderId)
+    .select('*')
+    .single();
+  if (updErr) throw updErr;
+  return mapShopOrderRow(updated as Record<string, unknown>);
 }

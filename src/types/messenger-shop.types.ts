@@ -72,6 +72,7 @@ export interface ShopSessionContext {
   maskedAddress: string | null;
   isReturningSuki: boolean;
   hasOverdueInstallment: boolean;
+  hasPastInstallment?: boolean;
   preferredPayment?: MessengerShopPaymentType | null;
   greetingTagline?: string | null;
 }

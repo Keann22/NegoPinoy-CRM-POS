@@ -151,11 +151,9 @@ export async function generateCommentReplyDraft(
   const shouldSendPm = !shouldEscalate && canPrivateReply && Boolean(parsed.should_send_pm);
   const fallbackPublic = 'Hello po! Ipapasa po namin agad ang tanong ninyo sa aming sales team para ma-assist kayo. Salamat po!';
   const rawPublicReply = typeof parsed.public_reply === 'string' ? parsed.public_reply.trim() : '';
-  let publicDraft = isNonProductBanter
-    ? toMessengerText(rawPublicReply)
-    : toMessengerText(rawPublicReply || fallbackPublic);
+  let publicDraft = isNonProductBanter ? '' : toMessengerText(rawPublicReply || fallbackPublic);
   if (!shouldSendPm && !shouldEscalate && !canPrivateReply) {
-    publicDraft = adjustPublicReplyWithoutPm(publicDraft);
+    publicDraft = adjustPublicReplyWithoutPm(publicDraft, { requireInboxCta: false });
   }
   const pmDraft = shouldSendPm ? toMessengerText(String(parsed.pm_reply || '')) : '';
 

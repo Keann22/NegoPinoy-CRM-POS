@@ -6,6 +6,7 @@ import {
   uploadPancakeMedia,
 } from '@/lib/services/pancake/pancake-client';
 import { sanitizeFollowupDraft } from './chat-followup-draft';
+import { customerOrderedSince } from './chat-followup-order-check';
 import { META_AUTO_WINDOW_MS, sendMessengerReply } from './messenger-send-service';
 import { isMetaSystemOrNoise } from './meta-thread-state';
 
@@ -225,20 +226,10 @@ export async function sendFollowupViaPancake(
     return { ok: false, skippedReason: 'customer_replied', error: 'Customer already replied.' };
   }
 
-  // Re-check recent non-cancelled orders (2h pre-inquiry buffer so yesterday's suki orders never block today's inquiry)
-  const { data: cust } = await supabase.from('customers').select('id').eq('psid', row.customer_psid).maybeSingle();
-  if (cust?.id) {
-    const sinceIso = new Date(lastCustMs - 2 * 3600_000).toISOString();
-    const { data: orders } = await supabase
-      .from('orders')
-      .select('id, status')
-      .eq('customer_id', cust.id)
-      .gte('created_at', sinceIso)
-      .limit(5);
-    if ((orders ?? []).some((o) => !/cancel/i.test(String(o.status || '')))) {
-      await supabase.from('chat_followups').update({ status: 'ordered' }).eq('id', row.id).eq('status', 'open');
-      return { ok: false, skippedReason: 'customer_ordered', error: 'Customer already placed an order.' };
-    }
+  // Re-check orders, web cart orders included (2h pre-inquiry buffer so yesterday's suki orders never block today's inquiry)
+  if (await customerOrderedSince(supabase, row.customer_psid, new Date(lastCustMs - 2 * 3600_000).toISOString())) {
+    await supabase.from('chat_followups').update({ status: 'ordered' }).eq('id', row.id).eq('status', 'open');
+    return { ok: false, skippedReason: 'customer_ordered', error: 'Customer already placed an order.' };
   }
 
   // Auto-send safety: if a human agent already replied after this card was created, skip

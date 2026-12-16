@@ -87,7 +87,7 @@ export function computePaymentPlanBreakdown(
 }
 
 const CANCEL_RE =
-  /\b(?:cancel(?:led)?|kansel|wag\s*na|huwag\s*na|pass\s*muna|hindi\s*na\s*po|ayaw\s*ko\s*na|bawi(?:in)?)\b/i;
+  /\b(?:cancel(?:led)?|kansel|wag\s*na|huwag\s*na|pass\s*muna|hindi\s*na\s*po|ayaw\s*ko\s*na|bawiin)\b/i;
 const EDIT_OR_QUESTION_RE =
   /\?|(?:\b(?:palit(?:an)?|change|baguhin|dagdag|add\s*pa|bawas|remove|tanggal|magkano|hm|how\s*much|pwede\s*ba|iba|kulay|color|size|wrong|mali|address|number|phone)\b)/i;
 const CONFIRM_RE =
@@ -98,9 +98,14 @@ export function classifyCustomerOrderReply(
 ): 'confirm' | 'cancel' | 'edit_or_question' | 'unknown' {
   const clean = String(text || '').trim();
   if (!clean) return 'unknown';
-  if (CANCEL_RE.test(clean)) return 'cancel';
-  if (EDIT_OR_QUESTION_RE.test(clean)) return 'edit_or_question';
-  if (CONFIRM_RE.test(clean)) return 'confirm';
+  const hasCancel = CANCEL_RE.test(clean);
+  const hasEdit = EDIT_OR_QUESTION_RE.test(clean);
+  const hasConfirm = CONFIRM_RE.test(clean);
+  // "Confirm po, wag na yung insurance" / "Sige, hindi na po ako magpapalit": cancel words
+  // inside a yes or a change request are not a cancellation. Only a plain no cancels.
+  if (hasCancel) return hasConfirm || hasEdit ? 'edit_or_question' : 'cancel';
+  if (hasEdit) return 'edit_or_question';
+  if (hasConfirm) return 'confirm';
   const strippedCode = clean.replace(/\bWEB-[A-Z0-9]{4,8}\b/gi, '').trim();
   if (!strippedCode && extractWebOrderCode(clean)) return 'confirm';
   return 'unknown';
@@ -145,6 +150,51 @@ export function evaluateOrderVerificationChecks(input: {
     suggestedAddToShortId: input.suggestedAddToShortId ?? null,
     needsAttentionReasons: reasons,
   };
+}
+
+/**
+ * Lines whose unit price changed between what the customer confirmed (web order snapshot)
+ * and today's price. Both lists are in the same order (approve rebuilds them from the snapshot).
+ */
+export function describeShopPriceChanges(
+  confirmed: Array<{ productName: string; quantity: number; unitPrice: number }>,
+  current: Array<{ productName: string; quantity: number; unitPrice: number }>
+): string[] {
+  const changes: string[] = [];
+  confirmed.forEach((before, i) => {
+    const after = current[i];
+    if (!after) return;
+    if (Math.abs(Number(before.unitPrice || 0) - Number(after.unitPrice || 0)) < 0.5) return;
+    changes.push(`${after.productName || before.productName}: ${peso(before.unitPrice)} → ${peso(after.unitPrice)}`);
+  });
+  return changes;
+}
+
+const NAME_NOISE = new Set(['maam', 'mam', 'sir', 'mrs', 'ms', 'mr', 'miss', 'jr', 'sr', 'ii', 'iii', 'dela', 'de', 'del', 'la', 'ng']);
+
+function nameTokens(raw: string | null | undefined): Set<string> {
+  return new Set(
+    String(raw || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[̀-ͯ]/g, '')
+      .replace(/[^a-z\s]/g, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 2 && !NAME_NOISE.has(t))
+  );
+}
+
+/**
+ * Conservative "same person" check before linking a Messenger chat to a customer found by
+ * phone: at least two name words in common (first + last name). One-word names never match.
+ */
+export function shopNamesLikelySamePerson(a: string | null | undefined, b: string | null | undefined): boolean {
+  const ta = nameTokens(a);
+  const tb = nameTokens(b);
+  if (ta.size < 2 || tb.size < 2) return false;
+  let shared = 0;
+  for (const t of ta) if (tb.has(t)) shared++;
+  return shared >= 2;
 }
 
 function peso(amount: number): string {
