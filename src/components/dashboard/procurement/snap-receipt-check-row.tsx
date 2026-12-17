@@ -151,9 +151,11 @@ export function SnapReceiptCheckRow({
               <p className="text-[11px] text-slate-500">
                 {line.matchedBy === 'staff' && line.resolvedByName
                   ? `Matched by ${line.resolvedByName}`
-                  : line.matchedBy
-                    ? `Auto (${line.matchedBy})`
-                    : 'Matched'}
+                  : line.matchedBy === 'alias_fuzzy'
+                    ? 'Auto (close alias)'
+                    : line.matchedBy
+                      ? `Auto (${line.matchedBy})`
+                      : 'Matched'}
               </p>
               {onUnmatchLine && (line.checkStatus === 'pending' || line.checkStatus === 'removed') && (
                 <button

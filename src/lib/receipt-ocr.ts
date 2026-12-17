@@ -1,4 +1,5 @@
 import { createWorker } from 'tesseract.js';
+import { buildReceiptHintBlock, type ReceiptOcrHints } from '@/lib/receipt-ocr-hints';
 
 /**
  * Receipt OCR helpers for the Procurement "Scan Receipt" flow.
@@ -94,7 +95,10 @@ function splitDataUri(input: string): { mimeType: string; data: string } {
  * the stub that broke the old feature). Returns null on ANY failure (missing
  * key, quota, bad response) so the caller falls back to Tesseract + Vision.
  */
-export async function runGeminiReceipt(imageBase64: string): Promise<ParsedReceiptLine[] | null> {
+export async function runGeminiReceipt(
+  imageBase64: string,
+  hints?: ReceiptOcrHints,
+): Promise<ParsedReceiptLine[] | null> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     console.warn('[ScanReceipt] Gemini skipped: GEMINI_API_KEY is not set');
@@ -103,7 +107,7 @@ export async function runGeminiReceipt(imageBase64: string): Promise<ParsedRecei
   const model = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
   const { mimeType, data } = splitDataUri(imageBase64);
 
-  const promptText =
+  const basePromptText =
     'You are a meticulous data-entry assistant reading a supplier purchase receipt for a Philippine ' +
     'retail business. The receipt may be thermal-printed, photographed at an angle, or handwritten. ' +
     'Extract every PRODUCT line item. For each item return: "code" = the supplier\'s printed product ' +
@@ -118,6 +122,8 @@ export async function runGeminiReceipt(imageBase64: string): Promise<ParsedRecei
     '"CY-D10-7", "HA-130-39cm"). ' +
     'Never include supplier/store names, prices, or peso amounts inside "name". ' +
     'Ignore subtotals, totals, VAT/tax, discounts, cash/change, and any non-item lines. Return only the JSON.';
+  const hintBlock = buildReceiptHintBlock(hints);
+  const promptText = hintBlock ? `${basePromptText}\n\n${hintBlock}` : basePromptText;
 
   try {
     const res = await fetch(
@@ -170,11 +176,12 @@ export async function runGeminiReceipt(imageBase64: string): Promise<ParsedRecei
     const items = Array.isArray(parsed?.items) ? parsed.items : [];
 
     return items
-      .map((it: any): ParsedReceiptLine => {
-        const name = String(it?.name || '').trim();
-        const code = String(it?.code || '').trim();
-        const qty = Number(it?.quantity);
-        const unitCost = Number(it?.unitCost);
+      .map((rawItem: unknown): ParsedReceiptLine => {
+        const it = (rawItem && typeof rawItem === 'object' ? rawItem : {}) as Record<string, unknown>;
+        const name = String(it.name || '').trim();
+        const code = String(it.code || '').trim();
+        const qty = Number(it.quantity);
+        const unitCost = Number(it.unitCost);
         return {
           rawText: `${Number.isFinite(qty) && qty > 0 ? qty : 1} x ${name}${code ? ` (${code})` : ''}`.trim(),
           qty: Number.isFinite(qty) && qty > 0 ? qty : 1,

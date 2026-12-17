@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { ReceiptOcrHints } from '@/lib/receipt-ocr-hints';
 import {
   runGeminiReceipt,
   runTesseractBase64,
@@ -9,6 +10,8 @@ import {
   longestToken,
   type ParsedReceiptLine,
 } from '@/lib/receipt-ocr';
+
+export type { ReceiptOcrHints };
 
 // Shared by Scan Receipt (Procurement Sheet) and Snap receipt.
 
@@ -32,9 +35,12 @@ export type LineMatch = Candidate & { matchedBy: string; confidence: number };
  * quota, network) do we fall back to free Tesseract OCR, then Google Vision
  * when Tesseract's text is too thin.
  */
-export async function readReceiptImage(imageBase64: string): Promise<{ engine: string; lines: ParsedReceiptLine[] }> {
+export async function readReceiptImage(
+  imageBase64: string,
+  hints?: ReceiptOcrHints,
+): Promise<{ engine: string; lines: ParsedReceiptLine[] }> {
   let engine = 'gemini';
-  let lines: ParsedReceiptLine[] = (await runGeminiReceipt(imageBase64)) || [];
+  let lines: ParsedReceiptLine[] = (await runGeminiReceipt(imageBase64, hints)) || [];
 
   if (lines.length === 0) {
     engine = 'tesseract';
@@ -90,7 +96,10 @@ export async function buildCandidates(
     ]);
 
     for (const p of [...(pricedProducts || []), ...(directProducts || [])]) {
-      const entry = (p.supplier_pricing || []).find((sp: any) => sp.supplierId === supplierId);
+      const pricing = Array.isArray(p.supplier_pricing)
+        ? (p.supplier_pricing as { supplierId?: string; supplierCode?: string }[])
+        : [];
+      const entry = pricing.find((sp) => sp?.supplierId === supplierId);
       const existingCode: string | null = entry?.supplierCode || null;
       codeByProduct.set(p.id, existingCode);
       if (!seen.has(p.id)) {
@@ -106,31 +115,42 @@ export async function buildCandidates(
   return { candidates, codeByProduct };
 }
 
-/** Exact supplier code first, then the best name overlap above `threshold`. */
-export function matchLine(line: ParsedReceiptLine, candidates: Candidate[], threshold = MATCH_THRESHOLD): LineMatch | null {
-  if (line.code) {
-    const target = line.code.toUpperCase();
-    const codeHit = candidates.find((c) => c.existingCode && c.existingCode.toUpperCase() === target);
-    if (codeHit) return { ...codeHit, matchedBy: 'code', confidence: 1 };
-    const skuHit = candidates.find((c) => c.sku && c.sku.toUpperCase() === target);
-    if (skuHit) return { ...skuHit, matchedBy: 'sku', confidence: 1 };
-  }
+/** Exact supplier code or SKU match (`confidence: 1`). */
+export function matchLineByCode(line: ParsedReceiptLine, candidates: Candidate[]): LineMatch | null {
+  if (!line.code) return null;
+  const target = line.code.toUpperCase();
+  const codeHit = candidates.find((c) => c.existingCode && c.existingCode.toUpperCase() === target);
+  if (codeHit) return { ...codeHit, matchedBy: 'code', confidence: 1 };
+  const skuHit = candidates.find((c) => c.sku && c.sku.toUpperCase() === target);
+  if (skuHit) return { ...skuHit, matchedBy: 'sku', confidence: 1 };
+  return null;
+}
 
-  if (line.description) {
-    let best: Candidate | null = null;
-    let bestScore = 0;
-    for (const c of candidates) {
-      const score = tokenScore(line.description, c.productName);
-      if (score > bestScore) {
-        bestScore = score;
-        best = c;
-      }
+/** Best product-name token overlap above `threshold`. */
+export function matchLineByName(
+  line: ParsedReceiptLine,
+  candidates: Candidate[],
+  threshold = MATCH_THRESHOLD,
+): LineMatch | null {
+  if (!line.description) return null;
+  let best: Candidate | null = null;
+  let bestScore = 0;
+  for (const c of candidates) {
+    const score = tokenScore(line.description, c.productName);
+    if (score > bestScore) {
+      bestScore = score;
+      best = c;
     }
-    if (best && bestScore >= threshold) {
-      return { ...best, matchedBy: 'name', confidence: Number(bestScore.toFixed(2)) };
-    }
+  }
+  if (best && bestScore >= threshold) {
+    return { ...best, matchedBy: 'name', confidence: Number(bestScore.toFixed(2)) };
   }
   return null;
+}
+
+/** Exact supplier code first, then the best name overlap above `threshold`. */
+export function matchLine(line: ParsedReceiptLine, candidates: Candidate[], threshold = MATCH_THRESHOLD): LineMatch | null {
+  return matchLineByCode(line, candidates) ?? matchLineByName(line, candidates, threshold);
 }
 
 /** Up to five likely products for an unsure line, widening to a name search. */

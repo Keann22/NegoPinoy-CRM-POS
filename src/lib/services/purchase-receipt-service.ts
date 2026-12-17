@@ -1,9 +1,29 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { validateReceiptImageBase64 } from '@/lib/receipt-image-validation';
-import { readReceiptImage, buildCandidates, matchLine, type LineMatch } from '@/lib/receipt-matching';
+import {
+  readReceiptImage,
+  buildCandidates,
+  matchLineByCode,
+  matchLineByName,
+  type LineMatch,
+} from '@/lib/receipt-matching';
 import { isBareVariantText } from '@/lib/receipt-ocr';
+import { type ReceiptOcrHints } from '@/lib/receipt-ocr-hints';
+import {
+  textKey,
+  aliasKey,
+  collectFuzzyAliasCandidateIds,
+  findFuzzyAliasMatch,
+} from '@/lib/receipt-alias-fuzzy';
 import { processProcurementPurchases, setSupplierProductCode } from '@/lib/services/procurement-purchase-service';
-import { aliasTrustworthy, loadMultiVariantInfo, rememberReceiptMatch } from '@/lib/services/receipt-alias-rules';
+import {
+  aliasTrustworthy,
+  loadMultiVariantInfo,
+  loadSupplierAliases,
+  rememberReceiptMatch,
+} from '@/lib/services/receipt-alias-rules';
+
+export { textKey };
 
 /**
  * Snap receipt. The owners photograph a receipt at the store and are done.
@@ -24,24 +44,12 @@ export type ReceiptEditor = { id: string; name: string; isManagement: boolean };
 export type LineAction = 'product' | 'not_product' | 'not_in_list';
 export type ReceiptLineSplitInput = { productId: string; qty: number };
 
-export const textKey = (s: string | null | undefined) =>
-  String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-
-// A bare size/number/color ("32", "39cm") names no product: one supplier's
-// "32" is a wok, a lid and a pan. Such text is never remembered or looked up.
-const aliasKey = (s: string | null | undefined) => {
-  const key = textKey(s);
-  return key && !isBareVariantText(key) ? key : '';
-};
-
 /** Only save printed supplier codes that aren't bare sizes/colors ("32", "RED"). */
 export function safeSupplierCode(code: string | null | undefined): string | null {
   const trimmed = String(code || '').trim();
   if (trimmed.length < 2 || isBareVariantText(trimmed)) return null;
   return trimmed.toUpperCase();
 }
-
-const supplierKeyOf = (supplierId: string | null | undefined) => supplierId || '';
 
 const wholeQty = (q: unknown) => Math.max(1, Math.round(Number(q) || 1));
 
@@ -54,14 +62,20 @@ async function draftItemIds(supabase: SupabaseClient, productIds: string[]) {
     .eq('purchase_orders.notes', 'STAFF_DRAFT')
     .eq('status', 'pending_receipt')
     .in('product_id', productIds);
-  return new Map((data || []).map((d: any) => [d.product_id as string, d.id as string]));
+  return new Map(
+    ((data || []) as { id: string; product_id: string }[]).map((d) => [d.product_id, d.id]),
+  );
 }
 
 /** Bundles hold no stock; procurement tracks their parts. */
 async function bundleIds(supabase: SupabaseClient, productIds: string[]) {
   if (productIds.length === 0) return new Set<string>();
   const { data } = await supabase.from('products').select('id, assembly_recipe').in('id', productIds);
-  return new Set((data || []).filter((p: any) => Array.isArray(p.assembly_recipe) && p.assembly_recipe.length > 0).map((p: any) => p.id as string));
+  return new Set(
+    ((data || []) as { id: string; assembly_recipe: unknown[] | null }[])
+      .filter((p) => Array.isArray(p.assembly_recipe) && p.assembly_recipe.length > 0)
+      .map((p) => p.id),
+  );
 }
 
 /** Record purchases exactly like Buy on the Procurement Sheet. Returns the new PO id. */
@@ -143,32 +157,50 @@ export async function processReceiptPhoto(
   if (phErr) throw phErr;
 
   try {
-    // 2. Read it.
-    const { engine, lines } = await readReceiptImage(validated.normalizedDataUri);
+    // 2. Load supplier aliases + known products as disambiguation hints, then read it.
+    const [supplierAliases, { candidates }] = await Promise.all([
+      loadSupplierAliases(supabase, supplierId),
+      buildCandidates(supabase, supplierId),
+    ]);
+    const ocrHints: ReceiptOcrHints = {
+      aliases: supplierAliases.map((a) => a.textKey),
+      products: supplierId
+        ? candidates.map((c) => ({ code: c.existingCode, sku: c.sku, name: c.productName }))
+        : [],
+    };
+    const { engine, lines } = await readReceiptImage(validated.normalizedDataUri, ocrHints);
     if (lines.length === 0) {
       await supabase.from('purchase_receipt_photos')
         .update({ status: 'failed', engine, error: "Couldn't read any items" }).eq('id', photoId);
       return { lines: 0, recorded: 0, toMatch: 0, engine };
     }
 
-    // 3. Match: remembered staff matches first, then supplier code / strong name match.
-    const keys = lines.map((l) => aliasKey(l.description || l.rawText)).filter(Boolean);
-    const { data: aliases } = await supabase
-      .from('receipt_line_aliases').select('text_key, product_id')
-      .eq('supplier_key', supplierKeyOf(supplierId)).in('text_key', keys.length ? keys : ['']);
-    const aliasByKey = new Map((aliases || []).map((a: any) => [a.text_key as string, a.product_id as string]));
-    // Old matches of plain text onto one of several variants ("fruit try" → GREEN) are not trusted.
-    const multiVariant = await loadMultiVariantInfo(supabase, Array.from(aliasByKey.values()));
-    const { candidates } = await buildCandidates(supabase, supplierId);
+    // 3. Match: exact alias -> exact code/SKU -> safe fuzzy alias -> strong name match.
+    const aliasByKey = new Map<string, string>();
+    for (const a of supplierAliases) {
+      if (!aliasByKey.has(a.textKey)) aliasByKey.set(a.textKey, a.productId);
+    }
+    const lineKeys = lines.map((l) => aliasKey(l.description || l.code || l.rawText)).filter(Boolean);
+    const candidateAliasIds = collectFuzzyAliasCandidateIds(lineKeys, supplierAliases);
+    // Old matches of plain text onto one of several variants ("fruit try" -> GREEN) are not trusted.
+    const multiVariant = await loadMultiVariantInfo(supabase, candidateAliasIds);
 
     const matched = lines.map((line) => {
-      const lineText = line.description || line.rawText;
+      const lineText = line.description || line.code || line.rawText;
       const lineKey = aliasKey(lineText);
-      const remembered = lineKey ? aliasByKey.get(lineKey) : undefined;
-      const aliasProduct = remembered && aliasTrustworthy(lineText, remembered, multiVariant) ? remembered : undefined;
-      const m: Pick<LineMatch, 'productId' | 'matchedBy'> | null = aliasProduct
-        ? { productId: aliasProduct, matchedBy: 'alias' }
-        : matchLine(line, candidates, AUTO_NAME_THRESHOLD);
+      const exactId = lineKey ? aliasByKey.get(lineKey) : undefined;
+      const exactProduct = exactId && aliasTrustworthy(lineText, exactId, multiVariant) ? exactId : undefined;
+      let m: Pick<LineMatch, 'productId' | 'matchedBy'> | null = exactProduct
+        ? { productId: exactProduct, matchedBy: 'alias' }
+        : null;
+      if (!m) m = matchLineByCode(line, candidates);
+      if (!m && lineKey) {
+        const fuzzy = findFuzzyAliasMatch(lineKey, supplierAliases, (pid) =>
+          aliasTrustworthy(lineText, pid, multiVariant),
+        );
+        if (fuzzy) m = { productId: fuzzy.productId, matchedBy: 'alias_fuzzy' };
+      }
+      if (!m) m = matchLineByName(line, candidates, AUTO_NAME_THRESHOLD);
       return { line, match: m };
     });
     const bundles = await bundleIds(supabase, matched.filter((x) => x.match).map((x) => x.match!.productId));
@@ -207,9 +239,10 @@ export async function processReceiptPhoto(
     await supabase.from('purchase_receipt_photos').update({ status: 'read', engine }).eq('id', photoId);
     const recorded = rows.filter((r) => r.status === 'recorded').length;
     return { lines: rows.length, recorded, toMatch: rows.length - recorded, engine };
-  } catch (e: any) {
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
     await supabase.from('purchase_receipt_photos')
-      .update({ status: 'failed', error: String(e?.message || e).slice(0, 300) }).eq('id', photoId);
+      .update({ status: 'failed', error: msg.slice(0, 300) }).eq('id', photoId);
     throw e;
   }
 }
@@ -223,7 +256,11 @@ export async function listLinesToMatch(supabase: SupabaseClient) {
     .order('created_at', { ascending: true })
     .limit(200);
   if (error) throw error;
-  return (data || []).map((l: any) => ({ id: l.id, description: l.description, createdAt: l.created_at }));
+  return ((data || []) as { id: string; description: string | null; created_at: string }[]).map((l) => ({
+    id: l.id,
+    description: l.description,
+    createdAt: l.created_at,
+  }));
 }
 
 export async function resolveLine(
@@ -247,7 +284,8 @@ export async function resolveLine(
   if ((await bundleIds(supabase, [productId])).size > 0) {
     throw new Error('That is a bundle. Pick the actual item that arrived.');
   }
-  const supplierId: string | null = (line as any).purchase_receipts?.supplier_id || null;
+  const rec = line as unknown as { purchase_receipts?: { supplier_id?: string | null } };
+  const supplierId: string | null = rec.purchase_receipts?.supplier_id || null;
   await claimReceiptLine(supabase, lineId, 'unmatched', {
     status: 'recorded', product_id: productId, matched_by: 'staff', ...done,
   });
@@ -396,20 +434,29 @@ export async function listRecentReceipts(supabase: SupabaseClient, days = 3) {
     .gte('created_at', since)
     .order('created_at', { ascending: false });
   if (error) throw error;
-  return (data || []).map((r: any) => {
+  type RecentRow = {
+    id: string;
+    created_at: string;
+    created_by_name: string | null;
+    suppliers: { name: string | null } | { name: string | null }[] | null;
+    purchase_receipt_photos: { id: string; status: string; error: string | null }[] | null;
+    purchase_receipt_lines: { id: string; status: string; description: string | null; qty: number | string; unit_cost: number | string }[] | null;
+  };
+  return ((data || []) as unknown as RecentRow[]).map((r) => {
     const lines = r.purchase_receipt_lines || [];
-    const count = (s: string) => lines.filter((l: any) => l.status === s).length;
+    const count = (s: string) => lines.filter((l) => l.status === s).length;
+    const sup = Array.isArray(r.suppliers) ? r.suppliers[0] : r.suppliers;
     return {
       id: r.id,
       createdAt: r.created_at,
       createdBy: r.created_by_name,
-      supplierName: r.suppliers?.name || null,
-      photos: (r.purchase_receipt_photos || []).map((p: any) => ({ id: p.id, status: p.status, error: p.error })),
+      supplierName: sup?.name || null,
+      photos: (r.purchase_receipt_photos || []).map((p) => ({ id: p.id, status: p.status, error: p.error })),
       recorded: count('recorded'),
       toMatch: count('unmatched'),
       notProduct: count('not_product'),
-      notInList: lines.filter((l: any) => l.status === 'not_in_list')
-        .map((l: any) => ({ id: l.id, description: l.description, qty: Number(l.qty), unitCost: Number(l.unit_cost) })),
+      notInList: lines.filter((l) => l.status === 'not_in_list')
+        .map((l) => ({ id: l.id, description: l.description, qty: Number(l.qty), unitCost: Number(l.unit_cost) })),
     };
   });
 }

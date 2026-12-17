@@ -1,7 +1,13 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { DeliverySlipSuggestion } from '@/types';
 import { longestToken, tokenScore } from '@/lib/receipt-ocr';
+import { aliasKey, rankFuzzyAliasSuggestions, type FuzzyAliasMatch } from '@/lib/receipt-alias-fuzzy';
 import { calculateProcurementDemand } from './procurement-demand-service';
+import {
+  loadMultiVariantInfo,
+  loadSupplierAliases,
+  suggestionAliasTrustworthy,
+} from './receipt-alias-rules';
 
 type RawProductRow = {
   id: string;
@@ -179,8 +185,8 @@ export async function getSuggestionsForReceiptLines(
 
   const supplierId: string | null = receipt.supplier_id || null;
 
-  // Load current Procurement Sheet product IDs (Need to Buy + open STAFF_DRAFT).
-  const [{ data: drafts }, { data: pendingPurchased }] = await Promise.all([
+  // Load current Procurement Sheet product IDs + remembered supplier aliases.
+  const [{ data: drafts }, { data: pendingPurchased }, supplierAliases] = await Promise.all([
     supabase
       .from('purchase_order_items')
       .select('product_id, purchase_orders!inner(notes)')
@@ -191,6 +197,7 @@ export async function getSuggestionsForReceiptLines(
       .select('id, product_id, expected_qty, received_qty, purchase_orders!inner(notes)')
       .or('notes.is.null,notes.neq.STAFF_DRAFT', { foreignTable: 'purchase_orders' })
       .eq('status', 'pending_receipt'),
+    loadSupplierAliases(supabase, supplierId),
   ]);
 
   const draftIds = new Set((drafts || []).map((d: { product_id: string }) => d.product_id).filter(Boolean));
@@ -220,17 +227,31 @@ export async function getSuggestionsForReceiptLines(
     }
   }
 
-  const missingBuyList = Array.from(buyListIds).filter((id) => !poolMap.has(id));
-  for (let i = 0; i < missingBuyList.length; i += 200) {
+  // Compute fuzzy alias suggestions once per line so pool loading, multi-variant checks, and ranking stay aligned.
+  const rawFuzzyByLine = new Map<string, FuzzyAliasMatch[]>();
+  const fuzzySuggestedSet = new Set<string>();
+  for (const l of lines) {
+    const hits = rankFuzzyAliasSuggestions(aliasKey(l.description || ''), supplierAliases, { limit: 10 });
+    rawFuzzyByLine.set(l.id, hits);
+    for (const h of hits) fuzzySuggestedSet.add(h.productId);
+  }
+  const fuzzySuggestedIds = Array.from(fuzzySuggestedSet);
+
+  const missingPoolIds = Array.from(
+    new Set([...buyListIds, ...fuzzySuggestedIds]),
+  ).filter((id) => !poolMap.has(id));
+  for (let i = 0; i < missingPoolIds.length; i += 200) {
     const { data: rows } = await supabase
       .from('products')
       .select('id, name, variant_name, sku, supplier_id, supplier_pricing, assembly_recipe')
-      .in('id', missingBuyList.slice(i, i + 200))
+      .in('id', missingPoolIds.slice(i, i + 200))
       .not('name', 'ilike', '[DELETED]%');
     for (const p of (rows || []) as unknown as RawProductRow[]) {
       if (isUsableProduct(p)) poolMap.set(p.id, p);
     }
   }
+
+  const multiVariant = await loadMultiVariantInfo(supabase, fuzzySuggestedIds);
 
   // Detect which candidate products are parent products with active variants.
   const allPoolIds = Array.from(poolMap.keys());
@@ -262,6 +283,7 @@ export async function getSuggestionsForReceiptLines(
     };
   });
 
+  const candidateById = new Map(candidates.map((c) => [c.productId, c]));
   const tier1A = candidates.filter((c) => c.belongsToSupplier && c.onBuyList);
   const tier2 = candidates.filter((c) => c.belongsToSupplier && !c.onBuyList);
   const tier1B = candidates.filter((c) => !c.belongsToSupplier && c.onBuyList);
@@ -273,6 +295,17 @@ export async function getSuggestionsForReceiptLines(
     const lineInput = { description: desc, code: line.code };
     const picked: DeliverySlipSuggestion[] = [];
     const seen = new Set<string>();
+
+    const fuzzyHits = (rawFuzzyByLine.get(line.id) || [])
+      .filter((hit) => suggestionAliasTrustworthy(desc, hit.aliasKey, hit.productId, multiVariant))
+      .slice(0, 3);
+    for (const hit of fuzzyHits) {
+      if (picked.length >= 5) break;
+      const cand = candidateById.get(hit.productId);
+      if (!cand || seen.has(cand.productId)) continue;
+      seen.add(cand.productId);
+      picked.push(toSuggestion(cand));
+    }
 
     const addRanked = (pool: CandidateItem[], minScore: number, allowClose: boolean) => {
       const scored = pool

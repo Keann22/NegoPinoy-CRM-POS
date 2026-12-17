@@ -48,8 +48,10 @@ export function ScanReceiptTable({
                 />
                 {row.productId && row.matchedBy && row.matchedBy !== "manual" && (
                   <span className="text-[10px] text-slate-400">
-                    matched by {row.matchedBy}
-                    {row.matchedBy === "name" ? ` (${Math.round(row.confidence * 100)}%)` : ""}
+                    matched by {row.matchedBy === "alias_fuzzy" ? "close alias" : row.matchedBy}
+                    {row.matchedBy === "name" || row.matchedBy === "alias_fuzzy"
+                      ? ` (${Math.round(row.confidence * 100)}%)`
+                      : ""}
                   </span>
                 )}
                 {!row.productId && row.candidates.length > 0 && (

@@ -1,4 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import {
+  levenshteinDistance,
+  VARIANT_HINT_WORDS,
+  type SupplierAliasEntry,
+} from '@/lib/receipt-alias-fuzzy';
 
 /**
  * When a remembered receipt match may be trusted.
@@ -14,25 +19,13 @@ import type { SupabaseClient } from '@supabase/supabase-js';
  * molder" and codes like "CYG-2-24" all carry a size, color or number.
  */
 
-const HINT_WORDS = new Set([
-  // colors
-  'red', 'blue', 'green', 'pink', 'black', 'white', 'gray', 'grey', 'yellow', 'orange',
-  'purple', 'violet', 'brown', 'beige', 'cream', 'gold', 'silver', 'mocha', 'maroon',
-  'navy', 'peach', 'mint', 'rose', 'aqua', 'teal', 'clear', 'transparent', 'ube', 'lavender',
-  'blk', 'wht', 'grn', 'blu', 'pnk', 'ylw', 'yel', 'gry', 'brwn', 'brn', 'slv', 'gld', 'rd',
-  // sizes and kinds
-  'xs', 's', 'm', 'l', 'xl', 'xxl', 'xxxl', 'b', 'sm', 'sml', 'small', 'md', 'med', 'medium',
-  'big', 'bg', 'lg', 'lrg', 'large', 'jumbo', 'mini', 'single', 'double', 'triple', 'twin',
-  'queen', 'king', 'regular', 'reg', 'tall', 'short', 'long', 'wide', 'round', 'square', 'oval',
-]);
-
 const words = (s: string | null | undefined) =>
   String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean);
 
 /** The text names a variant: a number, a color/size word, or a word of the variant's own name. */
 export function textNamesVariant(text: string | null | undefined, variantName: string | null | undefined): boolean {
   const own = new Set(words(variantName));
-  return words(text).some((w) => /\d/.test(w) || HINT_WORDS.has(w) || own.has(w));
+  return words(text).some((w) => /\d/.test(w) || VARIANT_HINT_WORDS.has(w) || own.has(w));
 }
 
 type VariantInfo = { variantName: string | null; hasSiblings: boolean };
@@ -76,6 +69,34 @@ export function aliasTrustworthy(
 }
 
 /**
+ * Staff-suggestion trustworthiness check: rejects untrustworthy saved aliases
+ * (e.g. plain "fruit tray" -> GREEN) and plain lines, while allowing 1-typo
+ * misspellings of the alias's variant/hint word (e.g. "greem" -> "green").
+ */
+export function suggestionAliasTrustworthy(
+  lineText: string | null | undefined,
+  aliasTextKey: string | null | undefined,
+  productId: string,
+  multiVariant: Map<string, VariantInfo>,
+): boolean {
+  const info = multiVariant.get(productId);
+  if (!info) return true;
+  if (!textNamesVariant(aliasTextKey, info.variantName)) return false;
+  if (textNamesVariant(lineText, info.variantName)) return true;
+
+  const own = new Set(words(info.variantName));
+  const aliasVariantWords = words(aliasTextKey).filter(
+    (w) => w.length >= 3 && (VARIANT_HINT_WORDS.has(w) || own.has(w)),
+  );
+  if (aliasVariantWords.length === 0) return false;
+
+  const lineWords = words(lineText).filter((w) => w.length >= 3);
+  return lineWords.some((lw) =>
+    aliasVariantWords.some((aw) => levenshteinDistance(lw, aw) <= 1),
+  );
+}
+
+/**
  * Remember a staff/owner match for this supplier, so the same text matches by
  * itself next time. Skipped for bare sizes and for text that doesn't say which
  * variant it is.
@@ -97,4 +118,55 @@ export async function rememberReceiptMatch(
     { supplier_key: supplierId || '', text_key: key, product_id: productId, created_by_name: editorName },
     { onConflict: 'supplier_key,text_key' },
   );
+}
+
+type AliasQueryRow = {
+  text_key: string | null;
+  product_id: string | null;
+  products: { name: string | null; assembly_recipe: unknown[] | null } | { name: string | null; assembly_recipe: unknown[] | null }[] | null;
+};
+
+const ALIAS_PAGE_SIZE = 1000;
+const ALIAS_MAX_PAGES = 10;
+
+/**
+ * Loads remembered aliases for a supplier, excluding deleted products and bundles.
+ * Paginates past Supabase's 1,000-row cap and fails soft so receipt reading never breaks.
+ */
+export async function loadSupplierAliases(
+  supabase: SupabaseClient,
+  supplierId: string | null | undefined,
+): Promise<SupplierAliasEntry[]> {
+  const out: SupplierAliasEntry[] = [];
+  try {
+    for (let page = 0; page < ALIAS_MAX_PAGES; page++) {
+      const from = page * ALIAS_PAGE_SIZE;
+      const to = from + ALIAS_PAGE_SIZE - 1;
+      const { data, error } = await supabase
+        .from('receipt_line_aliases')
+        .select('text_key, product_id, products!inner(name, assembly_recipe)')
+        .eq('supplier_key', supplierId || '')
+        .not('products.name', 'ilike', '[DELETED]%')
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to);
+      if (error) {
+        console.warn('[ReceiptAliases] Failed to load supplier aliases:', error.message);
+        return out;
+      }
+
+      const rows = (data || []) as unknown as AliasQueryRow[];
+      for (const row of rows) {
+        if (!row.text_key || !row.product_id) continue;
+        const prod = Array.isArray(row.products) ? row.products[0] : row.products;
+        if (Array.isArray(prod?.assembly_recipe) && prod.assembly_recipe.length > 0) continue;
+        out.push({ textKey: row.text_key, productId: row.product_id });
+      }
+      if (rows.length < ALIAS_PAGE_SIZE) break;
+    }
+    return out;
+  } catch (err) {
+    console.warn('[ReceiptAliases] Unexpected error loading supplier aliases:', err);
+    return out;
+  }
 }
