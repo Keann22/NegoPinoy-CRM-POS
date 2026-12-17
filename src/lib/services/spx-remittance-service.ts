@@ -1,4 +1,3 @@
-import ExcelJS from 'exceljs';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { OrderBoxConfig } from '@/types/order.types';
 
@@ -40,6 +39,7 @@ export interface TrackingOwnerRef {
  * Groups transactions by tracking number and extracts COD amounts and fees.
  */
 export async function parseSPXRemittanceWorkbook(fileBuffer: ArrayBuffer): Promise<Map<string, TrackingItem>> {
+  const ExcelJS = (await import('exceljs')).default;
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(fileBuffer);
   const worksheet = workbook.worksheets[0];

@@ -7,6 +7,11 @@ import {
   type RemittanceOrderRow,
   type TrackingItem,
 } from './spx-remittance-service';
+import {
+  computeBoxCodToApply,
+  detectSfOnlyUnpaid,
+  round2,
+} from './spx-remittance-rules';
 
 interface MatchedOrderWork {
   order: RemittanceOrderRow;
@@ -22,6 +27,7 @@ interface MatchedOrderWork {
   rtsRefundAmount: number;
   isPartialRts: boolean;
   isSfOnlyUnpaid: boolean;
+  sfOnlyReason: string;
   isAlreadySettled: boolean;
   settledMessage: string;
   updatedBoxesConfig: OrderBoxConfig[] | null;
@@ -30,37 +36,6 @@ interface MatchedOrderWork {
 function customerNameOf(order: RemittanceOrderRow): string {
   const c = Array.isArray(order.customers) ? order.customers[0] : order.customers;
   return c?.full_name || 'Unknown Customer';
-}
-
-function expectedCodForOrder(order: RemittanceOrderRow, alreadyApplied: number): number {
-  if (order.payment_method === 'Installment' || order.payment_method === 'Lay-away') {
-    const expectedDp = (order.total_amount || 0) - ((order.installment_months || 0) * (order.monthly_payment || 0));
-    return Math.max(0, expectedDp - (order.amount_paid || 0) - alreadyApplied);
-  }
-  return Math.max(0, (order.balance_due || 0) - alreadyApplied);
-}
-
-function detectSfOnlyUnpaid(
-  order: RemittanceOrderRow,
-  totalAvailableCod: number,
-  totalShippingFee: number,
-): boolean {
-  const balanceDue = Number(order.balance_due || 0);
-  if (totalAvailableCod <= 0 || balanceDue <= 0.99) return false;
-  if ((order.shipping_payment_type || '').trim().toLowerCase() === 'paid items, sf only') {
-    return true;
-  }
-  const boxes = Array.isArray(order.boxes_config) ? order.boxes_config : [];
-  const explicitCods = boxes
-    .map((b) => (b.cod_amount !== undefined && b.cod_amount !== null ? Number(b.cod_amount) : null))
-    .filter((v): v is number => v !== null);
-  if (explicitCods.length > 0 && explicitCods.reduce((s, v) => s + v, 0) <= 0.01) {
-    return true;
-  }
-  if (totalShippingFee < 0 && Math.abs(totalAvailableCod - Math.abs(totalShippingFee)) <= 2 && balanceDue > totalAvailableCod + 50) {
-    return true;
-  }
-  return false;
 }
 
 async function insertCourierExpenses(
@@ -178,6 +153,7 @@ export async function processSPXRemittanceBatch(params: {
         rtsRefundAmount += item.sfRefund + item.codFeeRefund;
       }
 
+      let matchedBox: OrderBoxConfig | null = null;
       if (boxes && boxes.length > 0) {
         let boxIdx = boxes.findIndex((b) => (b.tracking_number || '').trim().toUpperCase() === t);
         if (boxIdx === -1 && !anyBoxHasTracking && boxes.length === trackingList.length) {
@@ -185,6 +161,7 @@ export async function processSPXRemittanceBatch(params: {
         }
         if (boxIdx !== -1) {
           const box = boxes[boxIdx];
+          matchedBox = box;
           if (!box.tracking_number) {
             box.tracking_number = item.originalTrackingNo || t;
             boxesChanged = true;
@@ -204,9 +181,15 @@ export async function processSPXRemittanceBatch(params: {
         }
       }
 
-      const balanceNeeded = expectedCodForOrder(order, totalCod);
-      const codToApply = balanceNeeded > 0 ? Math.min(balanceNeeded, availableCod) : 0;
-      totalCod += codToApply;
+      const codToApply = computeBoxCodToApply({
+        order,
+        box: matchedBox,
+        availableCod,
+        shippingFee: item.shippingFee,
+        processingFee: item.processingFee,
+        alreadyApplied: totalCod,
+      });
+      totalCod = round2(totalCod + codToApply);
 
       item.cod -= codToApply;
       item.shippingFee = 0;
@@ -217,10 +200,13 @@ export async function processSPXRemittanceBatch(params: {
     }
 
     const hasSpxPayment = Boolean(order.payments?.some((p) => p.payment_method === 'SPX COD Remittance'));
-    const alreadyCoveredElsewhere = totalAvailableCod > 0 && totalCod === 0;
-    const isAlreadySettled = Boolean(hasSpxPayment || order.status === 'Payment Received (COD)' || alreadyCoveredElsewhere);
     const isPartialRts = trackingList.length > 1 && rtsTrackings.length > 0 && rtsTrackings.length < trackingList.length;
-    const isSfOnlyUnpaid = !isAlreadySettled && rtsTrackings.length === 0 && detectSfOnlyUnpaid(order, totalAvailableCod, totalShippingFee);
+    const sfCheck = !hasSpxPayment && order.status !== 'Payment Received (COD)' && rtsTrackings.length === 0
+      ? detectSfOnlyUnpaid(order, totalAvailableCod, totalShippingFee, totalProcessingFee)
+      : { isSfOnly: false, reason: '' };
+    const isSfOnlyUnpaid = sfCheck.isSfOnly;
+    const alreadyCoveredElsewhere = !isSfOnlyUnpaid && totalAvailableCod > 0 && totalCod === 0;
+    const isAlreadySettled = Boolean(hasSpxPayment || order.status === 'Payment Received (COD)' || alreadyCoveredElsewhere);
 
     workList.push({
       order,
@@ -236,6 +222,7 @@ export async function processSPXRemittanceBatch(params: {
       rtsRefundAmount: Math.round(rtsRefundAmount * 100) / 100,
       isPartialRts,
       isSfOnlyUnpaid,
+      sfOnlyReason: sfCheck.reason,
       isAlreadySettled,
       settledMessage: alreadyCoveredElsewhere
         ? 'Down payment/balance already recorded via another payment — SPX collection was not added again to avoid double counting.'
@@ -276,6 +263,7 @@ export async function processSPXRemittanceBatch(params: {
 
         if (work.isSfOnlyUnpaid) {
           await insertCourierExpenses(supabase, shortOrderId, totalShippingFee, totalProcessingFee, feeAlreadyRecordedFor);
+          const reasonSuffix = work.sfOnlyReason ? ` (${work.sfOnlyReason})` : '';
           return {
             trackingNumber: joinedTracking,
             orderId: shortOrderId,
@@ -286,7 +274,7 @@ export async function processSPXRemittanceBatch(params: {
             codAmount: totalAvailableCod,
             shippingFee: totalShippingFee + totalProcessingFee,
             category: 'sf_only_unpaid',
-            message: `SF-only parcel (SPX remitted ₱${totalAvailableCod.toFixed(2)}), but order still owes ₱${Number(order.balance_due || 0).toFixed(2)}. Log the customer's GCash/Bank/Store Credit payment.`,
+            message: `SF-only parcel (SPX remitted ₱${totalAvailableCod.toFixed(2)})${reasonSuffix}, but order still owes ₱${Number(order.balance_due || 0).toFixed(2)}. Log the customer's GCash/Bank/Store Credit payment.`,
           };
         }
 
@@ -305,8 +293,8 @@ export async function processSPXRemittanceBatch(params: {
         }
 
         if (totalCod > 0) {
-          const newAmountPaid = (order.amount_paid || 0) + totalCod;
-          const newBalanceDue = Math.max(0, (order.balance_due || 0) - totalCod);
+          const newAmountPaid = round2(Number(order.amount_paid || 0) + totalCod);
+          const newBalanceDue = round2(Math.max(0, Number(order.balance_due || 0) - totalCod));
           const { error: orderError } = await supabase
             .from('orders')
             .update({

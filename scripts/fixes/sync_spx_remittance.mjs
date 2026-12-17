@@ -12,6 +12,10 @@ const supabase = createClient(
 const filePath = 'C:/Users/Keneth/Downloads/account_transaction_list_b65918debda5470d8b1e0ab77546cdd5.xlsx';
 
 async function main() {
+  console.error(
+    'RETIRED: scripts/fixes/sync_spx_remittance.mjs uses outdated remittance logic (no box.cod_amount cap, no SF-only guard, no multi-box tracking fix). Use /dashboard/accounting/remittances instead.'
+  );
+  process.exit(1);
   console.log('1. Reading Excel file:', filePath);
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.readFile(filePath);

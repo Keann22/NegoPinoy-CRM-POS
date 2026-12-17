@@ -1827,6 +1827,13 @@ How it works (built 2026-12-01):
 - **SPX Remittance hardening & Multi-Box tracking:**
   - `useSPXUpload` maps `-B1`/`-B2` tracking numbers onto each `boxes_config` entry; `useSPXRemittance` / `spx-remittance-processor.ts` records per-box `remittance_status` (`remitted` / `rts`), `cod_remitted`, and `sf_refunded` (displayed on Order Detail via `OrderBoxesSummary`).
   - Remittance upload now flags **RTS Detected** (Full RTS vs Partial Box RTS, with 1-click **Open RTS Case** without auto-restocking before warehouse inspection), **SF-Only Unpaid** (never books SF pass-through COD as an item payment), and **Duplicate Tracking** (skips auto-posting instead of crediting the first order). Positive net fee refunds are never booked as expenses, and the bogus COD-shortfall `Processing Fee` logic was removed.
+  - **How much of an SPX COD is the order's payment (Claude review, 2026-12-16):** SPX adds its quoted
+    shipping fee to the COD at booking, but the fee it bills later is often different (or it added none).
+    So the fee is never subtracted from the COD: the order is paid up to what it owes. A box with a saved
+    item COD (Verify Shipping, since Dec 2) is capped at that amount. A parcel whose COD is no more than
+    SPX's fee (+₱10) while the order owes over ₱50 more is **SF-Only Unpaid** (nothing posted). Found on the
+    Oct 30 file: subtracting the fee would have left 808 fully paid orders owing ₱5-50+. The Dec 1 file
+    lists all shipping fees as lump rows with no tracking #, so this only matters for older-format files.
 - **Payment & Remittance Audit (`/dashboard/accounting/unpaid-shipped`, Owner/Admin only):** 4-tab audit view (`Unremitted Shipped >10d` with batch settle for J&T/Flash/LBC COP, `Unlogged Paid / SF-Only`, `Unapplied Store Credit` with 1-click apply, and `Duplicate Tracking`), surfaced as a `payment_audit` row on **Owner To-Do**.
 - **Non-SPX / Walk-In / Installment DP Dispatch Gates:** `dispatch-payment-guard.ts` + `DispatchPaymentGateDialog` gate `Shipped` / `Completed` transitions when Walk-In orders are unpaid, when non-SPX Installment orders are missing their downpayment, or when Lalamove/Bus orders have unpaid item balances (requiring payment, rider COD/COP confirmation, or Owner/Admin override; Bus SF collected post-shipment is never blocked).
 
