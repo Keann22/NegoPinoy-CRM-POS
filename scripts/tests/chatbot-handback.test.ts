@@ -1,0 +1,115 @@
+/**
+ * Bot-first hand-back rules (owner, 2026-12-17): zero DB, zero network, zero LLM.
+ * Run: npx tsx scripts/tests/chatbot-handback.test.ts
+ */
+import assert from 'node:assert/strict';
+import {
+  botMayAnswerThread,
+  firstCustomerMessageAfter,
+  formatAgentKeepsReason,
+  formatHandBackReason,
+  handBackTiming,
+  isAgentKeepsReason,
+  isSensitiveEscalationReason,
+  logIdsToMarkWhilePaused,
+} from '@/lib/services/chatbot/chatbot-handback';
+import { classifyMetaThread, computeActiveHumanPause, parseManualResumeAtMs } from '@/lib/services/chatbot/meta-thread-state';
+
+const base = Date.parse('2026-12-17T02:00:00.000Z'); // 10:00 AM PHT
+const at = (min: number) => new Date(base + min * 60_000).toISOString();
+
+const TRANSFER = 'Your AI agent transferred this chat to you because the customer is ready to buy.';
+const logs = [
+  { id: 'l1', sender_type: 'customer', message_text: 'Magkano po yung 50L kaldero?', created_at: at(0) },
+  { id: 'l2', sender_type: 'customer', message_text: TRANSFER, created_at: at(1) },
+  { id: 'l3', sender_type: 'agent', message_text: 'Sandali lang po', created_at: at(2), metadata: { sent_by_bot: true } },
+  { id: 'l4', sender_type: 'agent', message_text: 'Meron po, ₱2,500', created_at: at(10), metadata: { sent_by_staff: 'Joan' } },
+  { id: 'l5', sender_type: 'customer', message_text: 'COD po ba sa Cavite?', created_at: at(20) },
+  { id: 'l6', sender_type: 'customer', message_text: 'Hello po?', created_at: at(35) },
+];
+const cls = classifyMetaThread(logs);
+
+// 1. An agent's reply after a Meta transfer = the agent has the chat; the bot's own message doesn't count.
+assert.equal(cls.state, 'human_taken_over');
+assert.equal(cls.latestHumanReplyAt, at(10));
+assert.ok(cls.transferAt);
+const pause = computeActiveHumanPause({ cls, humanPauseHours: 12, nowMs: base + 40 * 60_000 });
+assert.equal(pause.active, true);
+assert.equal(pause.lastHumanAtIso, at(10));
+
+// 2. The customer has waited since their first message after the agent's reply (not the newest one).
+assert.equal(firstCustomerMessageAfter(cls.cleanTranscript, at(10)), at(20));
+assert.equal(firstCustomerMessageAfter(cls.cleanTranscript, at(40)), null);
+
+const timing = (nowMin: number, over: Partial<Parameters<typeof handBackTiming>[0]> = {}) =>
+  handBackTiming({
+    humanPauseActive: true,
+    lastHumanAtIso: at(10),
+    firstWaitingCustomerAtIso: at(20),
+    agentKeeps: false,
+    manuallyPaused: false,
+    botMayOwnChat: true,
+    nowMs: base + nowMin * 60_000,
+    ...over,
+  });
+
+// 3. 30 minutes after the customer's first waiting message, the bot takes the chat back.
+assert.equal(timing(30), 'wait');
+assert.equal(timing(49), 'wait');
+assert.equal(timing(50), 'due');
+
+// 4. Never: agent tapped "I'll keep this chat", bot paused by hand, nothing waiting, no Meta transfer ever.
+assert.equal(timing(90, { agentKeeps: true }), 'not_eligible');
+assert.equal(timing(90, { manuallyPaused: true }), 'not_eligible');
+assert.equal(timing(90, { firstWaitingCustomerAtIso: null }), 'not_eligible');
+assert.equal(timing(90, { botMayOwnChat: false }), 'not_eligible');
+assert.equal(timing(90, { humanPauseActive: false }), 'not_eligible');
+// A customer message before the agent's last reply isn't "waiting".
+assert.equal(timing(90, { firstWaitingCustomerAtIso: at(5) }), 'not_eligible');
+
+// 5. Hand-back markers end the human pause; a later agent message starts it again.
+const handed = formatHandBackReason('agent', at(15), 'Joan');
+assert.equal(parseManualResumeAtMs(handed), Date.parse(at(15)));
+const takenBack = formatHandBackReason('fallback', at(50));
+assert.equal(parseManualResumeAtMs(takenBack), Date.parse(at(50)));
+assert.equal(parseManualResumeAtMs('Manually resumed at 2026-12-17T02:00:00.000Z by Keneth'), base);
+assert.equal(parseManualResumeAtMs('Human agent replied'), null);
+assert.equal(
+  computeActiveHumanPause({ cls, humanPauseHours: 12, manualResumeReason: handed, nowMs: base + 40 * 60_000 }).active,
+  false
+);
+assert.equal(
+  computeActiveHumanPause({
+    cls,
+    humanPauseHours: 12,
+    manualResumeReason: formatHandBackReason('agent', at(5), 'Joan'),
+    nowMs: base + 40 * 60_000,
+  }).active,
+  true,
+  'an agent message after the hand-back pauses the bot again'
+);
+
+// 6. After a hand-back the bot may answer the chat again; while the agent has it, it may not.
+assert.equal(botMayAnswerThread(cls, false), true);
+assert.equal(botMayAnswerThread(cls, true), false);
+assert.equal(botMayAnswerThread({ state: 'human_taken_over', transferAt: null }, false), false);
+assert.equal(botMayAnswerThread({ state: 'meta_ai', transferAt: at(1) }, false), false);
+assert.equal(botMayAnswerThread({ state: 'transferred_to_us', transferAt: at(1) }, false), true);
+
+// 7. While waiting, the customer's messages since the agent's reply stay unprocessed (the bot may still answer them).
+const unproc = logs.slice(3).map((l) => ({ id: l.id, sender_type: l.sender_type, created_at: l.created_at }));
+assert.deepEqual(logIdsToMarkWhilePaused(unproc, { action: 'hold', waitingSinceIso: at(20) }), ['l4']);
+assert.deepEqual(logIdsToMarkWhilePaused(unproc, { action: 'none', waitingSinceIso: null }), ['l4', 'l5', 'l6']);
+
+// 8. "Keep this chat" marker and sensitive escalations.
+assert.equal(isAgentKeepsReason(formatAgentKeepsReason('Joan')), true);
+assert.equal(isAgentKeepsReason('Human agent replied'), false);
+assert.equal(isAgentKeepsReason(null), false);
+assert.equal(isSensitiveEscalationReason('Customer says the rice cooker arrived broken'), true);
+assert.equal(isSensitiveEscalationReason('Customer wants a refund'), true);
+assert.equal(isSensitiveEscalationReason('Payment completed transfer — route to payment verification'), true);
+assert.equal(isSensitiveEscalationReason('Customer wants to cancel the order'), true);
+assert.equal(isSensitiveEscalationReason('Exact height of the 50L kaldero is not in the catalog'), false);
+assert.equal(isSensitiveEscalationReason('Customer asked about installment payment terms'), false);
+
+console.log('CHATBOT_HANDBACK_TESTS_PASSED');

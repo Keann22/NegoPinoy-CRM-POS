@@ -1,0 +1,248 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type { MetaThreadClassification } from './meta-thread-state';
+
+/**
+ * Bot first, agents step in (owner, 2026-12-17). After an agent steps into a chat, the bot stays
+ * quiet until the agent hands it back ("Bot can continue" on the handoff card). If the agent forgets,
+ * the bot takes the chat back once a customer message has waited this long with no agent reply.
+ */
+export const HANDBACK_FALLBACK_MINUTES = 30;
+
+const AGENT_KEEPS_PREFIX = 'Agent keeps chat';
+
+/** Copilot cards about money, damage or cancelling: an agent must finish these, never a timer. */
+const SENSITIVE_CARD_TYPES = ['damage_or_complaint', 'order_cancel', 'payment_proof'];
+const SENSITIVE_REASON_RE =
+  /complain|damage|broken|sira|basag|refund|dispute|angry|galit|frustrat|community standards|payment (?:proof|verification|dispute|completed)|gcash|receipt|resibo|cancel/i;
+
+export function formatHandBackReason(kind: 'agent' | 'fallback', nowIso: string, callerName?: string): string {
+  if (kind === 'agent') return `Handed back to bot at ${nowIso} by ${callerName || 'staff'}`.slice(0, 200);
+  return `Bot took the chat back at ${nowIso}: no agent reply in ${HANDBACK_FALLBACK_MINUTES} min`;
+}
+
+export function formatAgentKeepsReason(callerName: string): string {
+  return `${AGENT_KEEPS_PREFIX}: ${callerName}`.slice(0, 200);
+}
+
+export function isAgentKeepsReason(reason: string | null | undefined): boolean {
+  return Boolean(reason && reason.startsWith(AGENT_KEEPS_PREFIX));
+}
+
+export function isSensitiveEscalationReason(reason: string | null | undefined): boolean {
+  return Boolean(reason && SENSITIVE_REASON_RE.test(reason));
+}
+
+/** The first customer message after the agent's last message: how long the customer has waited. */
+export function firstCustomerMessageAfter(
+  transcript: MetaThreadClassification['cleanTranscript'],
+  afterIso: string
+): string | null {
+  const afterMs = Date.parse(afterIso);
+  const first = transcript.find((t) => t.sender === 'customer' && Date.parse(t.createdAt) > afterMs);
+  return first?.createdAt ?? null;
+}
+
+export type HandBackTiming = 'not_eligible' | 'wait' | 'due';
+
+/**
+ * Whether the bot may take back a chat an agent stepped into (before the slower sensitive-card check).
+ * 'wait' = a customer message is waiting but not long enough yet; keep it unprocessed so a later scan
+ * can still answer it.
+ */
+export function handBackTiming(params: {
+  humanPauseActive: boolean;
+  lastHumanAtIso: string | null;
+  firstWaitingCustomerAtIso: string | null;
+  agentKeeps: boolean;
+  manuallyPaused: boolean;
+  /** The chat was handed to us by Meta at some point (or the bot isn't limited to transferred chats). */
+  botMayOwnChat: boolean;
+  nowMs?: number;
+  fallbackMinutes?: number;
+}): HandBackTiming {
+  if (!params.humanPauseActive || params.agentKeeps || params.manuallyPaused || !params.botMayOwnChat) {
+    return 'not_eligible';
+  }
+  if (!params.lastHumanAtIso || !params.firstWaitingCustomerAtIso) return 'not_eligible';
+  const waitingMs = Date.parse(params.firstWaitingCustomerAtIso);
+  if (!Number.isFinite(waitingMs) || waitingMs <= Date.parse(params.lastHumanAtIso)) return 'not_eligible';
+  const minutes = params.fallbackMinutes ?? HANDBACK_FALLBACK_MINUTES;
+  const now = params.nowMs ?? Date.now();
+  return now - waitingMs >= minutes * 60_000 ? 'due' : 'wait';
+}
+
+/**
+ * Chats the bot may answer when it only works after Meta hands chats over: a handed-over chat, or one
+ * an agent stepped into that is no longer theirs (handed back, taken back, or the pause ran out).
+ */
+export function botMayAnswerThread(
+  cls: Pick<MetaThreadClassification, 'state' | 'transferAt'>,
+  humanPauseActive: boolean
+): boolean {
+  if (cls.state === 'transferred_to_us') return true;
+  return cls.state === 'human_taken_over' && !humanPauseActive && Boolean(cls.transferAt);
+}
+
+export interface HandBackDecision {
+  action: 'take_back' | 'hold' | 'none';
+  /** First customer message waiting since the agent's last one (kept unprocessed on 'hold'). */
+  waitingSinceIso: string | null;
+}
+
+/** Scan step: should the bot take back a chat an agent stepped into, wait, or leave it alone? */
+export async function decideHandBack(
+  supabase: SupabaseClient,
+  params: {
+    psid: string;
+    cls: MetaThreadClassification;
+    humanPause: { active: boolean; lastHumanAtIso: string | null };
+    session: { bot_paused?: unknown; paused_until?: unknown; paused_reason?: unknown } | null;
+    onlyAfterMetaTransfer: boolean;
+  }
+): Promise<HandBackDecision> {
+  const none: HandBackDecision = { action: 'none', waitingSinceIso: null };
+  if (!params.humanPause.active || !params.humanPause.lastHumanAtIso) return none;
+  const pausedUntilMs = params.session?.paused_until ? Date.parse(String(params.session.paused_until)) : NaN;
+  const reason = typeof params.session?.paused_reason === 'string' ? params.session.paused_reason : null;
+  const waitingSinceIso = firstCustomerMessageAfter(params.cls.cleanTranscript, params.humanPause.lastHumanAtIso);
+  const timing = handBackTiming({
+    humanPauseActive: true,
+    lastHumanAtIso: params.humanPause.lastHumanAtIso,
+    firstWaitingCustomerAtIso: waitingSinceIso,
+    agentKeeps: isAgentKeepsReason(reason) && Number.isFinite(pausedUntilMs) && pausedUntilMs > Date.now(),
+    manuallyPaused: Boolean(params.session?.bot_paused),
+    botMayOwnChat: !params.onlyAfterMetaTransfer || Boolean(params.cls.transferAt),
+  });
+  if (timing === 'not_eligible') return none;
+  if (await hasSensitiveOpenCard(supabase, params.psid)) return none;
+  return { action: timing === 'due' ? 'take_back' : 'hold', waitingSinceIso };
+}
+
+/** While an agent has the chat: mark logs read, except customer messages the take-back may still answer. */
+export function logIdsToMarkWhilePaused(
+  unprocLogs: Array<{ id: string; sender_type: string; created_at: string }>,
+  decision: HandBackDecision
+): string[] {
+  if (decision.action !== 'hold' || !decision.waitingSinceIso) return unprocLogs.map((l) => l.id);
+  const sinceMs = Date.parse(decision.waitingSinceIso);
+  return unprocLogs
+    .filter((l) => !(l.sender_type === 'customer' && Date.parse(l.created_at) >= sinceMs))
+    .map((l) => l.id);
+}
+
+/** An open card in this chat that an agent must finish (complaint, cancel, payment, or a sensitive escalation). */
+export async function hasSensitiveOpenCard(supabase: SupabaseClient, psid: string): Promise<boolean> {
+  const since = new Date(Date.now() - 72 * 3_600_000).toISOString();
+  const { data } = await supabase
+    .from('messenger_ai_actions')
+    .select('action_type, ai_reasoning')
+    .eq('psid', psid)
+    .eq('status', 'pending_confirm')
+    .gte('created_at', since)
+    .limit(20);
+  return (data ?? []).some((row) => {
+    const type = String(row.action_type || '');
+    if (SENSITIVE_CARD_TYPES.includes(type)) return true;
+    return type === 'chatbot_escalation' && isSensitiveEscalationReason(String(row.ai_reasoning || ''));
+  });
+}
+
+async function closeOpenEscalationCards(
+  supabase: SupabaseClient,
+  psid: string,
+  note: string,
+  reviewer?: { id: string; name: string }
+): Promise<void> {
+  await supabase
+    .from('messenger_ai_actions')
+    .update({
+      status: 'auto_superseded',
+      staff_note: note,
+      reviewed_by_id: reviewer?.id ?? null,
+      reviewed_by_name: reviewer?.name ?? 'Chatbot',
+      reviewed_at: new Date().toISOString(),
+    })
+    .eq('psid', psid)
+    .eq('action_type', 'chatbot_escalation')
+    .eq('status', 'pending_confirm');
+}
+
+/** Agent forgot to hand back: the bot takes the chat again and closes the waiting handoff card. */
+export async function takeChatBackForBot(supabase: SupabaseClient, psid: string): Promise<void> {
+  const nowIso = new Date().toISOString();
+  await supabase.from('chatbot_sessions').upsert({
+    psid,
+    paused_until: null,
+    paused_reason: formatHandBackReason('fallback', nowIso),
+    updated_at: nowIso,
+  });
+  await closeOpenEscalationCards(
+    supabase,
+    psid,
+    `Bot took the chat back: no agent reply in ${HANDBACK_FALLBACK_MINUTES} min`
+  );
+}
+
+/**
+ * The agent's choice on a handoff card: give the chat back to the bot, or keep it ("keep" lasts the
+ * human-pause hours from now; each later agent message extends it). The card itself is closed first by
+ * the caller; this also closes any other open handoff card in the chat.
+ */
+export async function applyAgentHandBackChoice(
+  supabase: SupabaseClient,
+  params: { psid: string; choice: 'handed_back_to_bot' | 'agent_keeps_chat'; caller: { id: string; name: string }; humanPauseHours: number }
+): Promise<void> {
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  if (params.choice === 'handed_back_to_bot') {
+    await supabase.from('chatbot_sessions').upsert({
+      psid: params.psid,
+      bot_paused: false,
+      paused_until: null,
+      paused_reason: formatHandBackReason('agent', nowIso, params.caller.name),
+      updated_at: nowIso,
+    });
+    await closeOpenEscalationCards(supabase, params.psid, 'Handled outside Copilot: Bot can continue', params.caller);
+    return;
+  }
+  await supabase.from('chatbot_sessions').upsert({
+    psid: params.psid,
+    paused_until: new Date(nowMs + Math.max(1, params.humanPauseHours) * 3_600_000).toISOString(),
+    paused_reason: formatAgentKeepsReason(params.caller.name),
+    updated_at: nowIso,
+  });
+  await closeOpenEscalationCards(supabase, params.psid, 'Handled outside Copilot: Agent keeps the chat', params.caller);
+}
+
+/**
+ * Scan step for one chat: decide, and take the chat back when due. Returns the human pause and the
+ * session pause that still apply afterwards.
+ */
+export async function runHandBackStep(
+  supabase: SupabaseClient,
+  params: {
+    psid: string;
+    cls: MetaThreadClassification;
+    humanPause: { active: boolean; pauseUntilIso: string | null; lastHumanAtIso: string | null };
+    session: { bot_paused?: unknown; paused_until?: unknown; paused_reason?: unknown } | null;
+    onlyAfterMetaTransfer: boolean;
+    bypassPause?: boolean;
+  }
+): Promise<{
+  decision: HandBackDecision;
+  humanPause: { active: boolean; pauseUntilIso: string | null; lastHumanAtIso: string | null };
+  sessionPausedUntil: unknown;
+}> {
+  const decision: HandBackDecision = params.bypassPause
+    ? { action: 'none', waitingSinceIso: null }
+    : await decideHandBack(supabase, params);
+  if (decision.action !== 'take_back') {
+    return { decision, humanPause: params.humanPause, sessionPausedUntil: params.session?.paused_until ?? null };
+  }
+  await takeChatBackForBot(supabase, params.psid);
+  return {
+    decision,
+    humanPause: { active: false, pauseUntilIso: null, lastHumanAtIso: params.humanPause.lastHumanAtIso },
+    sessionPausedUntil: null,
+  };
+}

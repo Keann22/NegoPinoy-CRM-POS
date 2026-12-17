@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { getTaskCaller } from '@/lib/services/staff-tasks/task-caller';
+import { formatManualResumeReason } from '@/lib/services/chatbot/meta-thread-state';
 
 export const dynamic = 'force-dynamic';
 
@@ -18,15 +19,18 @@ export async function POST(req: Request) {
     const psid = body.psid?.trim();
     if (!psid) return NextResponse.json({ error: 'psid is required' }, { status: 400 });
 
+    const nowIso = new Date().toISOString();
     const patch: Record<string, unknown> = {
       psid,
-      updated_at: new Date().toISOString(),
+      updated_at: nowIso,
     };
 
     if (typeof body.botPaused === 'boolean') {
       patch.bot_paused = body.botPaused;
-      patch.paused_until = body.botPaused ? null : null;
-      patch.paused_reason = body.botPaused ? `Manually paused by ${caller.name}` : null;
+      patch.paused_until = null;
+      patch.paused_reason = body.botPaused
+        ? `Manually paused by ${caller.name}`
+        : formatManualResumeReason(nowIso, caller.name);
     }
 
     if (body.resetMemory) {

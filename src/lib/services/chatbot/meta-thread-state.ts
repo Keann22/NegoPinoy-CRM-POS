@@ -17,6 +17,7 @@ export interface MetaThreadClassification {
   assignedAgentName: string | null;
   latestHumanReply: string | null;
   latestHumanReplyAt: string | null;
+  latestHumanTakeoverAt: string | null;
   latestCustomerMessageAt: string | null;
   cleanTranscript: Array<{ sender: 'customer' | 'agent' | 'bot'; text: string; createdAt: string; hasImage: boolean }>;
 }
@@ -309,6 +310,7 @@ export function classifyMetaThread(logsChronological: ThreadLogRow[]): MetaThrea
   let assignedAgentName: string | null = null;
   let latestHumanReply: string | null = null;
   let latestHumanReplyAt: string | null = null;
+  let latestHumanTakeoverAt: string | null = null;
   let latestCustomerMessageAt: string | null = null;
   const cleanTranscript: MetaThreadClassification['cleanTranscript'] = [];
 
@@ -336,6 +338,7 @@ export function classifyMetaThread(logsChronological: ThreadLogRow[]): MetaThrea
 
     if (META_HUMAN_TAKEOVER_RE.test(text)) {
       state = 'human_taken_over';
+      latestHumanTakeoverAt = row.created_at;
       continue;
     }
 
@@ -377,7 +380,72 @@ export function classifyMetaThread(logsChronological: ThreadLogRow[]): MetaThrea
     assignedAgentName,
     latestHumanReply,
     latestHumanReplyAt,
+    latestHumanTakeoverAt,
     latestCustomerMessageAt,
     cleanTranscript,
   };
+}
+
+export function formatManualResumeReason(nowIso: string, callerName: string): string {
+  return `Manually resumed at ${nowIso} by ${callerName}`.slice(0, 200);
+}
+
+export function parseManualResumeAtMs(reason: string | null | undefined): number | null {
+  if (!reason) return null;
+  // Live Chat Resume, the agent's "Bot can continue" on a handoff card, or the 30-minute take-back.
+  const match = reason.trim().match(/^(?:Manually resumed|Handed back to bot|Bot took the chat back) at (\S+?):?(?:\s|$)/);
+  if (!match?.[1]) return null;
+  const ms = Date.parse(match[1]);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Determines if a `human_taken_over` thread is still within its `humanPauseHours` window,
+ * anchored to the last human reply/takeover timestamp (not sliding on customer messages)
+ * and respecting any manual Resume timestamp.
+ */
+export function computeActiveHumanPause(params: {
+  cls: Pick<MetaThreadClassification, 'state' | 'latestHumanReplyAt' | 'latestHumanTakeoverAt'>;
+  humanPauseHours: number;
+  manualResumeReason?: string | null;
+  nowMs?: number;
+}): { active: boolean; pauseUntilIso: string | null; lastHumanAtIso: string | null } {
+  if (params.cls.state !== 'human_taken_over') {
+    return { active: false, pauseUntilIso: null, lastHumanAtIso: null };
+  }
+
+  const replyMs = params.cls.latestHumanReplyAt ? Date.parse(params.cls.latestHumanReplyAt) : NaN;
+  const takeoverMs = params.cls.latestHumanTakeoverAt ? Date.parse(params.cls.latestHumanTakeoverAt) : NaN;
+
+  let lastHumanMs = NaN;
+  let lastHumanAtIso: string | null = null;
+  if (Number.isFinite(replyMs) && (!Number.isFinite(takeoverMs) || replyMs >= takeoverMs)) {
+    lastHumanMs = replyMs;
+    lastHumanAtIso = params.cls.latestHumanReplyAt;
+  } else if (Number.isFinite(takeoverMs)) {
+    lastHumanMs = takeoverMs;
+    lastHumanAtIso = params.cls.latestHumanTakeoverAt;
+  }
+
+  if (!Number.isFinite(lastHumanMs) || !lastHumanAtIso) {
+    return { active: false, pauseUntilIso: null, lastHumanAtIso: null };
+  }
+
+  const resumedAtMs = parseManualResumeAtMs(params.manualResumeReason);
+  if (resumedAtMs !== null && resumedAtMs >= lastHumanMs) {
+    return { active: false, pauseUntilIso: null, lastHumanAtIso };
+  }
+
+  const pauseMs = Math.max(1, params.humanPauseHours) * 3_600_000;
+  const pauseUntilMs = lastHumanMs + pauseMs;
+  const now = params.nowMs ?? Date.now();
+  if (pauseUntilMs > now) {
+    return {
+      active: true,
+      pauseUntilIso: new Date(pauseUntilMs).toISOString(),
+      lastHumanAtIso,
+    };
+  }
+
+  return { active: false, pauseUntilIso: null, lastHumanAtIso };
 }

@@ -109,5 +109,8 @@ export const HANDLED_REASONS = {
   done_myself: 'I did it myself',
   replied_to_customer: 'Replied to customer',
   just_a_question: 'Just a question / nothing to do',
+  // Handoff cards only (bot first, owner 2026-12-17): who answers the customer next.
+  handed_back_to_bot: 'Bot can continue',
+  agent_keeps_chat: 'Agent keeps the chat',
 } as const;
 export type HandledReason = keyof typeof HANDLED_REASONS;

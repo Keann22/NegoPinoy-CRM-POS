@@ -1,11 +1,49 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { BuyerNeedsMemory, ChatbotSettings } from '@/types';
 import { sendMessengerReply } from './messenger-send-service';
+import { isAgentKeepsReason } from './chatbot-handback';
 import {
   isHumanTakeoverMessage,
   isMetaHandoffMessage,
   isMetaSystemOrNoise,
 } from './meta-thread-state';
+
+export async function persistHumanTakeoverPause(
+  supabase: SupabaseClient,
+  params: {
+    psid: string;
+    metaThreadState: string;
+    assignedAgentName: string | null;
+    existingPausedUntil: unknown;
+    existingPausedReason?: string | null;
+    targetPauseIso: string;
+  }
+): Promise<void> {
+  const existingPauseMs = params.existingPausedUntil ? Date.parse(String(params.existingPausedUntil)) : NaN;
+  const targetPauseMs = Date.parse(params.targetPauseIso);
+  const effectivePauseIso =
+    Number.isFinite(existingPauseMs) && existingPauseMs > targetPauseMs
+      ? new Date(existingPauseMs).toISOString()
+      : params.targetPauseIso;
+  // "I'll keep this chat" must survive the agent's next messages, or the 30-minute take-back would fire.
+  const keepsChat = isAgentKeepsReason(params.existingPausedReason);
+  await supabase.from('chatbot_sessions').upsert({
+    psid: params.psid,
+    meta_thread_state: params.metaThreadState,
+    assigned_agent_name: params.assignedAgentName,
+    paused_until: effectivePauseIso,
+    paused_reason: keepsChat ? params.existingPausedReason : 'Human agent replied',
+    updated_at: new Date().toISOString(),
+  });
+}
+
+export async function markLogsProcessed(supabase: SupabaseClient, ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const now = new Date().toISOString();
+  for (let i = 0; i < ids.length; i += 200) {
+    await supabase.from('conversation_logs').update({ chatbot_processed_at: now }).in('id', ids.slice(i, i + 200));
+  }
+}
 
 export async function enrichEmptyCustomerFields(
   supabase: SupabaseClient,

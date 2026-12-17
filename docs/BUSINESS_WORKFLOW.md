@@ -1784,6 +1784,23 @@ How it works (built 2026-12-01):
 ## Sales AI Transition & Silent Baseline Scorecard (owner, 2026-11-30; phase 1 built)
 
 - **Why:** As Meta AI, the Wais na Nanay inquiry chatbot, and the Messenger AI Copilot absorb routine Q&A and CRM encoding, sales agents shift from chat clerks to **Suki Account Managers** (2–4 full-cycle agents, shared Business Suite inbox with Meta auto-assignment + agent-owned orders).
+- **Goal: bot first, sales as higher-level support (owner, 2026-12-17).** The sales chatbot should
+  carry most conversations; an agent steps in only when the bot can't handle it. The owner's reply
+  rules (not built yet): the bot answers what it knows; what it doesn't know, it says so and passes
+  to the customer's agent or the sales team; while that waits it keeps answering other questions it
+  knows (mentioning that the earlier one is still with the team); and when it does something (e.g.
+  passes a request on), it tells the customer what it did. Not decided yet: which topics it may
+  answer on its own.
+- **Handing the chat back to the bot (owner, 2026-12-17; built 2026-12-17).** An agent's reply no
+  longer closes the chatbot's handoff card. The card asks **Bot can continue** (the bot answers the
+  customer from now on) or **I'll keep this chat** (the bot stays quiet for the human-pause hours,
+  12 by default, extended by each agent message). If the agent taps nothing, the bot takes the chat
+  back once a customer message has waited **30 minutes** after the agent's last reply with no answer
+  (owner: 12 hours was too long for a bot-first setup), and closes the card. Not on chats with an
+  open complaint, refund, cancel or payment card, or a chat Meta never handed to us. A card the agent
+  replied on but never answered closes after 12 hours. Still not built: while a question waits for
+  the agent, the bot doesn't yet answer the customer's other questions (it stays quiet in that chat
+  until the agent replies, or up to 12 hours), and it doesn't yet tell the customer what it passed on.
 - **Copilot Queue Is Not Graded:** `/dashboard/approval-queue` and AI Checks are strictly time-savers and AI training tools — sales are **never** graded on clicking `✓ Tama / ✎ Edit / ✗ Mali` so they never rubber-stamp live orders or corrupt AI accuracy. Owners can use **Clear Stale (> 24h)** to clear untouched dry-run cards cleanly without affecting accuracy or mistake lessons.
 - **Owner-Only Silent Baseline (Reports → Sales Scorecard, `GET /api/reports/sales-performance`):** Hidden from Sales & Inventory (`403`) during the 2–4 week calibration baseline before exposing self-service metrics or adjusting incentives. Tracks:
   1. **Volume & Current Incentive Reference:** shipped sales (`salesAmount()` excl. SF), AOV, Big Items (`₱1,600+` excl. Gold/Jewelry category — never excluding `"Gold"` color variants), Perfume Kits (`₱100/kit`), and current ladderized estimate (`0.4% ≥ ₱310k` + Big Items `₱130k / +₱65k @ 2%/3%/3.5%`). Incentive rules stay unchanged until AI auto-send and Copilot pop-ups actively reduce workload.

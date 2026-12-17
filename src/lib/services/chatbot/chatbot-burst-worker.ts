@@ -1,17 +1,23 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type {
-  BuyerNeedsMemory,
-  ChatbotSession,
-  ChatbotSettings,
-} from '@/types';
+import type { BuyerNeedsMemory, ChatbotSession } from '@/types';
 import { startOfTodayPhtIso } from './chatbot-dashboard-service';
 import { ChatbotError } from './chatbot-knowledge-service';
 import { generateChatbotReply } from './chatbot-reply-engine';
 import { persistChatbotLifeNotes } from './chatbot-life-notes';
 import { retrieveChatbotContext } from './chatbot-retrieval-service';
-import { enrichEmptyCustomerFields, maybeDispatchAutoReply } from './chatbot-auto-dispatch';
-import { dispatchEscalationHandoff, shouldTriggerEscalationHandoff } from './chatbot-escalation-handoff';
+import {
+  enrichEmptyCustomerFields,
+  markLogsProcessed,
+  maybeDispatchAutoReply,
+  persistHumanTakeoverPause,
+} from './chatbot-auto-dispatch';
+import {
+  dispatchEscalationHandoff,
+  hasHighVisibilityCopilotCard,
+  shouldTriggerEscalationHandoff,
+} from './chatbot-escalation-handoff';
 import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
+import { botMayAnswerThread, logIdsToMarkWhilePaused, runHandBackStep } from './chatbot-handback';
 import {
   findOpenShopOrderForThread,
   formatPendingShopOrderContext,
@@ -22,6 +28,7 @@ import { handleChatbotCopilotHandoff } from '@/lib/services/messenger-ai/messeng
 import {
   chatContextForSearch,
   classifyMetaThread,
+  computeActiveHumanPause,
   earlierTranscriptText,
   isMetaSystemOrNoise,
   isStickerImageUrl,
@@ -31,14 +38,6 @@ import {
   isTrivialCustomerMessage,
   type ThreadLogRow,
 } from './meta-thread-state';
-
-async function markLogsProcessed(supabase: SupabaseClient, ids: string[]) {
-  if (ids.length === 0) return;
-  const now = new Date().toISOString();
-  for (let i = 0; i < ids.length; i += 200) {
-    await supabase.from('conversation_logs').update({ chatbot_processed_at: now }).in('id', ids.slice(i, i + 200));
-  }
-}
 
 export async function scanTransferredInquiries(
   supabase: SupabaseClient,
@@ -152,12 +151,24 @@ export async function scanTransferredInquiries(
       .eq('psid', psid)
       .maybeSingle();
 
+    // Bot first (owner, 2026-12-17): an agent who stepped in and forgot to hand back gets 30 minutes.
+    const { decision: handBack, humanPause, sessionPausedUntil: sessPausedUntil } = await runHandBackStep(supabase, {
+      psid,
+      cls,
+      humanPause: computeActiveHumanPause({
+        cls,
+        humanPauseHours: settings.humanPauseHours,
+        manualResumeReason: typeof existingSess?.paused_reason === 'string' ? existingSess.paused_reason : null,
+      }),
+      session: existingSess,
+      onlyAfterMetaTransfer: settings.onlyAfterMetaTransfer,
+      bypassPause: opts.bypassPause,
+    });
     const isManualPaused = Boolean(
-      existingSess?.bot_paused ||
-        (existingSess?.paused_until && new Date(String(existingSess.paused_until)).getTime() > Date.now())
+      existingSess?.bot_paused || (sessPausedUntil && new Date(String(sessPausedUntil)).getTime() > Date.now())
     );
-    const bypassMeta = settings.onlyAfterMetaTransfer && (cls.state === 'meta_ai' || cls.state !== 'transferred_to_us') && !opts.targetPsid;
-    const bypassHuman = !opts.bypassPause && (cls.state === 'human_taken_over' || isManualPaused);
+    const bypassMeta = settings.onlyAfterMetaTransfer && !botMayAnswerThread(cls, humanPause.active) && !opts.targetPsid;
+    const bypassHuman = !opts.bypassPause && (humanPause.active || isManualPaused);
 
     if (unprocLogs.some((l) => l.sender_type === 'customer')) {
       const verifiedShop = await tryVerifyShopOrderOnBypassedThread(supabase, {
@@ -183,18 +194,17 @@ export async function scanTransferredInquiries(
       continue;
     }
 
-    // If human took over recently, pause bot & mark logs processed.
-    if (cls.state === 'human_taken_over' && !opts.bypassPause) {
-      const pauseUntil = new Date(Date.now() + settings.humanPauseHours * 3600_000).toISOString();
-      await supabase.from('chatbot_sessions').upsert({
+    // If human took over recently, pause bot (anchored to human reply time) & mark logs processed.
+    if (humanPause.active && humanPause.pauseUntilIso && !opts.bypassPause) {
+      await persistHumanTakeoverPause(supabase, {
         psid,
-        meta_thread_state: cls.state,
-        assigned_agent_name: cls.assignedAgentName,
-        paused_until: pauseUntil,
-        paused_reason: 'Human agent replied',
-        updated_at: new Date().toISOString(),
+        metaThreadState: cls.state,
+        assignedAgentName: cls.assignedAgentName,
+        existingPausedUntil: existingSess?.paused_until,
+        existingPausedReason: typeof existingSess?.paused_reason === 'string' ? existingSess.paused_reason : null,
+        targetPauseIso: humanPause.pauseUntilIso,
       });
-      await markLogsProcessed(supabase, unprocIds);
+      await markLogsProcessed(supabase, logIdsToMarkWhilePaused(unprocLogs, handBack));
       skippedHumanOwned++;
       continue;
     }
@@ -205,7 +215,7 @@ export async function scanTransferredInquiries(
       continue;
     }
 
-    if (settings.onlyAfterMetaTransfer && cls.state !== 'transferred_to_us' && !opts.targetPsid) {
+    if (settings.onlyAfterMetaTransfer && !botMayAnswerThread(cls, humanPause.active) && !opts.targetPsid) {
       await markLogsProcessed(supabase, unprocIds);
       continue;
     }
@@ -397,17 +407,6 @@ export async function scanTransferredInquiries(
           sessionPaused: isManualPaused,
         })
       ) {
-        const highVisibilityTypes = new Set([
-          'payment_proof',
-          'order_create',
-          'order_edit_items',
-          'order_cancel',
-          'order_hold_or_reschedule',
-          'damage_or_complaint',
-        ]);
-        const copilotAlreadyStaged =
-          (handoffResult.outcome === 'staged_direct' || handoffResult.outcome === 'staged_via_analyzer') &&
-          Boolean(handoffResult.stagedActionType && highVisibilityTypes.has(handoffResult.stagedActionType));
         await dispatchEscalationHandoff(supabase, {
           settings,
           psid,
@@ -426,7 +425,7 @@ export async function scanTransferredInquiries(
           lastCustomerMsgAt: cls.latestCustomerMessageAt,
           checkHumanSinceAt: logsChron[logsChron.length - 1]?.created_at ?? cls.latestCustomerMessageAt,
           classifiedLogIds: logsChron.map((l) => l.id),
-          copilotAlreadyStaged,
+          copilotAlreadyStaged: hasHighVisibilityCopilotCard(handoffResult),
         });
       }
     } catch (err) {

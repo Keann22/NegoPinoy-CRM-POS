@@ -22,6 +22,7 @@ import type {
 } from '@/types';
 import { isActionSuperseded } from './messenger-action-executor';
 import { closeCards, findHandledCards } from './copilot-card-guard';
+import { markRepliedEscalationCards } from './escalation-card-state';
 import { fetchAllPendingActionRows, fetchPendingActionsForOrder } from './messenger-card-helpers';
 import { syncTeamCardOwners } from './copilot-claim-service';
 import { gradeActionFromSales } from './messenger-sales-grader';
@@ -360,6 +361,7 @@ async function fetchVisibleOpenActions(
   candidates.forEach((a, i) => {
     if (superseded[i]) reasons.set(a.id, "staff acted on this after the customer's message");
   });
+  for (const [id, why] of await markRepliedEscalationCards(supabase, candidates, lastMessageAt)) reasons.set(id, why);
   const ungraded = new Map<string, string>();
   for (const card of candidates.filter((a) => reasons.has(a.id))) {
     const isDuplicate = reasons.get(card.id)?.startsWith('duplicate');

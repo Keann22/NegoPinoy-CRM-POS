@@ -12,8 +12,14 @@ import {
   shouldTriggerEscalationHandoff,
 } from '@/lib/services/chatbot/chatbot-escalation-handoff';
 import { isActionSuperseded } from '@/lib/services/messenger-ai/messenger-action-executor';
+import { latestAgentReplyAt } from '@/lib/services/messenger-ai/escalation-card-state';
 import { listDueHandoverWatchAlerts, runHandoverWatchScan } from '@/lib/services/chatbot/handover-watch-service';
 import { applyUnverifiedPhotoGuard, UNVERIFIED_PHOTO_REPLY } from '@/lib/services/chatbot/chatbot-photo-guard';
+import {
+  classifyMetaThread,
+  computeActiveHumanPause,
+  formatManualResumeReason,
+} from '@/lib/services/chatbot/meta-thread-state';
 
 function makeSettings(overrides: Partial<ChatbotSettings> = {}): ChatbotSettings {
   return {
@@ -509,7 +515,8 @@ async function run() {
   assert.ok(tgText.includes('&lt;test&gt;'));
   assert.equal(sb2.cards.length, 0);
 
-  // 4. isActionSuperseded for chatbot_escalation ignores sent_by_bot, closes on human reply
+  // 4. Bot first (2026-12-17): a handoff card never auto-closes on the agent's reply; the agent's reply
+  //    (not the bot's own messages) is found so the card can ask "Bot can continue?".
   const botOnlySuperseded = await isActionSuperseded(
     sb.client,
     {
@@ -540,7 +547,9 @@ async function run() {
     },
     new Date(Date.now() - 90_000).toISOString()
   );
-  assert.equal(humanSuperseded, true);
+  assert.equal(humanSuperseded, false);
+  const agentReplyAt = await latestAgentReplyAt(sb.client, 'psid-2', new Date(Date.now() - 90_000).toISOString());
+  assert.equal(agentReplyAt, sb.logs.find((l) => l.id === 'human-after')?.created_at);
 
   // 5. Handover Watch preserves crm_chatbot transfer_at over older Meta AI transfer
   const chatbotTransferAt = new Date(Date.now() - 10 * 60_000).toISOString();
@@ -655,6 +664,106 @@ async function run() {
     { dryRunPreview: true }
   );
   assert.deepEqual(dupRes.alerts.map((a) => a.id), ['d-chatbot', 'd-other']);
+
+  // 8. Returning-customer human_taken_over pause expires, anchors to human reply, and respects manual Resume
+  const baseMs = Date.parse('2026-12-17T08:00:00.000Z');
+  const humanReplyAt = new Date(baseMs).toISOString();
+  const recentLogs = [
+    { id: 'c1', sender_type: 'customer', message_text: 'Magkano po?', created_at: new Date(baseMs - 60_000).toISOString() },
+    { id: 'a1', sender_type: 'agent', message_text: '₱1,200 po', created_at: humanReplyAt, metadata: { sent_by_staff: 'Joan' } },
+  ];
+  const clsRecent = classifyMetaThread(recentLogs);
+  assert.equal(clsRecent.state, 'human_taken_over');
+  const expectedPauseUntil = new Date(baseMs + 4 * 3_600_000).toISOString();
+
+  // 8a. 1h after human reply with 4h pause -> active, anchored to humanReplyAt + 4h
+  const pauseAt1h = computeActiveHumanPause({
+    cls: clsRecent,
+    humanPauseHours: 4,
+    nowMs: baseMs + 1 * 3_600_000,
+  });
+  assert.equal(pauseAt1h.active, true);
+  assert.equal(pauseAt1h.pauseUntilIso, expectedPauseUntil);
+
+  // 8b. 2h later -> still exact same pauseUntilIso (never slides forward on customer messages)
+  const pauseAt3h = computeActiveHumanPause({
+    cls: clsRecent,
+    humanPauseHours: 4,
+    nowMs: baseMs + 3 * 3_600_000,
+  });
+  assert.equal(pauseAt3h.active, true);
+  assert.equal(pauseAt3h.pauseUntilIso, expectedPauseUntil);
+
+  // 8c. 5h after human reply (or 13h with 12h pause) -> expired so returning customer wakes bot up
+  const pauseAt5h = computeActiveHumanPause({
+    cls: clsRecent,
+    humanPauseHours: 4,
+    nowMs: baseMs + 5 * 3_600_000,
+  });
+  assert.equal(pauseAt5h.active, false);
+  assert.equal(pauseAt5h.pauseUntilIso, null);
+
+  const pauseAt13h = computeActiveHumanPause({
+    cls: clsRecent,
+    humanPauseHours: 12,
+    nowMs: baseMs + 13 * 3_600_000,
+  });
+  assert.equal(pauseAt13h.active, false);
+
+  // 8d. Meta system takeover with no agent text reply -> sets latestHumanTakeoverAt and expires after window
+  const metaTakeoverAt = new Date(baseMs).toISOString();
+  const clsTakeover = classifyMetaThread([
+    { id: 't1', sender_type: 'customer', message_text: '[System] You took over this chat from your AI agent.', created_at: metaTakeoverAt },
+  ]);
+  assert.equal(clsTakeover.state, 'human_taken_over');
+  assert.equal(clsTakeover.latestHumanTakeoverAt, metaTakeoverAt);
+  assert.equal(
+    computeActiveHumanPause({ cls: clsTakeover, humanPauseHours: 4, nowMs: baseMs + 2 * 3_600_000 }).active,
+    true
+  );
+  assert.equal(
+    computeActiveHumanPause({ cls: clsTakeover, humanPauseHours: 4, nowMs: baseMs + 5 * 3_600_000 }).active,
+    false
+  );
+
+  // 8e. Manual Resume overrides earlier human reply; newer human reply after Resume pauses again
+  const resumeReason = formatManualResumeReason(new Date(baseMs + 30 * 60_000).toISOString(), 'Keneth');
+  assert.equal(
+    computeActiveHumanPause({
+      cls: clsRecent,
+      humanPauseHours: 4,
+      manualResumeReason: resumeReason,
+      nowMs: baseMs + 1 * 3_600_000,
+    }).active,
+    false
+  );
+  const clsNewHumanAfterResume = classifyMetaThread([
+    ...recentLogs,
+    { id: 'a2', sender_type: 'agent', message_text: 'Follow up po', created_at: new Date(baseMs + 45 * 60_000).toISOString(), metadata: { sent_by_staff: 'Joan' } },
+  ]);
+  assert.equal(
+    computeActiveHumanPause({
+      cls: clsNewHumanAfterResume,
+      humanPauseHours: 4,
+      manualResumeReason: resumeReason,
+      nowMs: baseMs + 1 * 3_600_000,
+    }).active,
+    true
+  );
+
+  // 8f. sent_by_bot reply after an expired human reply does not re-trigger human pause
+  const clsBotAfterExpired = classifyMetaThread([
+    ...recentLogs,
+    { id: 'b1', sender_type: 'agent', message_text: 'Bot reply po', created_at: new Date(baseMs + 6 * 3_600_000).toISOString(), metadata: { sent_by_bot: true } },
+  ]);
+  assert.equal(
+    computeActiveHumanPause({
+      cls: clsBotAfterExpired,
+      humanPauseHours: 4,
+      nowMs: baseMs + 7 * 3_600_000,
+    }).active,
+    false
+  );
 
   console.log('CHATBOT_ESCALATION_HANDOFF_TESTS_PASSED');
 }

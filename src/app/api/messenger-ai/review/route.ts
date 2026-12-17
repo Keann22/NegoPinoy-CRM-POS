@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { CopilotError, reviewCopilotAction } from '@/lib/services/messenger-ai/messenger-copilot-service';
 import { closeCardAsHandled } from '@/lib/services/messenger-ai/messenger-card-helpers';
+import { handBackFromCard } from '@/lib/services/messenger-ai/escalation-card-state';
 import { createClient as createSessionClient } from '@/lib/supabase/server';
 import { isStaffUser, staffRoleNames } from '@/lib/auth/staff-roles';
 import { isManagementUser } from '@/lib/services/purchase-summary-service';
@@ -50,6 +51,10 @@ export async function POST(req: Request) {
 
     // "Already handled": closes the card with no lesson (staff did it outside Copilot).
     if (body.actionId && body.handledReason) {
+      if (body.handledReason === 'handed_back_to_bot' || body.handledReason === 'agent_keeps_chat') {
+        await handBackFromCard(supabase, body.actionId, body.handledReason, caller);
+        return NextResponse.json({ ok: true });
+      }
       await closeCardAsHandled(supabase, body.actionId, body.handledReason, caller);
       return NextResponse.json({ ok: true });
     }

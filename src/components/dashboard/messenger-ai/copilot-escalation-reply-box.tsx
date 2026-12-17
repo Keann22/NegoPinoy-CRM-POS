@@ -13,7 +13,8 @@ interface Props {
   audience: CopilotCardAudience;
   unvettedDraft: string | null;
   disabled: boolean;
-  onCloseAsReplied: () => Promise<void>;
+  /** Reply went out: the card then asks "Bot can continue / I'll keep this chat". */
+  onSent: () => void;
 }
 
 export function CopilotEscalationReplyBox({
@@ -23,7 +24,7 @@ export function CopilotEscalationReplyBox({
   audience,
   unvettedDraft,
   disabled,
-  onCloseAsReplied,
+  onSent,
 }: Props) {
   const { toast } = useToast();
   const [text, setText] = useState('');
@@ -55,17 +56,10 @@ export function CopilotEscalationReplyBox({
       }
       toast({
         title: `Reply sent via ${json.channel === 'pancake' ? 'Pancake' : 'Messenger'}!`,
-        description: customerName || undefined,
+        description: 'Now tap Bot can continue, or keep this chat.',
       });
-      try {
-        await onCloseAsReplied();
-      } catch {
-        toast({
-          variant: 'destructive',
-          title: 'Reply sent, but could not auto-close card',
-          description: 'Tap "Already Replied" to close this card.',
-        });
-      }
+      setText('');
+      onSent();
     } catch (err) {
       toast({
         variant: 'destructive',

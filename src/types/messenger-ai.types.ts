@@ -254,6 +254,8 @@ export interface MessengerAiAction {
   notMineIds?: string[];
   /** No sales agent owns this customer yet: Sales see "Is this your customer?". */
   needsOwner?: boolean;
+  /** Handoff card: when the agent replied in the chat (the card then asks "Bot can continue?"). */
+  agentRepliedAt?: string | null;
   /** Card Guard checker (layer 2): 'ok' | 'check' | 'not_an_action'; null = not checked. */
   guardVerdict?: CopilotGuardVerdict | null;
   /** What the checker thinks is wrong ("Chat says 23cm, card has 25cm"). */

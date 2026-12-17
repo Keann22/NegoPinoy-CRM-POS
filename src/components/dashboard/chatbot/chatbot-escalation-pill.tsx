@@ -10,6 +10,16 @@ import { useUserProfile } from '@/hooks/useUserProfile';
 import { MessengerAiActionCard } from '@/components/dashboard/messenger-ai/messenger-ai-action-card';
 import { useCopilotReviewHandlers } from '@/components/dashboard/messenger-ai/use-copilot-review-handlers';
 
+/** "2 chats need reply · 1 to give back" (handoff cards the agent already replied on). */
+function pillLabel(cards: Array<{ agentRepliedAt?: string | null }>): string {
+  const giveBack = cards.filter((c) => c.agentRepliedAt).length;
+  const needReply = cards.length - giveBack;
+  const parts: string[] = [];
+  if (needReply > 0) parts.push(`${needReply} chat${needReply === 1 ? '' : 's'} need reply`);
+  if (giveBack > 0) parts.push(`${giveBack} to give back to bot`);
+  return parts.join(' · ');
+}
+
 /**
  * Non-blocking left-side floating bar pill for Chatbot Escalations ("Needs Sales Reply").
  * Uses the shared useMessengerAiQueue singleton so it adds zero extra polling.
@@ -43,8 +53,7 @@ export function ChatbotEscalationPill() {
           onClick={() => setOpen(true)}
           className="fixed bottom-20 sm:bottom-[19rem] left-4 z-50 inline-flex items-center gap-2 rounded-full bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-lg hover:bg-indigo-700"
         >
-          <MessageSquareReply className="h-4 w-4" /> {escalations.length} chat{escalations.length === 1 ? '' : 's'} need
-          reply
+          <MessageSquareReply className="h-4 w-4" /> {pillLabel(escalations)}
         </button>
         {dialogs}
       </>
@@ -57,11 +66,11 @@ export function ChatbotEscalationPill() {
         <DialogContent className="w-[calc(100vw-1.5rem)] max-w-lg sm:max-w-xl max-h-[85dvh] overflow-y-auto overflow-x-hidden p-3.5 sm:p-5 rounded-xl gap-3">
           <DialogHeader className="min-w-0 pr-7 text-left space-y-1">
             <DialogTitle className="flex items-center gap-2 text-base sm:text-lg text-indigo-700 dark:text-indigo-400">
-              <MessageSquareReply className="h-5 w-5 shrink-0" /> Chats Needing Sales Reply ({escalations.length})
+              <MessageSquareReply className="h-5 w-5 shrink-0" /> Chats Needing Sales ({escalations.length})
             </DialogTitle>
             <DialogDescription className="text-xs sm:text-sm break-words">
-              The chatbot paused on these questions and asked sales to step in. Send a reply right here or open the full
-              chat.
+              The chatbot asked sales to step in on these chats. Reply here or in the full chat, then tap Bot can
+              continue (or keep the chat). If you forget, the bot answers again after the customer waits 30 minutes.
             </DialogDescription>
           </DialogHeader>
           <div className="grid grid-cols-1 gap-3 min-w-0">

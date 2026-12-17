@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { Check, CheckCheck, Copy, ExternalLink, Pencil, PlusCircle, X } from 'lucide-react';
 import { ruleTypeForAction } from '@/lib/messenger-ai/urgency';
+import { EscalationHandBackButtons } from './escalation-handback-buttons';
 import type {
   CopilotCardAudience,
   CopilotOpenOrderOption,
@@ -97,6 +98,8 @@ interface CardButtonsProps {
   onMarkDoneRight: () => void;
   onMarkWrong: () => void;
   onCloseAsHandled?: (reason: HandledReason) => void;
+  /** Handoff card: the agent just sent a reply from this card. */
+  repliedHere?: boolean;
 }
 
 const BTN = 'inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all disabled:opacity-50';
@@ -107,7 +110,7 @@ const WRONG = `${BTN} bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500
  * Check-only (Sales, non-payment): Done — AI is right / Done — AI is wrong.
  * Payment proofs and owners: Apply (Payment) / Edit / Done — AI is right / Done — AI is wrong.
  */
-export function MessengerAiCardButtons({ action, audience, busy, effectiveType, targetOrderId, onCreateNewOrder, onApply, onEdit, onMarkDoneRight, onMarkWrong, onCloseAsHandled }: CardButtonsProps) {
+export function MessengerAiCardButtons({ action, audience, busy, effectiveType, targetOrderId, onCreateNewOrder, onApply, onEdit, onMarkDoneRight, onMarkWrong, onCloseAsHandled, repliedHere }: CardButtonsProps) {
   const autoApplied = action.status === 'auto_applied_pending_check';
   const doneRight = (
     <button type="button" disabled={busy} onClick={onMarkDoneRight} className={`${DONE_RIGHT} flex-1 min-w-[140px]`}>
@@ -236,31 +239,16 @@ export function MessengerAiCardButtons({ action, audience, busy, effectiveType, 
   }
 
   if (action.actionType === 'chatbot_escalation') {
-    const closeHandled = (reason: HandledReason) => {
-      if (onCloseAsHandled) onCloseAsHandled(reason);
-      else onMarkDoneRight();
-    };
     return (
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => closeHandled('replied_to_customer')}
-          className={`${DONE_RIGHT} flex-1 min-w-[140px]`}
-        >
-          <CheckCheck className="w-3.5 h-3.5" />
-          <span>{busy ? 'Closing...' : 'Already Replied'}</span>
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => closeHandled('just_a_question')}
-          className={`${BTN} bg-background hover:bg-muted border border-border text-muted-foreground flex-1 min-w-[140px]`}
-        >
-          <X className="w-3.5 h-3.5" />
-          <span>No Reply Needed</span>
-        </button>
-      </div>
+      <EscalationHandBackButtons
+        busy={busy}
+        agentRepliedAt={action.agentRepliedAt}
+        repliedHere={Boolean(repliedHere)}
+        onChoose={(reason) => {
+          if (onCloseAsHandled) onCloseAsHandled(reason);
+          else onMarkDoneRight();
+        }}
+      />
     );
   }
 

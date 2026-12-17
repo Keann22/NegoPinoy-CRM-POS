@@ -18,6 +18,25 @@ export const DEFAULT_ESCALATION_HANDOFF_MESSAGE =
 const CRM_BASE_URL =
   (process.env.NEXT_PUBLIC_APP_URL || '').trim().replace(/\/+$/, '') || 'https://nego-pinoy-crm-pos.vercel.app';
 
+export const HIGH_VISIBILITY_COPILOT_TYPES = new Set([
+  'payment_proof',
+  'order_create',
+  'order_edit_items',
+  'order_cancel',
+  'order_hold_or_reschedule',
+  'damage_or_complaint',
+]);
+
+export function hasHighVisibilityCopilotCard(handoffResult: {
+  outcome: string;
+  stagedActionType?: string;
+}): boolean {
+  return (
+    (handoffResult.outcome === 'staged_direct' || handoffResult.outcome === 'staged_via_analyzer') &&
+    Boolean(handoffResult.stagedActionType && HIGH_VISIBILITY_COPILOT_TYPES.has(handoffResult.stagedActionType))
+  );
+}
+
 export function shouldTriggerEscalationHandoff(params: {
   settings: ChatbotSettings;
   ruleMode: 'draft_only' | 'auto_send';

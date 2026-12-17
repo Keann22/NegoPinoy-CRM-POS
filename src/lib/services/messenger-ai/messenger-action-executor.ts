@@ -23,7 +23,6 @@ import {
   applyWaitingPromptReply,
 } from './messenger-phase2-executor';
 import { assertCanShipTo, assertCopilotItemsNotFlagged } from './messenger-card-helpers';
-import { isMetaHandoffMessage, isMetaSystemOrNoise } from '@/lib/services/chatbot/meta-thread-state';
 
 export interface ExecutorCaller {
   id: string;
@@ -290,22 +289,9 @@ export async function isActionSuperseded(
   // card was made later (found 2026-11-30: edits/holds done before the scan never cleared the card).
   sinceIso?: string | null
 ): Promise<boolean> {
-  if (action.actionType === 'chatbot_escalation' && action.psid) {
-    const since = sinceIso || action.createdAt;
-    const { data } = await supabase
-      .from('conversation_logs')
-      .select('message_text, metadata')
-      .eq('customer_psid', action.psid)
-      .eq('sender_type', 'agent')
-      .gt('created_at', since)
-      .limit(10);
-    return (data ?? []).some((row) => {
-      const meta = (row.metadata as Record<string, unknown> | null) ?? null;
-      if (meta?.sent_by_bot === true || meta?.delivery === 'failed') return false;
-      const txt = row.message_text as string | null;
-      return !isMetaSystemOrNoise(txt) && !isMetaHandoffMessage(txt);
-    });
-  }
+  // Bot first (owner, 2026-12-17): an agent's reply no longer closes a handoff card. The card asks
+  // "Bot can continue / I'll keep this chat" (see escalation-card-state.ts).
+  if (action.actionType === 'chatbot_escalation') return false;
   if (action.actionType === 'payment_proof') {
     // The same GCash reference already logged (on any order) = this screenshot is already in Payments.
     const payload = action.proposedPayload as { referenceNumber?: string | null } | undefined;

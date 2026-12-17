@@ -56,6 +56,7 @@ export function MessengerAiActionCard({
   onCreateNewOrder,
 }: MessengerAiActionCardProps) {
   const [payload, setPayload] = useState<CopilotActionPayload>(action.proposedPayload);
+  const [repliedHere, setRepliedHere] = useState(false);
   const checkOnly = isCheckOnlyCard(action, audience);
   const urgency = evaluateCopilotUrgency(action);
 
@@ -365,13 +366,7 @@ export function MessengerAiActionCard({
           audience={audience}
           unvettedDraft={payload.suggestedReply ?? action.draftReply}
           disabled={busy}
-          onCloseAsReplied={async () => {
-            if (onCloseAsHandled) {
-              await onCloseAsHandled('replied_to_customer', { silent: true });
-            } else {
-              onMarkDoneRight();
-            }
-          }}
+          onSent={() => setRepliedHere(true)}
         />
       )}
       {audience === 'owner' && action.draftReply && payload.kind !== 'chatbot_escalation' && (
@@ -391,6 +386,7 @@ export function MessengerAiActionCard({
         onMarkDoneRight={onMarkDoneRight}
         onMarkWrong={onReject}
         onCloseAsHandled={(reason) => void onCloseAsHandled?.(reason)}
+        repliedHere={repliedHere}
       />
     </div>
   );
