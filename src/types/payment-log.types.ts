@@ -62,6 +62,7 @@ export interface StatementAmountMismatch {
   statementAmount: number;
   statementDesc: string;
   recordedSum: number;
+  matchSource?: 'ref' | 'receipt_datetime';
   payments: StatementMismatchPayment[];
 }
 
@@ -92,6 +93,9 @@ export interface StatementDateAmountCandidate {
   confidenceScore: number;
   dayDiff: number;
   isAmbiguous: boolean;
+  transferId?: string | null;
+  transferPaymentIds?: string[];
+  transferOrders?: { orderId: string | null; orderShortId: string; amount: number }[];
 }
 
 export interface VerifyPdfResponse {

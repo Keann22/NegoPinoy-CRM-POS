@@ -2,12 +2,11 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { getTaskCaller } from '@/lib/services/staff-tasks/task-caller';
 import { fetchAllProofPayments } from '@/lib/services/payments/payment-log-queries';
-import { cleanNumericRef, isOwnPhoneNumberRef } from '@/lib/services/payments/payment-ref-utils';
-import { statementRefHolders } from '@/lib/services/payments/statement-line-claims';
+import { isOwnPhoneNumberRef } from '@/lib/services/payments/payment-ref-utils';
 import {
-  checkStatementAmountMatch,
-  computeRecordedTotalForPayment,
-} from '@/lib/services/payments/statement-match-guard';
+  confirmStatementMatches,
+  type ConfirmStatementMatchInput,
+} from '@/lib/services/payments/statement-match-confirm';
 import { MismatchSettleError, settleStatementMismatch } from '@/lib/services/payments/statement-mismatch-settle';
 import { changePaymentMethod, FIXABLE_METHODS } from '@/lib/services/payments/payment-method-fix';
 import { acceptPaymentReceiver } from '@/lib/services/payments/payment-receiver-accept';
@@ -86,14 +85,7 @@ type ManageBody =
   | ({ action: 'settle_statement_mismatch' } & SettleStatementMismatchInput)
   | {
       action: 'confirm_statement_matches';
-      matches: {
-        paymentId: string;
-        statementRef: string | null;
-        statementDate: string;
-        statementDesc: string;
-        statementTime?: string | null;
-        statementAmount?: number | null;
-      }[];
+      matches: ConfirmStatementMatchInput[];
     };
 
 export async function POST(request: Request) {
@@ -211,133 +203,8 @@ export async function POST(request: Request) {
       if (matches.length === 0) {
         return NextResponse.json({ error: 'No matches selected.' }, { status: 400 });
       }
-
-      const ids = matches.map((m) => m.paymentId);
-      const existingMap = new Map<
-        string,
-        {
-          amount: number | string | null;
-          reference_number: string | null;
-          notes: string | null;
-          transfer_id: string | null;
-        }
-      >();
-      for (let i = 0; i < ids.length; i += 200) {
-        const { data, error } = await supabase
-          .from('payments')
-          .select('id, amount, reference_number, notes, transfer_id')
-          .in('id', ids.slice(i, i + 200));
-        if (error) throw error;
-        for (const r of (data || []) as {
-          id: string;
-          amount: number | string | null;
-          reference_number: string | null;
-          notes: string | null;
-          transfer_id: string | null;
-        }[]) {
-          existingMap.set(r.id, r);
-        }
-      }
-
-      const transferIds = Array.from(
-        new Set(
-          Array.from(existingMap.values())
-            .map((r) => r.transfer_id)
-            .filter((t): t is string => Boolean(t)),
-        ),
-      );
-      const transferTotals = new Map<string, number>();
-      for (let i = 0; i < transferIds.length; i += 200) {
-        const { data, error } = await supabase
-          .from('payments')
-          .select('transfer_id, amount')
-          .in('transfer_id', transferIds.slice(i, i + 200))
-          .neq('status', 'Rejected');
-        if (error) throw error;
-        for (const r of (data || []) as { transfer_id: string | null; amount: number | string | null }[]) {
-          if (!r.transfer_id) continue;
-          transferTotals.set(
-            r.transfer_id,
-            (transferTotals.get(r.transfer_id) || 0) + Number(r.amount || 0),
-          );
-        }
-      }
-
-      // One statement line pays one payment: refuse a line another payment already holds,
-      // and a second payment for the same line in this request (found 2026-12-05).
-      const holders = await statementRefHolders(
-        supabase,
-        matches.map((m) => cleanNumericRef(m.statementRef)).filter((r): r is string => Boolean(r)),
-      );
-      const usedLines = new Set<string>();
-      const donePayments = new Set<string>();
-      const skipped: { paymentId: string; reason: string }[] = [];
-      const updatedIds: string[] = [];
-
-      let updatedCount = 0;
-      for (const m of matches) {
-        const current = existingMap.get(m.paymentId);
-        if (!current) continue;
-        if (donePayments.has(m.paymentId)) continue;
-
-        const recordedTotal = computeRecordedTotalForPayment(current, transferTotals);
-        const amountCheck = checkStatementAmountMatch({
-          statementAmount: m.statementAmount,
-          recordedTotal,
-        });
-        if (!amountCheck.ok) {
-          skipped.push({ paymentId: m.paymentId, reason: amountCheck.reason! });
-          donePayments.add(m.paymentId);
-          continue;
-        }
-
-        const ref = cleanNumericRef(m.statementRef);
-        const lineKey = ref || `${m.statementDate}|${m.statementTime || ''}|${m.statementAmount ?? ''}|${m.statementDesc}`;
-        if (usedLines.has(lineKey)) {
-          skipped.push({ paymentId: m.paymentId, reason: 'That statement line was already picked for another payment.' });
-          continue;
-        }
-        const holder = ref ? (holders.get(ref) || []).find((h) => h.id !== m.paymentId) : undefined;
-        if (holder) {
-          skipped.push({
-            paymentId: m.paymentId,
-            reason: `Statement Ref ${ref} already belongs to #${holder.orderShortId}.`,
-          });
-          continue;
-        }
-        usedLines.add(lineKey);
-        donePayments.add(m.paymentId);
-
-        const descSnippet = m.statementDesc ? `: ${m.statementDesc.slice(0, 60).trim()}` : '';
-        const refPart = m.statementRef ? `, Ref ${m.statementRef}` : '';
-        const tag = `[Verified via GCash statement (${m.statementDate}${refPart}${descSnippet})]`;
-        const notes = current.notes || '';
-        const nextNotes = notes.includes('[Verified via GCash statement')
-          ? notes
-          : `${notes.trim()} ${tag}`.trim();
-
-        const updatePayload: Record<string, unknown> = {
-          status: 'Verified',
-          notes: nextNotes,
-        };
-        if (
-          (!current.reference_number || !current.reference_number.trim()) &&
-          m.statementRef &&
-          !isOwnPhoneNumberRef(m.statementRef)
-        ) {
-          updatePayload.reference_number = m.statementRef;
-        }
-
-        const { error: updErr } = await supabase
-          .from('payments')
-          .update(updatePayload)
-          .eq('id', m.paymentId);
-        if (updErr) throw updErr;
-        updatedCount++;
-        updatedIds.push(m.paymentId);
-      }
-
-      return NextResponse.json({ success: true, updatedCount, updatedIds, skipped });
+      const result = await confirmStatementMatches(supabase, matches);
+      return NextResponse.json({ success: true, ...result });
     }
 
     return NextResponse.json({ error: 'Unsupported action.' }, { status: 400 });

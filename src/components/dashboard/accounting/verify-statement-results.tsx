@@ -128,7 +128,11 @@ export function VerifyStatementResults({
       setConfirmedIds((prev) => new Set([...prev, ...done]));
       setUsedLines((prev) => {
         const next = new Set(prev);
-        for (const c of chosen) if (done.has(c.paymentId)) next.add(c.statementTxIndex);
+        for (const c of chosen) {
+          if (done.has(c.paymentId) || (c.transferPaymentIds || []).some((id) => done.has(id))) {
+            next.add(c.statementTxIndex);
+          }
+        }
         return next;
       });
       setSelectedKeys(new Set());
@@ -243,18 +247,44 @@ export function VerifyStatementResults({
                     />
                     <div className="flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {c.orderId && (
-                          <Link
-                            href={`/dashboard/orders/${c.orderId}`}
-                            className="font-semibold text-primary hover:underline"
-                          >
-                            #{c.orderShortId}
-                          </Link>
+                        {c.transferOrders && c.transferOrders.length > 1 ? (
+                          <span className="inline-flex flex-wrap items-center gap-1">
+                            {c.transferOrders.map((o, idx) => (
+                              <span key={`${o.orderShortId}-${idx}`} className="inline-flex items-center gap-0.5">
+                                {idx > 0 && <span className="text-muted-foreground">+</span>}
+                                {o.orderId ? (
+                                  <Link
+                                    href={`/dashboard/orders/${o.orderId}`}
+                                    className="font-semibold text-primary hover:underline"
+                                  >
+                                    #{o.orderShortId}
+                                  </Link>
+                                ) : (
+                                  <span className="font-semibold">#{o.orderShortId}</span>
+                                )}
+                                <span className="text-muted-foreground">{peso(o.amount)}</span>
+                              </span>
+                            ))}
+                          </span>
+                        ) : (
+                          c.orderId && (
+                            <Link
+                              href={`/dashboard/orders/${c.orderId}`}
+                              className="font-semibold text-primary hover:underline"
+                            >
+                              #{c.orderShortId}
+                            </Link>
+                          )
                         )}
                         <span className="font-medium">{c.customerName}</span>
                         <Badge variant="outline" className="text-[10px]">
                           {c.paymentMethod}
                         </Badge>
+                        {c.transferOrders && c.transferOrders.length > 1 && (
+                          <Badge variant="secondary" className="text-[10px]">
+                            Split ({c.transferOrders.length} orders)
+                          </Badge>
+                        )}
                         <span className="font-semibold">{peso(c.amount)}</span>
                         <span className="text-muted-foreground">
                           {c.receiptDate
@@ -305,11 +335,11 @@ export function VerifyStatementResults({
             <div className="flex items-center gap-1.5">
               <AlertTriangle className="h-4 w-4 text-amber-600" />
               <h4 className="text-sm font-semibold">
-                Ref Found on Statement, Amount Differs ({visibleMismatches.length})
+                Found on Statement, Amount Differs ({visibleMismatches.length})
               </h4>
             </div>
             <p className="text-xs text-muted-foreground">
-              These reference numbers are on the statement, but the logged amount differs by more than ₱1. Settle each one before it is verified: add the missing money to a payment, or verify it with a reason.
+              These payments match a statement line (by ref or exact receipt date &amp; time), but the logged amount differs by more than ₱1. Settle each one before it is verified: add the missing money to a payment, or verify it with a reason.
             </p>
             <div className="space-y-2">
               {visibleMismatches.map((m) => (

@@ -61,10 +61,12 @@ export function refsOnStatementLine(tx: { refNo: string | null; rawLine: string 
 export function statementLineHolder(
   tx: { refNo: string | null; rawLine: string },
   claimed: Map<string, string[]>,
-  forPaymentId: string,
+  forPaymentId: string | ReadonlySet<string>,
 ): string | null {
+  const isOwn = (id: string) =>
+    typeof forPaymentId === 'string' ? id === forPaymentId : forPaymentId.has(id);
   for (const ref of refsOnStatementLine(tx)) {
-    const other = (claimed.get(ref) || []).find((id) => id !== forPaymentId);
+    const other = (claimed.get(ref) || []).find((id) => !isOwn(id));
     if (other) return other;
   }
   return null;

@@ -2,8 +2,7 @@ import {
   cleanNumericRef,
   extractGcashRefFromNotes,
   isBankDatePrefixedRef,
-  isDigitalProofLoggedInPerson,
-  isPaymentFlagged,
+  isHardFlaggedForStatement,
   isStandardGcashRef,
 } from './payment-ref-utils';
 import {
@@ -15,14 +14,28 @@ import {
 import type { StatementTransaction } from './gcash-statement-parser';
 import { buildClaimedRefs, statementLineHolder } from './statement-line-claims';
 import { STATEMENT_AMOUNT_TOLERANCE } from './statement-match-guard';
+import {
+  buildPass2CandidateUnits,
+  findReceiptDateTimeMismatches,
+  type Pass2CandidateUnit,
+} from './gcash-statement-transfer-candidates';
 import type {
   PaymentLogItem,
   StatementAmountMismatch,
   StatementDateAmountCandidate,
 } from '@/types/payment-log.types';
 
-function effectivePaymentRef(p: PaymentLogItem): string | null {
-  return cleanNumericRef(p.reference_number) || extractGcashRefFromNotes(p.notes);
+function resolveStatementRef(
+  p: PaymentLogItem,
+  transactions: StatementTransaction[],
+): string | null {
+  const refFromField = cleanNumericRef(p.reference_number);
+  const refFromNotes = extractGcashRefFromNotes(p.notes);
+  if (refFromField && findMatchingTx(refFromField, transactions)) return refFromField;
+  if (refFromNotes && refFromNotes !== refFromField && findMatchingTx(refFromNotes, transactions)) {
+    return refFromNotes;
+  }
+  return refFromField || refFromNotes;
 }
 
 function findMatchingTx(
@@ -71,7 +84,7 @@ export function matchStatementPayments(params: {
   const groups = new Map<string, PaymentLogItem[]>();
   for (const payment of livePayments) {
     if (!payment.amount) continue;
-    const refClean = effectivePaymentRef(payment);
+    const refClean = resolveStatementRef(payment, transactions);
     if (!refClean) continue;
     const list = groups.get(refClean) || [];
     list.push(payment);
@@ -86,20 +99,9 @@ export function matchStatementPayments(params: {
 
   // Pass 1: Exact Reference Number + Sum Matching
   for (const [refClean, group] of groups) {
-    const pendingInGroup = group.filter((p) => p.status === 'Pending');
+    const eligibleGroup = group.filter((p) => !isHardFlaggedForStatement(p));
+    const pendingInGroup = eligibleGroup.filter((p) => p.status === 'Pending');
     if (pendingInGroup.length === 0) continue;
-
-    const hasHardFlag = pendingInGroup.some((p) => {
-      const n = p.notes || '';
-      return (
-        p.receiver_check_status === 'wrong_account' ||
-        (isPaymentFlagged(n, p.receiver_check_status) &&
-          (n.includes('[GCash reference already used') ||
-            n.includes('[Not sent to our GCash:') ||
-            n.includes('[Not sent to our account:')))
-      );
-    });
-    if (hasHardFlag) continue;
 
     const match = findMatchingTx(refClean, transactions);
     if (!match || match.tx.amount === null) continue;
@@ -113,7 +115,7 @@ export function matchStatementPayments(params: {
       if (!anyNearDate) continue;
     }
 
-    const sum = group.reduce((s, p) => s + Number(p.amount || 0), 0);
+    const sum = eligibleGroup.reduce((s, p) => s + Number(p.amount || 0), 0);
     if (Math.abs(sum - match.tx.amount) <= AMOUNT_TOLERANCE) {
       consumedTxIndices.add(match.tx.index);
       for (const p of pendingInGroup) {
@@ -128,6 +130,7 @@ export function matchStatementPayments(params: {
         statementAmount: match.tx.amount,
         statementDesc: match.tx.description,
         recordedSum: Math.round(sum * 100) / 100,
+        matchSource: 'ref',
         payments: pendingInGroup.map((p) => ({
           id: p.id,
           orderId: p.order_id,
@@ -156,20 +159,14 @@ export function matchStatementPayments(params: {
       tx.date !== null,
   );
 
-  const candidatePayments = livePayments.filter(
-    (p) =>
-      p.status === 'Pending' &&
-      !verifiedSet.has(p.id) &&
-      !mismatchPaymentIds.has(p.id) &&
-      !p.transfer_id &&
-      // Cash / COD are skipped, unless the proof is really a GCash/bank transfer (wrong method picked).
-      (!['Cash', 'COD Payed', 'Shopee Platform Payouts'].includes(p.payment_method) ||
-        isDigitalProofLoggedInPerson(p)) &&
-      Number(p.amount) > 0,
-  );
+  const candidateUnits = buildPass2CandidateUnits({
+    livePayments,
+    verifiedSet,
+    mismatchPaymentIds,
+  });
 
   type Pair = {
-    payment: PaymentLogItem;
+    unit: Pass2CandidateUnit;
     tx: StatementTransaction;
     dayDiff: number;
     dateSource: 'receipt' | 'notes' | 'uploaded';
@@ -180,22 +177,23 @@ export function matchStatementPayments(params: {
   const paymentMatchCounts = new Map<string, number>();
   const txMatchCounts = new Map<number, number>();
 
-  for (const payment of candidatePayments) {
-    const notesDate = !payment.ocr_payment_date ? extractDateFromNotes(payment.notes, payment.payment_date) : null;
+  for (const unit of candidateUnits) {
+    const payment = unit.payment;
+    const notesDate = !unit.ocrDate ? extractDateFromNotes(payment.notes, payment.payment_date) : null;
     const uploadedDate = toPhDateString(payment.payment_date);
-    const dateSource: Pair['dateSource'] = payment.ocr_payment_date ? 'receipt' : notesDate ? 'notes' : 'uploaded';
-    const effDate = payment.ocr_payment_date || notesDate || uploadedDate;
+    const dateSource: Pair['dateSource'] = unit.ocrDate ? 'receipt' : notesDate ? 'notes' : 'uploaded';
+    const effDate = unit.ocrDate || notesDate || uploadedDate;
     if (!effDate) continue;
-    const effTime = payment.ocr_payment_date ? payment.ocr_payment_time : null;
+    const effTime = unit.ocrDate ? unit.ocrTime : null;
 
-    const payAmount = Number(payment.amount);
-    const payCleanRef = cleanNumericRef(payment.reference_number);
-    const payHasStdGcashRef = isStandardGcashRef(payment.reference_number);
+    const payAmount = unit.totalAmount;
+    const payCleanRef = cleanNumericRef(unit.referenceNumber);
+    const payHasStdGcashRef = isStandardGcashRef(unit.referenceNumber);
 
     for (const tx of remainingTxs) {
       if (!tx.date || tx.amount === null) continue;
       if (Math.abs(tx.amount - payAmount) > 1) continue;
-      if (statementLineHolder(tx, claimedRefs, payment.id)) continue;
+      if (statementLineHolder(tx, claimedRefs, unit.ownIds)) continue;
       const diff = calendarDaysBetween(tx.date, effDate);
       const inWindow =
         dateSource === 'receipt'
@@ -213,22 +211,23 @@ export function matchStatementPayments(params: {
         continue;
       }
 
-      rawPairs.push({ payment, tx, dayDiff: diff, dateSource, effDate, effTime });
+      rawPairs.push({ unit, tx, dayDiff: diff, dateSource, effDate, effTime });
       paymentMatchCounts.set(payment.id, (paymentMatchCounts.get(payment.id) || 0) + 1);
       txMatchCounts.set(tx.index, (txMatchCounts.get(tx.index) || 0) + 1);
     }
   }
 
   const suggestedMatches: StatementDateAmountCandidate[] = rawPairs.map(
-    ({ payment, tx, dayDiff, dateSource, effDate, effTime }) => {
+    ({ unit, tx, dayDiff, dateSource, effDate, effTime }) => {
+      const payment = unit.payment;
       const isAmbiguous =
         (paymentMatchCounts.get(payment.id) || 0) > 1 || (txMatchCounts.get(tx.index) || 0) > 1;
-      const payAmount = Number(payment.amount);
+      const payAmount = unit.totalAmount;
       const looksLikeNonGcashRef =
         payment.payment_method === 'Bank Transfer' ||
         payment.payment_method === 'Other' ||
-        isBankDatePrefixedRef(payment.reference_number) ||
-        !cleanNumericRef(payment.reference_number);
+        isBankDatePrefixedRef(unit.referenceNumber) ||
+        !cleanNumericRef(unit.referenceNumber);
 
       const timeDiffMinutes =
         effTime && tx.time && dayDiff === 0 ? minutesDiff(tx.time, effTime) : null;
@@ -298,8 +297,8 @@ export function matchStatementPayments(params: {
         paymentDate: payment.payment_date,
         paymentMethod: payment.payment_method,
         amount: payAmount,
-        ocrAmount: payment.ocr_amount,
-        proofUrl: payment.proof_url,
+        ocrAmount: unit.ocrAmount,
+        proofUrl: unit.proofUrl,
         notes: payment.notes,
         statementTxIndex: tx.index,
         statementDate: tx.date!,
@@ -316,6 +315,17 @@ export function matchStatementPayments(params: {
         confidenceScore,
         dayDiff,
         isAmbiguous: effectiveAmbiguous,
+        ...(unit.transferId
+          ? {
+              transferId: unit.transferId,
+              transferPaymentIds: unit.pendingLegs.map((p) => p.id),
+              transferOrders: unit.liveLegs.map((p) => ({
+                orderId: p.order_id,
+                orderShortId: (p.order_id || '').slice(0, 7).toUpperCase(),
+                amount: Number(p.amount),
+              })),
+            }
+          : {}),
       };
     },
   );
@@ -324,6 +334,18 @@ export function matchStatementPayments(params: {
     if (a.confidenceScore !== b.confidenceScore) return b.confidenceScore - a.confidenceScore;
     return b.statementDate.localeCompare(a.statementDate);
   });
+
+  amountMismatches.push(
+    ...findReceiptDateTimeMismatches({
+      candidateUnits,
+      remainingTxs,
+      claimedRefs,
+      matchedPaymentIds: new Set(rawPairs.map((r) => r.unit.payment.id)),
+      matchedTxIndices: new Set(rawPairs.map((r) => r.tx.index)),
+      existingMismatchRefs: new Set(amountMismatches.map((m) => m.refNo)),
+      tolerance: AMOUNT_TOLERANCE,
+    }),
+  );
 
   return { verifiedIds, amountMismatches, suggestedMatches };
 }

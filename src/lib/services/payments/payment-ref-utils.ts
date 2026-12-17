@@ -113,6 +113,37 @@ export function isPaymentFlagged(
 }
 
 /**
+ * Hard-flagged payments are excluded from statement auto-matching (wrong account,
+ * duplicate GCash ref, or unverified receiver).
+ */
+export function isHardFlaggedForStatement(p: {
+  notes: string | null | undefined;
+  receiver_check_status?: ReceiverCheckStatus | null;
+}): boolean {
+  const n = p.notes || '';
+  return (
+    p.receiver_check_status === 'wrong_account' ||
+    (isPaymentFlagged(n, p.receiver_check_status) &&
+      (n.includes('[GCash reference already used') ||
+        n.includes('[Not sent to our GCash:') ||
+        n.includes('[Not sent to our account:')))
+  );
+}
+
+/** Unique non-empty numeric refs in priority order: reference_number first, then notes. */
+export function extractAllPaymentRefs(p: {
+  reference_number: string | null | undefined;
+  notes: string | null | undefined;
+}): string[] {
+  const out: string[] = [];
+  const r1 = cleanNumericRef(p.reference_number);
+  if (r1) out.push(r1);
+  const r2 = extractGcashRefFromNotes(p.notes);
+  if (r2 && !out.includes(r2)) out.push(r2);
+  return out;
+}
+
+/**
  * The amount the screenshot should show. A payment that is one share of a transfer
  * (one GCash for several orders, or a payment Split Items cut in two) carries the whole
  * transfer on its screenshot, so compare against transfer_amount, not this share.

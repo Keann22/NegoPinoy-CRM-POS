@@ -62,6 +62,9 @@ export function StatementMismatchCard({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <span className="font-mono font-semibold">Ref {m.refNo}</span>
+          {m.matchSource === 'receipt_datetime' && (
+            <span className="ml-1.5 text-[11px] text-amber-800">(matched by receipt date &amp; time)</span>
+          )}
           {m.statementDate && <span className="text-muted-foreground"> ({m.statementDate})</span>}
           <span className="ml-2">
             Statement: <strong>{peso(m.statementAmount)}</strong> vs Logged:{' '}

@@ -1,5 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { cleanNumericRef, extractGcashRefFromNotes } from './payment-ref-utils';
+import {
+  cleanNumericRef,
+  extractAllPaymentRefs,
+  isHardFlaggedForStatement,
+  isOwnPhoneNumberRef,
+} from './payment-ref-utils';
+import type { ReceiverCheckStatus } from './official-accounts';
 import { paymentEffect, round2 } from './order-payment-rules';
 import { adjustCustomerStoreCredit } from './store-credit-service';
 import { planMismatchSettlement } from './statement-match-guard';
@@ -27,12 +33,13 @@ interface PayRow {
   payment_method: string | null;
   transfer_id: string | null;
   transfer_amount: number | string | null;
+  receiver_check_status: ReceiverCheckStatus | null;
 }
 
-const PAY_COLS = 'id, order_id, amount, status, notes, reference_number, payment_method, transfer_id, transfer_amount';
+const PAY_COLS =
+  'id, order_id, amount, status, notes, reference_number, payment_method, transfer_id, transfer_amount, receiver_check_status';
 const peso = (n: number) =>
   `₱${n.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const effectiveRef = (p: PayRow) => cleanNumericRef(p.reference_number) || extractGcashRefFromNotes(p.notes);
 const appendTag = (notes: string | null, tag: string) => `${(notes || '').trim()} ${tag}`.trim();
 
 async function cancelledOrderIds(supabase: SupabaseClient, orderIds: string[]): Promise<Set<string>> {
@@ -49,12 +56,25 @@ async function cancelledOrderIds(supabase: SupabaseClient, orderIds: string[]): 
   return out;
 }
 
-/** The payments on the card plus every other live payment carrying the same reference. */
-export async function loadMismatchGroup(supabase: SupabaseClient, ids: string[]) {
+/** The payments on the card plus every other live payment carrying the same reference or transfer_id. */
+export async function loadMismatchGroup(
+  supabase: SupabaseClient,
+  ids: string[],
+  statementRef?: string | null,
+) {
   const { data, error } = await supabase.from('payments').select(PAY_COLS).in('id', ids);
   if (error) throw error;
   const own = (data || []) as PayRow[];
-  const refs = Array.from(new Set(own.map(effectiveRef).filter((r): r is string => Boolean(r) && /^\d+$/.test(r!))));
+  const ownIdSet = new Set(own.map((p) => p.id));
+  const refsSet = new Set<string>();
+  for (const p of own) {
+    for (const r of extractAllPaymentRefs(p)) {
+      if (/^\d+$/.test(r)) refsSet.add(r);
+    }
+  }
+  const cleanStmtRef = cleanNumericRef(statementRef);
+  if (cleanStmtRef && /^\d+$/.test(cleanStmtRef)) refsSet.add(cleanStmtRef);
+  const refs = Array.from(refsSet);
 
   const byId = new Map(own.map((p) => [p.id, p]));
   if (refs.length > 0) {
@@ -66,8 +86,25 @@ export async function loadMismatchGroup(supabase: SupabaseClient, ids: string[])
       .or(filter);
     if (moreErr) throw moreErr;
     for (const p of (more || []) as PayRow[]) {
-      const ref = effectiveRef(p);
-      if (ref && refs.includes(ref)) byId.set(p.id, p);
+      if (!ownIdSet.has(p.id) && isHardFlaggedForStatement(p)) continue;
+      const pRefs = extractAllPaymentRefs(p);
+      if (pRefs.some((r) => refs.includes(r))) byId.set(p.id, p);
+    }
+  }
+
+  const transferIds = Array.from(
+    new Set(own.map((p) => p.transfer_id).filter((t): t is string => Boolean(t))),
+  );
+  if (transferIds.length > 0) {
+    const { data: legs, error: legErr } = await supabase
+      .from('payments')
+      .select(PAY_COLS)
+      .in('transfer_id', transferIds)
+      .neq('status', 'Rejected');
+    if (legErr) throw legErr;
+    for (const p of (legs || []) as PayRow[]) {
+      if (!ownIdSet.has(p.id) && isHardFlaggedForStatement(p)) continue;
+      byId.set(p.id, p);
     }
   }
 
@@ -170,7 +207,7 @@ export async function settleStatementMismatch(
   const ids = Array.from(new Set(input.paymentIds || [])).filter(Boolean);
   if (ids.length === 0) throw new MismatchSettleError('No payments selected.');
 
-  const { pending, recordedSum } = await loadMismatchGroup(supabase, ids);
+  const { pending, recordedSum } = await loadMismatchGroup(supabase, ids, input.statementRef);
   const plan = planMismatchSettlement({
     statementAmount: Number(input.statementAmount),
     recordedSum,
@@ -208,9 +245,17 @@ export async function settleStatementMismatch(
     const extra = extraTag.get(p.id);
     if (extra) notes = appendTag(notes, extra);
     if (!notes.includes('[Verified via GCash statement')) notes = appendTag(notes, verifiedTag);
+    const updatePayload: Record<string, unknown> = { status: 'Verified', notes };
+    if (
+      (!p.reference_number || !p.reference_number.trim()) &&
+      input.statementRef &&
+      !isOwnPhoneNumberRef(input.statementRef)
+    ) {
+      updatePayload.reference_number = input.statementRef;
+    }
     const { data, error } = await supabase
       .from('payments')
-      .update({ status: 'Verified', notes })
+      .update(updatePayload)
       .eq('id', p.id)
       .eq('status', 'Pending')
       .select('id');

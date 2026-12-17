@@ -84,7 +84,7 @@ const CHANNEL_PATTERNS: { pattern: RegExp; label: string }[] = [
 ];
 
 const SKIP_LINE_RE =
-  /^(?:gcash\s+transaction\s+history|date\s+and\s+time\b|(?:starting|ending)\s+balance\b|page\s+\d+\s+of\s+\d+$|20\d{2}-\d{2}-\d{2}\s+to\s+20\d{2}-\d{2}-\d{2}$)/i;
+  /^(?:gcash\s+transaction\s+history|date\s+and\s+time\b|(?:starting|ending)\s+balance\b|total\s+(?:debit|credit)\b|page\s+\d+\s+of\s+\d+$|20\d{2}-\d{2}-\d{2}\s+to\s+20\d{2}-\d{2}-\d{2}$)/i;
 const ATTACH_PREV_RE =
   /^(?:invno:|and\s+invno:|via\s+pesonet|\d{16,}$|\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}\s*(?:AM|PM)\s+invno:)/i;
 const ATTACH_NEXT_RE = /^(?:received\s+gcash\s+from|sent\s+gcash\s+to|alipayhk|cash[\s-]*in\b)/i;
