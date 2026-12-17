@@ -98,6 +98,7 @@ export type PancakePostCommentStatus =
 
 export interface PancakePostCommentRecord {
   id: string;
+  source?: 'pancake' | 'meta';
   pancakeConversationId: string;
   pancakeMessageId: string;
   postId: string;

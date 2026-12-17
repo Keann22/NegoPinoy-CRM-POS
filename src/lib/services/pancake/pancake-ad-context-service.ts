@@ -349,6 +349,7 @@ export async function getCustomerPancakeContext(
 export function mapCommentDbRow(r: Record<string, unknown>): PancakePostCommentRecord {
   return {
     id: String(r.id),
+    source: r.source === 'meta' ? 'meta' : 'pancake',
     pancakeConversationId: String(r.pancake_conversation_id),
     pancakeMessageId: String(r.pancake_message_id),
     postId: String(r.post_id),

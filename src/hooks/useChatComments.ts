@@ -17,6 +17,7 @@ export function useChatComments(enabled: boolean) {
   const [draftingId, setDraftingId] = useState<string | null>(null);
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [dismissingId, setDismissingId] = useState<string | null>(null);
+  const [hidingId, setHidingId] = useState<string | null>(null);
   const didInitialLoadRef = useRef(false);
 
   const fetchComments = useCallback(async (silent = false) => {
@@ -56,6 +57,7 @@ export function useChatComments(enabled: boolean) {
         const json = (await res.json()) as {
           ok?: boolean;
           error?: string;
+          metaWarning?: string;
           comments?: PancakePostCommentRecord[];
           syncResult?: { syncedCount?: number; error?: string };
           processed?: number;
@@ -65,8 +67,12 @@ export function useChatComments(enabled: boolean) {
         }
         if (Array.isArray(json.comments)) setComments(json.comments);
         toast({
-          title: `Synced ${json.syncResult?.syncedCount ?? 0} comment thread(s)`,
-          description: json.processed ? `Generated ${json.processed} AI draft(s).` : undefined,
+          title: `Synced ${json.syncResult?.syncedCount ?? 0} comment(s)`,
+          description: json.metaWarning
+            ? `Meta sync note: ${json.metaWarning}`
+            : json.processed
+              ? `Generated ${json.processed} AI draft(s).`
+              : undefined,
         });
       } catch (err) {
         toast({
@@ -182,6 +188,34 @@ export function useChatComments(enabled: boolean) {
     [toast]
   );
 
+  const toggleHideComment = useCallback(
+    async (commentId: string, isHidden: boolean) => {
+      setHidingId(commentId);
+      try {
+        const res = await fetch('/api/chat/comments', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'toggle_hide', commentId, isHidden }),
+        });
+        const json = (await res.json()) as { ok?: boolean; comment?: PancakePostCommentRecord; error?: string };
+        if (!res.ok || !json.ok || !json.comment) {
+          throw new Error(json.error || 'Failed to update comment visibility');
+        }
+        setComments((prev) => prev.map((c) => (c.id === commentId ? json.comment! : c)));
+        toast({ title: isHidden ? 'Comment hidden on Facebook' : 'Comment unhidden on Facebook' });
+      } catch (err) {
+        toast({
+          variant: 'destructive',
+          title: 'Visibility update failed',
+          description: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setHidingId(null);
+      }
+    },
+    [toast]
+  );
+
   const filteredComments = useMemo(() => {
     let list = comments;
     if (statusFilter === 'pending') {
@@ -229,9 +263,11 @@ export function useChatComments(enabled: boolean) {
     draftingId,
     sendingId,
     dismissingId,
+    hidingId,
     syncComments,
     generateDraft,
     sendReplies,
     dismissComment,
+    toggleHideComment,
   };
 }

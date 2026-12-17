@@ -5,6 +5,7 @@ import {
   Bot,
   CheckCircle2,
   ExternalLink,
+  Eye,
   EyeOff,
   MessageCircle,
   MessageSquareText,
@@ -20,6 +21,7 @@ interface ChatCommentWorkspaceProps {
   drafting: boolean;
   sending: boolean;
   dismissing?: boolean;
+  hiding?: boolean;
   onGenerateDraft: (commentId: string) => Promise<void>;
   onSendReplies: (params: {
     commentId: string;
@@ -31,6 +33,7 @@ interface ChatCommentWorkspaceProps {
     forceResendPm?: boolean;
   }) => Promise<void>;
   onDismiss: (commentId: string) => Promise<void>;
+  onToggleHide?: (commentId: string, isHidden: boolean) => Promise<void>;
   onOpenInboxChat: (psid: string) => void;
 }
 
@@ -39,9 +42,11 @@ export function ChatCommentWorkspace({
   drafting,
   sending,
   dismissing = false,
+  hiding = false,
   onGenerateDraft,
   onSendReplies,
   onDismiss,
+  onToggleHide,
   onOpenInboxChat,
 }: ChatCommentWorkspaceProps) {
   const [publicText, setPublicText] = useState('');
@@ -99,6 +104,9 @@ export function ChatCommentWorkspace({
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className="font-bold text-sm text-foreground truncate">{custName}</h3>
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                {comment.source === 'meta' ? 'Meta Direct' : 'Pancake'}
+              </span>
               {comment.isHidden && (
                 <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300">
                   <EyeOff className="w-3 h-3" /> Hidden
@@ -116,14 +124,16 @@ export function ChatCommentWorkspace({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onOpenInboxChat(comment.customerPsid)}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-border bg-card hover:bg-muted text-xs font-semibold shrink-0"
-        >
-          <MessageCircle className="w-3.5 h-3.5 text-blue-500" />
-          <span>Open Inbox Chat</span>
-        </button>
+        {!comment.customerPsid.startsWith('fb_commenter_') && (
+          <button
+            type="button"
+            onClick={() => onOpenInboxChat(comment.customerPsid)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-border bg-card hover:bg-muted text-xs font-semibold shrink-0"
+          >
+            <MessageCircle className="w-3.5 h-3.5 text-blue-500" />
+            <span>Open Inbox Chat</span>
+          </button>
+        )}
       </div>
 
       <div className="p-5 space-y-4">
@@ -296,17 +306,30 @@ export function ChatCommentWorkspace({
               </button>
             </div>
 
-            {comment.status !== 'dismissed' && (
-              <button
-                type="button"
-                disabled={sending || drafting || dismissing}
-                onClick={() => void onDismiss(comment.id)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50"
-              >
-                <X className="w-3.5 h-3.5" />
-                <span>{dismissing ? 'Dismissing...' : 'Dismiss'}</span>
-              </button>
-            )}
+            <div className="flex items-center gap-1.5">
+              {onToggleHide && (
+                <button
+                  type="button"
+                  disabled={sending || drafting || dismissing || hiding}
+                  onClick={() => void onToggleHide(comment.id, !comment.isHidden)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-border text-xs text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50"
+                >
+                  {comment.isHidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                  <span>{hiding ? 'Updating...' : comment.isHidden ? 'Unhide' : 'Hide'}</span>
+                </button>
+              )}
+              {comment.status !== 'dismissed' && (
+                <button
+                  type="button"
+                  disabled={sending || drafting || dismissing || hiding}
+                  onClick={() => void onDismiss(comment.id)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>{dismissing ? 'Dismissing...' : 'Dismiss'}</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>

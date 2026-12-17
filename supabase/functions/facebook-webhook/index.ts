@@ -1,6 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { syncRecentConversations, backfillConversations, digConversationUntilMatch, autoLinkChatCustomerIfExactMatch, fillMissingCustomerDetails, extractPhMobiles } from "./sync.ts";
+import { handleFeedChanges, syncMetaPostComments, replyMetaComment, privateReplyMetaComment, setMetaCommentHidden } from "./comments.ts";
 
 const supabase = createClient(
   Deno.env.get("SUPABASE_URL")!,
@@ -66,13 +67,17 @@ Deno.serve(async (req: Request) => {
       const bodyText = new TextDecoder().decode(rawBody);
       const body = JSON.parse(bodyText);
 
-      // --- 1. CRM ACTIONS (send_reply / sync_messages / backfill_conversations) ---
+      // --- 1. CRM ACTIONS (send_reply / sync_messages / backfill_conversations / comments) ---
       if (
         body.action === "send_reply" ||
         body.action === "sync_messages" ||
         body.action === "backfill_conversations" ||
         body.action === "dig_until_match" ||
-        body.action === "comments_check"
+        body.action === "comments_check" ||
+        body.action === "sync_comments" ||
+        body.action === "reply_comment" ||
+        body.action === "private_reply_comment" ||
+        body.action === "hide_comment"
       ) {
         // Require a valid logged-in staff JWT or service role key
         const authHeader = req.headers.get("Authorization");
@@ -106,6 +111,60 @@ Deno.serve(async (req: Request) => {
           const result = await checkCommentAccess(pageToken);
           return new Response(JSON.stringify(result), {
             status: 200,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+
+        if (body.action === "sync_comments") {
+          const result = await syncMetaPostComments(supabase, pageToken, {
+            postLimit: body.postLimit,
+            commentLimit: body.commentLimit,
+            maxAgeHours: body.maxAgeHours,
+          });
+          return new Response(JSON.stringify(result), {
+            status: result.ok ? 200 : 400,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+
+        if (body.action === "reply_comment") {
+          if (!body.commentId || !String(body.text || "").trim()) {
+            return new Response(JSON.stringify({ ok: false, error: "Missing commentId or text" }), {
+              status: 400,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            });
+          }
+          const result = await replyMetaComment(pageToken, String(body.commentId), String(body.text));
+          return new Response(JSON.stringify(result), {
+            status: result.ok ? 200 : 400,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+
+        if (body.action === "private_reply_comment") {
+          if (!body.commentId || !String(body.text || "").trim()) {
+            return new Response(JSON.stringify({ ok: false, error: "Missing commentId or text" }), {
+              status: 400,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            });
+          }
+          const result = await privateReplyMetaComment(pageToken, String(body.commentId), String(body.text));
+          return new Response(JSON.stringify(result), {
+            status: result.ok ? 200 : 400,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+
+        if (body.action === "hide_comment") {
+          if (!body.commentId) {
+            return new Response(JSON.stringify({ ok: false, error: "Missing commentId" }), {
+              status: 400,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            });
+          }
+          const result = await setMetaCommentHidden(pageToken, String(body.commentId), Boolean(body.isHidden));
+          return new Response(JSON.stringify(result), {
+            status: result.ok ? 200 : 400,
             headers: { ...corsHeaders, "Content-Type": "application/json" },
           });
         }
@@ -262,11 +321,22 @@ Deno.serve(async (req: Request) => {
 
 async function processWebhookBody(body: any) {
   const entries = body.entry ?? [];
+  let totalMessagingEvents = 0;
+
   for (const entry of entries) {
+    if (Array.isArray(entry.changes) && entry.changes.length > 0) {
+      try {
+        await handleFeedChanges(supabase, PAGE_TOKEN(), entry.changes);
+      } catch (feedErr) {
+        console.error("Feed changes handling error:", feedErr);
+      }
+    }
+
     const events = [
       ...(entry.messaging ?? []),
       ...(entry.standby ?? [])
     ];
+    totalMessagingEvents += events.length;
     
     console.log(`Processing entry ${entry.id}, found ${events.length} messaging/standby events.`);
     
@@ -335,11 +405,13 @@ async function processWebhookBody(body: any) {
     }
   }
 
-  // Also sync recent conversations from Graph API whenever any webhook fires (catches AI-handled customer messages 24/7)
-  try {
-    await syncRecentConversations(supabase, PAGE_TOKEN());
-  } catch (syncErr) {
-    console.error("Background conversation sync warning:", syncErr);
+  // Also sync recent conversations from Graph API whenever messaging webhook fires (skip for feed-only webhooks)
+  if (totalMessagingEvents > 0) {
+    try {
+      await syncRecentConversations(supabase, PAGE_TOKEN());
+    } catch (syncErr) {
+      console.error("Background conversation sync warning:", syncErr);
+    }
   }
 }
 

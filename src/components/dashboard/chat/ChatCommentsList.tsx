@@ -110,7 +110,7 @@ export function ChatCommentsList({
               disabled={syncing}
               className="text-blue-600 dark:text-blue-400 font-semibold hover:underline disabled:opacity-50"
             >
-              {syncing ? 'Syncing...' : 'Sync recent comments from Pancake'}
+              {syncing ? 'Syncing...' : 'Sync recent comments from Facebook'}
             </button>
           </div>
         ) : (
@@ -140,6 +140,11 @@ export function ChatCommentsList({
                   </div>
                   <p className="text-[11px] text-foreground/90 truncate mt-0.5">&ldquo;{c.commentText}&rdquo;</p>
                   <div className="flex items-center gap-1 mt-1 flex-wrap">
+                    {c.source === 'meta' && (
+                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                        Meta
+                      </span>
+                    )}
                     {badge && (
                       <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${badge.cls}`}>
                         {badge.label}

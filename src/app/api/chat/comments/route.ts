@@ -9,6 +9,13 @@ import {
   listPancakeComments,
   syncRecentPancakeComments,
 } from '@/lib/services/pancake/pancake-comment-sync-service';
+import { getPancakeConfig } from '@/lib/services/pancake/pancake-client';
+import { mapCommentDbRow } from '@/lib/services/pancake/pancake-ad-context-service';
+import {
+  checkMetaCommentAccess,
+  setMetaCommentHiddenDirect,
+  syncMetaComments,
+} from '@/lib/services/meta/meta-comment-client';
 import { getTaskCaller } from '@/lib/services/staff-tasks/task-caller';
 
 export const dynamic = 'force-dynamic';
@@ -43,8 +50,9 @@ export async function GET(req: Request) {
       search: searchParams.get('search')?.trim() || undefined,
       limit: 60,
     });
+    const metaAccess = searchParams.get('check') === '1' ? await checkMetaCommentAccess(supabase) : undefined;
 
-    return NextResponse.json({ comments, syncResult });
+    return NextResponse.json({ comments, syncResult, ...(metaAccess ? { metaAccess } : {}) });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : String(err) },
@@ -61,8 +69,9 @@ export async function POST(req: Request) {
     }
 
     const body = (await req.json()) as {
-      action?: 'sync' | 'generate_draft' | 'send_reply' | 'dismiss';
+      action?: 'sync' | 'generate_draft' | 'send_reply' | 'dismiss' | 'toggle_hide';
       commentId?: string;
+      isHidden?: boolean;
       generateDrafts?: boolean;
       sendPublic?: boolean;
       publicText?: unknown;
@@ -73,9 +82,19 @@ export async function POST(req: Request) {
     };
 
     if (body.action === 'sync') {
-      const syncResult = await syncRecentPancakeComments(supabase, { limit: 20, maxAgeHours: 168 });
+      const metaRes = await syncMetaComments(supabase, { postLimit: 10, commentLimit: 20, maxAgeHours: 168 });
+      const pancakeConfigured = getPancakeConfig().configured;
+      const pancakeRes = pancakeConfigured
+        ? await syncRecentPancakeComments(supabase, { limit: 20, maxAgeHours: 168 })
+        : null;
+
+      const combinedCount = (metaRes.ok ? metaRes.syncedCount : 0) + (pancakeRes?.syncedCount ?? 0);
+      const combinedNewIds = [...metaRes.newCommentIds, ...(pancakeRes?.newCommentIds ?? [])];
+      const syncOk = metaRes.ok || Boolean(pancakeRes && !pancakeRes.error);
+      const metaAccess = metaRes.missingPermissions ? await checkMetaCommentAccess(supabase) : undefined;
+
       let processed = 0;
-      if (body.generateDrafts) {
+      if (body.generateDrafts && syncOk) {
         const aiRes = await scanAndProcessPancakeComments(supabase, {
           maxComments: 6,
           maxAgeHours: 24,
@@ -84,7 +103,18 @@ export async function POST(req: Request) {
         processed = aiRes.processed;
       }
       const comments = await listPancakeComments(supabase, { statusFilter: 'all', limit: 60 });
-      return NextResponse.json({ ok: true, syncResult, processed, comments });
+      return NextResponse.json({
+        ok: syncOk,
+        syncResult: {
+          syncedCount: combinedCount,
+          newCommentIds: combinedNewIds,
+          error: !syncOk ? metaRes.error || pancakeRes?.error : undefined,
+        },
+        metaWarning: !metaRes.ok ? metaRes.error : undefined,
+        ...(metaAccess ? { metaAccess } : {}),
+        processed,
+        comments,
+      });
     }
 
     const commentId = typeof body.commentId === 'string' ? body.commentId.trim() : '';
@@ -130,6 +160,33 @@ export async function POST(req: Request) {
         .eq('id', commentId);
       if (error) throw error;
       return NextResponse.json({ ok: true });
+    }
+
+    if (body.action === 'toggle_hide') {
+      const { data: row, error: fetchErr } = await supabase
+        .from('pancake_post_comments')
+        .select('*')
+        .eq('id', commentId)
+        .single();
+      if (fetchErr || !row) {
+        return NextResponse.json({ error: 'Comment not found.' }, { status: 404 });
+      }
+      const nextHidden = typeof body.isHidden === 'boolean' ? body.isHidden : !Boolean(row.is_hidden);
+      const hideRes = await setMetaCommentHiddenDirect(supabase, {
+        commentId: String(row.pancake_message_id),
+        isHidden: nextHidden,
+      });
+      if (!hideRes.ok) {
+        return NextResponse.json({ ok: false, error: hideRes.error || 'Failed to update comment visibility.' }, { status: 400 });
+      }
+      const { data: updated, error: updErr } = await supabase
+        .from('pancake_post_comments')
+        .update({ is_hidden: nextHidden, updated_at: new Date().toISOString() })
+        .eq('id', commentId)
+        .select('*')
+        .single();
+      if (updErr) throw updErr;
+      return NextResponse.json({ ok: true, comment: mapCommentDbRow(updated as Record<string, unknown>) });
     }
 
     return NextResponse.json({ error: 'Unsupported action.' }, { status: 400 });

@@ -68,10 +68,12 @@ function ChatHistoryContent() {
     draftingId,
     sendingId,
     dismissingId,
+    hidingId,
     syncComments,
     generateDraft,
     sendReplies: sendCommentReplies,
     dismissComment,
+    toggleHideComment,
   } = useChatComments(chatMode === 'comments');
 
   const activePsid =
@@ -186,7 +188,7 @@ function ChatHistoryContent() {
             onClick={() => (chatMode === 'comments' ? void syncComments(true) : refreshChats())}
             disabled={chatMode === 'comments' ? syncingComments : loadingChats}
             className="p-2 bg-card hover:bg-muted border border-border text-foreground rounded-xl transition-all shadow-2xs disabled:opacity-50"
-            title={chatMode === 'comments' ? 'Sync comments from Pancake' : 'Refresh conversations'}
+            title={chatMode === 'comments' ? 'Sync Facebook comments' : 'Refresh conversations'}
           >
             <RefreshCw
               className={`w-4 h-4 ${
@@ -238,9 +240,11 @@ function ChatHistoryContent() {
               drafting={Boolean(selectedComment && draftingId === selectedComment.id)}
               sending={Boolean(selectedComment && sendingId === selectedComment.id)}
               dismissing={Boolean(selectedComment && dismissingId === selectedComment.id)}
+              hiding={Boolean(selectedComment && hidingId === selectedComment.id)}
               onGenerateDraft={generateDraft}
               onSendReplies={sendCommentReplies}
               onDismiss={dismissComment}
+              onToggleHide={toggleHideComment}
               onOpenInboxChat={handleOpenInboxChat}
             />
           ) : selectedPsid ? (

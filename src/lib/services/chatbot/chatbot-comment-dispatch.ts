@@ -5,8 +5,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { ChatbotSettings, PancakePostCommentRecord } from '@/types';
 import { mapCommentDbRow } from '@/lib/services/pancake/pancake-ad-context-service';
-import { sendPancakeInboxText } from '@/lib/services/pancake/pancake-client';
+import { getPancakeConfig, sendPancakeInboxText } from '@/lib/services/pancake/pancake-client';
 import { replyPancakeComment, sendPancakePrivateReply } from '@/lib/services/pancake/pancake-read-client';
+import { isPlaceholderCommenterPsid, shouldUseMetaForComment } from '@/lib/meta/meta-comment-rules';
+import { replyMetaCommentDirect, sendMetaPrivateReplyDirect } from '@/lib/services/meta/meta-comment-client';
 import { saveBotSentLogRow } from './chatbot-auto-dispatch';
 import { sendMessengerReply } from './messenger-send-service';
 
@@ -173,6 +175,10 @@ export async function sendCommentReplies(
     forceResendPublic?: boolean;
     forceResendPm?: boolean;
     fetchImpl?: typeof fetch;
+    metaSenders?: {
+      privateReply?: (p: { commentId: string; text: string }) => Promise<{ ok: boolean; messageId: string | null; recipientId: string | null; error?: string }>;
+      publicReply?: (p: { commentId: string; text: string }) => Promise<{ ok: boolean; replyId: string | null; error?: string }>;
+    };
   }
 ): Promise<{ ok: boolean; comment: PancakePostCommentRecord; errors: string[] }> {
   const { data: raw, error } = await supabase
@@ -182,6 +188,8 @@ export async function sendCommentReplies(
     .single();
   if (error || !raw) throw new Error(error?.message || 'Comment not found');
   const row = mapCommentDbRow(raw as Record<string, unknown>);
+  const useMeta = Boolean(params.metaSenders) || (!params.fetchImpl && shouldUseMetaForComment(row, getPancakeConfig().configured));
+  let effectivePsid = row.customerPsid;
 
   const errors: string[] = [];
   const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
@@ -218,23 +226,37 @@ export async function sendCommentReplies(
       let pmErr: string | undefined;
 
       if (canPrivateReply) {
-        const privRes = await sendPancakePrivateReply({
-          conversationId: row.pancakeConversationId,
-          postId: row.postId,
-          messageId: row.pancakeMessageId,
-          fromId: row.customerPsid,
-          text: pmText,
-          fetchImpl: params.fetchImpl,
-        });
-        pmOk = privRes.ok;
-        pmMid = privRes.messageId;
-        pmErr = privRes.error;
+        if (useMeta) {
+          const metaPriv = params.metaSenders?.privateReply
+            ? await params.metaSenders.privateReply({ commentId: row.pancakeMessageId, text: pmText })
+            : await sendMetaPrivateReplyDirect(supabase, { commentId: row.pancakeMessageId, text: pmText });
+          pmOk = metaPriv.ok;
+          pmMid = metaPriv.messageId;
+          pmErr = metaPriv.error;
+          deliveryChannel = 'meta';
+          if (metaPriv.recipientId && isPlaceholderCommenterPsid(effectivePsid)) {
+            effectivePsid = metaPriv.recipientId;
+            patch.customer_psid = metaPriv.recipientId;
+          }
+        } else {
+          const privRes = await sendPancakePrivateReply({
+            conversationId: row.pancakeConversationId,
+            postId: row.postId,
+            messageId: row.pancakeMessageId,
+            fromId: row.customerPsid,
+            text: pmText,
+            fetchImpl: params.fetchImpl,
+          });
+          pmOk = privRes.ok;
+          pmMid = privRes.messageId;
+          pmErr = privRes.error;
+        }
       }
 
-      if (!pmOk) {
-        const lastCustomerMsgAt = params.isBot ? await resolveLatestCustomerInboxAt(supabase, row.customerPsid) : null;
+      if (!pmOk && !isPlaceholderCommenterPsid(effectivePsid)) {
+        const lastCustomerMsgAt = params.isBot ? await resolveLatestCustomerInboxAt(supabase, effectivePsid) : null;
         const inboxRes = await sendMessengerReply(supabase, {
-          psid: row.customerPsid,
+          psid: effectivePsid,
           text: pmText,
           isAutomated: params.isBot,
           lastCustomerMsgAt,
@@ -260,30 +282,32 @@ export async function sendCommentReplies(
         patch.pm_reply_sent_by = params.actorName;
         patch.pm_channel = pmChannel;
 
-        await ensureCommentCustomer(supabase, row.customerPsid, row.customerName);
-        if (params.isBot) {
-          await saveBotSentLogRow(supabase, {
-            psid: row.customerPsid,
-            customerName: row.customerName,
-            text: pmText,
-            channel: deliveryChannel,
-            fbMid: pmMid,
-            sendStartedMs,
-            extraMeta: { from_comment_id: row.id, post_id: row.postId, pm_channel: pmChannel },
-          });
-        } else {
-          await saveStaffSentLogRow(supabase, {
-            psid: row.customerPsid,
-            customerName: row.customerName,
-            text: pmText,
-            channel: deliveryChannel,
-            fbMid: pmMid,
-            sendStartedMs,
-            actorName: params.actorName,
-            commentId: row.id,
-            postId: row.postId,
-            pmChannel,
-          });
+        if (!isPlaceholderCommenterPsid(effectivePsid)) {
+          await ensureCommentCustomer(supabase, effectivePsid, row.customerName);
+          if (params.isBot) {
+            await saveBotSentLogRow(supabase, {
+              psid: effectivePsid,
+              customerName: row.customerName,
+              text: pmText,
+              channel: deliveryChannel,
+              fbMid: pmMid,
+              sendStartedMs,
+              extraMeta: { from_comment_id: row.id, post_id: row.postId, pm_channel: pmChannel },
+            });
+          } else {
+            await saveStaffSentLogRow(supabase, {
+              psid: effectivePsid,
+              customerName: row.customerName,
+              text: pmText,
+              channel: deliveryChannel,
+              fbMid: pmMid,
+              sendStartedMs,
+              actorName: params.actorName,
+              commentId: row.id,
+              postId: row.postId,
+              pmChannel,
+            });
+          }
         }
       } else {
         if (!isResend) {
@@ -322,12 +346,17 @@ export async function sendCommentReplies(
         params.isBot && !hasPm
           ? adjustPublicReplyWithoutPm(rawPubText, { requireInboxCta: params.sendPm })
           : rawPubText;
-      const pubRes = await replyPancakeComment({
-        conversationId: row.pancakeConversationId,
-        messageId: row.pancakeMessageId,
-        text: pubTextToSend,
-        fetchImpl: params.fetchImpl,
-      });
+      const pubRes = useMeta
+        ? await (params.metaSenders?.publicReply
+            ? params.metaSenders.publicReply({ commentId: row.pancakeMessageId, text: pubTextToSend })
+            : replyMetaCommentDirect(supabase, { commentId: row.pancakeMessageId, text: pubTextToSend })
+          ).then((r) => ({ ok: r.ok, messageId: r.replyId, error: r.error }))
+        : await replyPancakeComment({
+            conversationId: row.pancakeConversationId,
+            messageId: row.pancakeMessageId,
+            text: pubTextToSend,
+            fetchImpl: params.fetchImpl,
+          });
       if (pubRes.ok) {
         hasPublic = true;
         patch.public_reply_text = pubTextToSend;
