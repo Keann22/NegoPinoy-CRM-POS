@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { GeneratedChatbotReply } from '@/lib/services/chatbot/chatbot-reply-engine';
-import { handleChatbotCopilotHandoff } from '@/lib/services/messenger-ai/messenger-chatbot-bridge';
+import { canDirectStageNewOrder, handleChatbotCopilotHandoff } from '@/lib/services/messenger-ai/messenger-chatbot-bridge';
 import { buildCopilotThreadContext, COPILOT_ACTION_HINT_RE } from '@/lib/services/messenger-ai/messenger-thread-context';
 
 type Call = { table: string; ops: string[] };
@@ -91,10 +91,67 @@ async function run() {
   assert.equal(r.markedAnalyzed, false);
   assert.equal(r.reachedCopilot, true);
 
-  // 5. Action words: no false hits on plain questions ("address" is not "add").
+  // 5. Action words: no false hits on plain questions ("address" is not "add"),
+  //    but Taglish add-on/hold/reschedule/mine phrases always reach Copilot.
   assert.equal(COPILOT_ACTION_HINT_RE.test('Ano po address nyo?'), false);
   assert.equal(COPILOT_ACTION_HINT_RE.test('May kulay blue po ba?'), false);
   assert.equal(COPILOT_ACTION_HINT_RE.test('Pa-add po ng isa'), true);
+
+  for (const text of [
+    'Kuha po ako mam isabay po sa foodtrays po',
+    'Wag muna po iship',
+    'Sa Wednesday nyo nalang po ideliver',
+    'Pahabol po ng isa',
+    'mine medium 2',
+  ]) {
+    assert.equal(COPILOT_ACTION_HINT_RE.test(text), true, `COPILOT_ACTION_HINT_RE should match: ${text}`);
+    r = await route(text, reply());
+    assert.equal(r.markedAnalyzed, false, text);
+    assert.equal(r.reachedCopilot, true, text);
+  }
+
+  // 7. Direct new_order staging guard: never bypass Copilot on bare reservations or missing details.
+  const leafDraft = {
+    items: [{ productId: 'prod-leaf-1', productName: 'Vichelena 12pcs', quantity: 1, unitPrice: 2350 }],
+    paymentMethod: 'COD' as const,
+    receiverName: 'Eva Lopez',
+    receiverPhone: '09171234567',
+    deliveryAddress: 'Taguig City',
+    note: null,
+  };
+  assert.equal(
+    canDirectStageNewOrder({
+      handoff: { needed: true, intent: 'new_order', instruction: 'Customer wants to reserve VICHELENA; collect missing delivery details.', orderId: null },
+      draft: { ...leafDraft, paymentMethod: null, receiverPhone: null, deliveryAddress: null },
+      rawEnabledTypes: ['order_edit_items'],
+      parentIds: new Set(),
+      chatExcerpt: 'Opo, pa-reserve po.',
+    }),
+    false,
+    'C024 bare reservation must fall through to Copilot'
+  );
+  assert.equal(
+    canDirectStageNewOrder({
+      handoff: { needed: true, intent: 'new_order', instruction: 'Process Eva Lopez COD order.', orderId: null },
+      draft: { ...leafDraft, receiverPhone: null, deliveryAddress: null },
+      rawEnabledTypes: ['order_edit_items'],
+      parentIds: new Set(),
+      chatExcerpt: 'Cash po yan sana hapon ideliver',
+    }),
+    false,
+    'C008 missing delivery details must fall through to Copilot'
+  );
+  assert.equal(
+    canDirectStageNewOrder({
+      handoff: { needed: true, intent: 'new_order', instruction: 'Process confirmed COD order.', orderId: null },
+      draft: leafDraft,
+      rawEnabledTypes: ['order_edit_items'],
+      parentIds: new Set(),
+      chatExcerpt: 'Opo tuloy po COD, Eva Lopez 09171234567 Taguig City',
+    }),
+    true,
+    'Complete confirmed COD order with leaf variant should direct-stage'
+  );
 
   // 6. With the burst's real time as the cut-off, the customer's new messages are not repeated
   //    in the "earlier chat" part (the bridge used to pass the current time).

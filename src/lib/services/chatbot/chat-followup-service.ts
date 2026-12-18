@@ -23,7 +23,18 @@ export interface FollowupCaller {
 const FOLLOWUP_SELECT =
   'id, customer_psid, customer_name, stage, customer_last_at, window_closes_at, due_at, meta_agent_name, assigned_user_ids, reason, customer_said, draft, recommended_product_id, recommended_product_name, recommended_product_price, recommended_image_url, recommendation_angle, sent_via, sent_at, photo_sent, delivery_error';
 
-/** Due follow-ups for this person: their own chats + unassigned ones for sales. */
+/** Due follow-ups visible to this caller: assigned to them, or unassigned for Sales/Management. */
+export function canCallerSeeDueFollowup(
+  assignedUserIds: readonly string[],
+  caller: Pick<FollowupCaller, 'id' | 'isSales' | 'isManagement'>
+): boolean {
+  return (
+    assignedUserIds.includes(caller.id) ||
+    (assignedUserIds.length === 0 && (caller.isSales || Boolean(caller.isManagement)))
+  );
+}
+
+/** Due follow-ups for this person: their own chats + unassigned ones for sales/management. */
 export async function listDueFollowups(supabase: SupabaseClient, caller: FollowupCaller): Promise<ChatFollowup[]> {
   await closeStaleFollowups(supabase, { backfillAttribution: false });
   const nowIso = new Date().toISOString();
@@ -38,10 +49,7 @@ export async function listDueFollowups(supabase: SupabaseClient, caller: Followu
     .limit(30);
   if (error) throw error;
   return (data ?? [])
-    .filter((r) => {
-      const ids = (r.assigned_user_ids as string[] | null) ?? [];
-      return ids.includes(caller.id) || (ids.length === 0 && caller.isSales);
-    })
+    .filter((r) => canCallerSeeDueFollowup((r.assigned_user_ids as string[] | null) ?? [], caller))
     .map((r) => ({
       id: String(r.id),
       customerPsid: String(r.customer_psid),

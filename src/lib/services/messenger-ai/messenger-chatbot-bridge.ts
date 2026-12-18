@@ -2,7 +2,13 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { GeneratedChatbotReply } from '@/lib/services/chatbot/chatbot-reply-engine';
 import { loadSharedCatalogSnapshot } from '@/lib/services/customers/customer-profile-context';
 import { HIGH_VISIBILITY_COPILOT_TYPES } from '@/lib/services/chatbot/chatbot-escalation-handoff';
-import type { MetaTransferReason, MessengerAiActionType, OrderEditItemsPayload } from '@/types';
+import type {
+  CopilotHandoffInstruction,
+  MetaTransferReason,
+  MessengerAiActionType,
+  OrderEditItemsPayload,
+  OrderIntakeDraft,
+} from '@/types';
 import { analyzeMessengerBurst } from './messenger-ai-analyzer';
 import { formatThreadForChecker, guardColumnsForNewCard } from './copilot-card-checker';
 import { tryMergePendingNewOrderCard } from './copilot-new-order-merge';
@@ -10,6 +16,34 @@ import { buildBurstContext, type ReadyMessageBurst } from './messenger-context-b
 import { persistMessengerAttachment, persistMessengerProofImage } from './messenger-proof-and-autoscan';
 import { claimBurstLogs, releaseBurstLogs } from './messenger-scan-claims';
 import { COPILOT_ACTION_HINT_RE } from './messenger-thread-context';
+
+const INCOMPLETE_DIRECT_HANDOFF_RE =
+  /\b(collect\s+missing|missing\s+delivery|wants?\s+to\s+reserve|pa-?reserve|confirm\s+(?:installment|lay-?away|payment|which))\b/i;
+
+/**
+ * Only allow direct `new_order` staging (bypassing Copilot's LLM) when the Chatbot
+ * resolved leaf variants AND has complete delivery + payment confirmation (not a bare reservation).
+ */
+export function canDirectStageNewOrder(params: {
+  handoff: CopilotHandoffInstruction;
+  draft: OrderIntakeDraft | null;
+  rawEnabledTypes: MessengerAiActionType[];
+  parentIds: Set<string>;
+  chatExcerpt: string;
+}): boolean {
+  const { handoff, draft, rawEnabledTypes, parentIds, chatExcerpt } = params;
+  if (!handoff.needed || handoff.intent !== 'new_order') return false;
+  if (!rawEnabledTypes.includes('order_edit_items') && !rawEnabledTypes.includes('order_create')) return false;
+  if (!draft || draft.items.length === 0) return false;
+  if (!draft.items.every((i) => Boolean(i.productId) && !parentIds.has(i.productId!))) return false;
+  if (!draft.paymentMethod) return false;
+  if (!draft.deliveryAddress || (!draft.receiverPhone && !draft.receiverName)) return false;
+  if (INCOMPLETE_DIRECT_HANDOFF_RE.test(handoff.instruction || '')) return false;
+  if (/\b(pa-?reserve|reserve\s+po)\b/i.test(chatExcerpt) && !/\b09\d{9}\b/.test(chatExcerpt.replace(/[\s-]/g, ''))) {
+    return false;
+  }
+  return true;
+}
 
 export type ChatbotHandoffOutcome =
   | 'skipped_inquiry'
@@ -111,12 +145,14 @@ export async function handleChatbotCopilotHandoff(
     const parentIds = new Set(catalog.productList.map((p) => p.parent_id).filter((id): id is string => Boolean(id)));
     const draft = generated.orderDraft;
 
-    // Case B: Direct new_order staging when Chatbot already resolved every leaf variant ID.
-    const canStageDirect =
-      handoff.needed &&
-      handoff.intent === 'new_order' &&
-      (rawEnabledTypes.includes('order_edit_items') || rawEnabledTypes.includes('order_create')) &&
-      Boolean(draft && draft.items.length > 0 && draft.items.every((i) => Boolean(i.productId) && !parentIds.has(i.productId!)));
+    // Case B: Direct new_order staging when Chatbot already resolved every leaf variant ID and full intake details.
+    const canStageDirect = canDirectStageNewOrder({
+      handoff,
+      draft,
+      rawEnabledTypes,
+      parentIds,
+      chatExcerpt,
+    });
 
     const burst: ReadyMessageBurst = {
       psid,

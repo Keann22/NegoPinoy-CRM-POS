@@ -10,6 +10,36 @@ import type {
 import { isSensitiveCardType, isSensitiveEscalationCardReasoning } from '@/lib/services/chatbot/chatbot-handback';
 import { isRealAgentReply } from './escalation-card-state';
 
+/** Appended to `staff_note` when Sales hands back/keeps an Option A merged reply without closing the host card. */
+export const MERGED_REPLY_HANDLED_TAG = '[Merged reply handled]';
+
+const MERGED_REASON_RE = /\[Also needs sales reply:\s*([^\]]+)\]/i;
+
+/**
+ * Extracts the unanswered sales-reply reason from an Option A merged Copilot card
+ * (unless it is already a standalone `chatbot_escalation` or was already handed back).
+ */
+export function extractMergedReplyReason(
+  card: Pick<MessengerAiAction, 'actionType' | 'summaryTaglish' | 'aiReasoning' | 'staffNote'>
+): string | null {
+  if (card.actionType === 'chatbot_escalation') return null;
+  if ((card.staffNote || '').includes(MERGED_REPLY_HANDLED_TAG)) return null;
+  const match = (card.aiReasoning || '').match(MERGED_REASON_RE);
+  if (match?.[1]?.trim()) return match[1].trim();
+  const summary = (card.summaryTaglish || '').trim();
+  if (summary.startsWith('Needs reply:')) {
+    const rest = summary.slice('Needs reply:'.length).split(' · ')[0]?.trim();
+    return rest || 'Needs sales reply';
+  }
+  return null;
+}
+
+export function hasMergedEscalationNote(
+  card: Pick<MessengerAiAction, 'actionType' | 'summaryTaglish' | 'aiReasoning' | 'staffNote'>
+): boolean {
+  return Boolean(extractMergedReplyReason(card));
+}
+
 /** Same window as `hasSensitiveOpenCard` (server refuses "Bot can continue" within it). */
 const SENSITIVE_WINDOW_MS = 72 * 3_600_000;
 
@@ -78,7 +108,23 @@ export function foldHandoffCards(
       const pendingItems = pendingByPsid.get(card.psid) ?? [];
       result.push(pendingItems.length > 0 ? { ...card, pendingHandoffItems: pendingItems } : card);
     } else {
-      result.push(card);
+      const mergedReason = extractMergedReplyReason(card);
+      if (mergedReason) {
+        result.push({
+          ...card,
+          foldedHandoff: {
+            cardId: card.id,
+            reason: mergedReason,
+            agentRepliedAt: card.agentRepliedAt ?? null,
+            pendingItems: card.psid ? pendingByPsid.get(card.psid) ?? [] : [],
+            chatbotReplyId: null,
+            suggestedReply: card.draftReply ?? null,
+            botContinueBlocked: ordered.some((c) => c.psid === card.psid && blocksBotContinue(c, '', nowMs)),
+          },
+        });
+      } else {
+        result.push(card);
+      }
     }
   }
   return result;

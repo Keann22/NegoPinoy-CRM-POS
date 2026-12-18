@@ -41,7 +41,7 @@ async function fetchImageInline(url: string): Promise<{ mimeType: string; data: 
   }
 }
 
-function buildAnalyzerPrompt(
+export function buildAnalyzerPrompt(
   ctx: BurstContext,
   enabledTypes: MessengerAiActionType[],
   hasVisibleImage: boolean
@@ -161,7 +161,7 @@ CRITICAL RULES:
    - Short confirmations ("Opo", "Yes po", "Ok po", "White na lang po") MUST be read as answers to LAST MESSAGE FROM SALES/PAGE BEFORE THIS BURST and EARLIER CONVERSATION.
    - If the customer is ONLY asking price/availability/sizes without confirming an order, change, cancel, hold, payment, complaint, or reply, return action_type="none".
    - If the customer is only confirming/checking items that are ALREADY encoded in OPEN ORDERS (already_encoded_in_crm=true) with no new add/remove/swap requested, return action_type="none".
-   - If SALES CHATBOT INSTRUCTION is present above, follow its intent unless clearly contradicted by OPEN ORDERS or the attached image.
+   - Treat SALES CHATBOT INSTRUCTION above as a helpful hint: follow its intent unless contradicted by OPEN ORDERS, the attached image, or a more specific customer request (always prefer order_hold_or_reschedule for later day/date delivery requests, bus_shipping_request for bus shipping, damage_or_complaint for broken/missing parts, and payment_proof for receipts over delivery_or_order_note or order_edit_items).
 1b. NEW ORDER (action_type="order_edit_items" with createNewOrder=true) only when the customer clearly says they are buying ("order ko po", "kukunin ko", "mine [item/price]", "pa-order", "tuloy po", "COD na lang po", "oo cash ko na", or sends their name + address + phone number — even if they also ask "magkano shipping?"). Naming a product, sending a product photo, asking "how to order?", "try lang po sana", "COD po ba?", or saying "pa-reserve" alone with NO open order, NO address, and NO phone is NOT an order: return action_type="none". When the customer confirms ("Opo tuloy po", "COD na lang", sends address/phone) after discussing products in EARLIER CONVERSATION, extract EVERY exact product & size they agreed to buy. Never return order_edit_items with an empty items array.
 1c. INQUIRY & FUTURE RESERVATION GUARD: Asking which items are ready to ship, asking to combine without confirming, or asking for a future payday/next-month/January reservation ("sa Jan ko pay", "pag nag-pension", "reserve sa sahod") without an existing order/deposit is NOT an order edit or payment_promise — return action_type="none".
 2. MULTI-ORDER & ADD-ON RULE:
@@ -169,7 +169,7 @@ CRITICAL RULES:
    - For add-ons ("kuha", "dagdag", "isabay", "pahabol"): NEVER add new items onto an order whose status is Picked, Picked (with issue), Photo, Packed, For Shipping, For Pick-up, Shipped, or Delivered, or printed=true, or uses a different payment method — set createNewOrder=true and order_id=null. Otherwise if unsure which open order they mean, set ambiguous_order=true and pick your best guess in orderId.
 2b. HOLD vs PAYMENT PROMISE: If the customer asks to delay payment or shipping on an UNSHIPPED open order ("next month na lang bayad lahat", "wag muna i-ship", "sa Monday na ibook", "walang tao sa bahay"), return order_hold_or_reschedule (holdKind="payment" or "date"), NOT payment_promise. Use payment_promise only when promising a payment date on an already-delivered Installment or ongoing Lay-away without requesting a shipping hold.
 2c. BUS SHIPPING: When the customer asks to send ALL their open orders via bus ("lahat yan", "sabay-sabay sa Victory"), include ALL open order IDs in payload.orderIds.
-3. For payment_proof: ONLY return payment_proof when the payment has ALREADY been sent — either (a) a REAL payment receipt screenshot is visible, OR (b) the customer explicitly states in past/completed tense that they already sent/paid ("nagsend na po", "nagbayad na po", "sent na po", "payment done", "napadala na", "na-transfer ko na") with a peso amount and/or reference number. NEVER return payment_proof when the customer only says they WILL pay in the future ("mag-send po ako ng 1k", "magbabayad ako bukas", "mamaya ko isend", "will send", "tom na lang", "sa sahod", "isabay sa [date]"), even if they state a peso amount (use payment_promise, order_hold_or_reschedule, or none instead). Never trigger payment_proof on product photos (especially when [VISUAL PHOTO MATCH] is present), chat screenshots, or unloaded images with no amount. Read totalAmount, 13-digit referenceNumber, ocrText snippet (incl. receiver phone), and split shares across open orders if mentioned.
+3. For payment_proof: ONLY return payment_proof when the payment has ALREADY been sent — either (a) a REAL payment receipt screenshot is visible, OR (b) the customer explicitly states in past/completed tense that they already sent/paid ("nagsend na po", "nagbayad na po", "sent na po", "payment done", "napadala na", "na-transfer ko na") with a peso amount and/or reference number. NEVER return payment_proof when the customer only says they WILL pay in the future ("mag-send po ako ng 1k", "magbabayad ako bukas", "mamaya ko isend", "will send", "tom na lang", "sa sahod", "isabay sa [date]"), even if they state a peso amount (use payment_promise, order_hold_or_reschedule, or none instead). Never trigger payment_proof on product photos (especially when [VISUAL PHOTO MATCH] is present), chat screenshots, or unloaded images with no amount. Read totalAmount, 13-digit referenceNumber, ocrText snippet (incl. receiver phone), and split shares across open orders if mentioned. For paymentMethod, use the RECEIVING (TO) account, not the sender's bank: BDO/BPI InstaPay sent TO G-Xchange/GCash or 09171869554/09232902128 is "GCash"; transfers sent TO our BDO (012900000463) or BPI (3905842246) are "Bank Transfer".
 4. For waiting_prompt_reply: ONLY match if OPEN WAITING PROMPTS has an active prompt for this customer/order; reuse its exact promptId and one of its allowedChoices.
 5. For damage_or_complaint: match against delivered/shipped/open order items ("basag", "sira", "kulang", "maling item").
 6. For delivery_or_order_note: capture delivery gate/landmark notes or alternate receiver name/phone (never change main customer profile).
@@ -285,6 +285,21 @@ export async function analyzeMessengerBurst(
     }
   }
 
+  return parseRawAnalyzerResponse({
+    rawText,
+    ctx,
+    enabledTypes,
+    hasInlineImage: Boolean(inlineImg),
+  });
+}
+
+export function parseRawAnalyzerResponse(params: {
+  rawText: string | undefined;
+  ctx: BurstContext;
+  enabledTypes: MessengerAiActionType[];
+  hasInlineImage: boolean;
+}): AnalyzedBurstAction {
+  const { rawText, ctx, enabledTypes, hasInlineImage } = params;
   if (!rawText) {
     return { actionType: 'none', confidence: 0, ambiguousOrder: false, orderId: null, aiReasoning: 'Empty AI response.', summaryTaglish: '', draftReply: null, proposedPayload: null };
   }
@@ -335,7 +350,7 @@ export async function analyzeMessengerBurst(
     actionType,
     parsed,
     ctx,
-    hasInlineImage: Boolean(inlineImg),
+    hasInlineImage,
     variantMap,
     openOrderIds,
     allOrderIds,

@@ -7,7 +7,12 @@ import assert from 'node:assert/strict';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isSensitiveCopilotCardType } from '@/lib/messenger-ai/messenger-desk';
 import { SENSITIVE_CARD_TYPES } from '@/lib/services/chatbot/chatbot-handback';
-import { foldHandoffCards, loadPendingByPsid } from '@/lib/services/messenger-ai/copilot-handoff-fold';
+import {
+  foldHandoffCards,
+  hasMergedEscalationNote,
+  loadPendingByPsid,
+  MERGED_REPLY_HANDLED_TAG,
+} from '@/lib/services/messenger-ai/copilot-handoff-fold';
 import {
   canCallerHandBackCard,
   handBackFromCard,
@@ -454,6 +459,46 @@ for (const t of SENSITIVE_CARD_TYPES) {
   assert.equal(isSensitiveCopilotCardType(t), true);
 }
 assert.equal(isSensitiveCopilotCardType('order_edit_items'), false);
+
+// 7. Option A merged card (no standalone chatbot_escalation row) surfaces in Needs reply & clears once handled.
+{
+  const mergedEdit = makeAction({
+    id: 'merged-edit',
+    psid: 'psid-opt-a',
+    actionType: 'order_edit_items',
+    summaryTaglish: 'Needs reply: May induction po ba to? · Edit order',
+    aiReasoning: '[Sales Chatbot Handoff] Edit order [Also needs sales reply: Stove compatibility]',
+    draftReply: 'Sige po, ipapasa ko sa sales.',
+  });
+  const pendingMap = new Map<string, PendingHandoffItem[]>([
+    ['psid-opt-a', [{ question: 'May induction po ba to?', reason: 'Stove compatibility', passedAt: minsAgoIso(5) }]],
+  ]);
+  assert.equal(hasMergedEscalationNote(mergedEdit), true);
+  const folded = foldHandoffCards([mergedEdit], pendingMap, nowMs);
+  assert.equal(folded.length, 1);
+  assert.equal(folded[0].foldedHandoff?.cardId, 'merged-edit');
+  assert.equal(folded[0].foldedHandoff?.reason, 'Stove compatibility');
+  assert.equal(folded[0].foldedHandoff?.pendingItems.length, 1);
+  assert.equal(folded[0].foldedHandoff?.botContinueBlocked, false);
+
+  const mergedPayment = makeAction({
+    id: 'merged-pay',
+    psid: 'psid-opt-pay',
+    actionType: 'payment_proof',
+    summaryTaglish: 'Needs reply: Kailan ship? · GCash ₱1,500',
+    aiReasoning: 'GCash receipt [Also needs sales reply: Ship date]',
+  });
+  const foldedPay = foldHandoffCards([mergedPayment], new Map(), nowMs);
+  assert.equal(foldedPay[0].foldedHandoff?.botContinueBlocked, true, 'sensitive host card blocks Bot can continue');
+
+  const handledMerged = makeAction({
+    ...mergedEdit,
+    staffNote: MERGED_REPLY_HANDLED_TAG,
+  });
+  assert.equal(hasMergedEscalationNote(handledMerged), false);
+  const foldedHandled = foldHandoffCards([handledMerged], pendingMap, nowMs);
+  assert.equal(foldedHandled[0].foldedHandoff, undefined);
+}
 
 console.log('COPILOT_HANDOFF_FOLD_TESTS_PASSED');
 }

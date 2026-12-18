@@ -12,6 +12,7 @@ import {
   splitDeskTabs,
 } from '@/lib/messenger-ai/messenger-desk';
 import { FLOATING_PILL_PRIORITY, sortPillPriorities } from '@/components/dashboard/floating-pill-stack';
+import { canCallerSeeDueFollowup } from '@/lib/services/chatbot/chat-followup-service';
 import type { MessengerAiAction } from '@/types';
 
 const nowIso = '2026-12-18T04:00:00.000Z';
@@ -232,6 +233,18 @@ function makeAction(overrides: Partial<MessengerAiAction> = {}): MessengerAiActi
   assert.equal(isDeskSuppressedPath('/dashboard', 'ai-checks'), true);
   assert.equal(isDeskSuppressedPath('/dashboard', 'overview'), false);
   assert.equal(isDeskSuppressedPath('/dashboard/orders/123', null), false);
+}
+
+// 7. Owners/management see unassigned due follow-ups alongside Sales; Inventory-only does not.
+{
+  const owner = { id: 'owner-1', isSales: false, isManagement: true };
+  const sales = { id: 'sales-1', isSales: true, isManagement: false };
+  const inv = { id: 'inv-1', isSales: false, isManagement: false };
+  assert.equal(canCallerSeeDueFollowup([], owner), true);
+  assert.equal(canCallerSeeDueFollowup([], sales), true);
+  assert.equal(canCallerSeeDueFollowup([], inv), false);
+  assert.equal(canCallerSeeDueFollowup(['sales-2'], owner), false);
+  assert.equal(canCallerSeeDueFollowup(['owner-1'], owner), true);
 }
 
 console.log('SALES_MESSENGER_DESK_TESTS_PASSED');

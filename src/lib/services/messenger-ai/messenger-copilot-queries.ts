@@ -24,7 +24,7 @@ import type {
 import { isActionSuperseded } from './messenger-action-executor';
 import { closeCards, findHandledCards } from './copilot-card-guard';
 import { markRepliedEscalationCards } from './escalation-card-state';
-import { foldHandoffCards, loadPendingByPsid } from './copilot-handoff-fold';
+import { foldHandoffCards, hasMergedEscalationNote, loadPendingByPsid } from './copilot-handoff-fold';
 import {
   fetchAllPendingActionRows,
   fetchPendingActionsForOrder,
@@ -376,7 +376,11 @@ export async function listPopupActions(supabase: SupabaseClient, caller: Copilot
 export async function listQueueActions(supabase: SupabaseClient, caller: CopilotQueueCaller): Promise<MessengerAiAction[]> {
   const cards = await fetchVisibleOpenActions(supabase, caller, 'queue');
   const handoffPsids = [
-    ...new Set(cards.filter((c) => c.actionType === 'chatbot_escalation' && c.psid).map((c) => c.psid)),
+    ...new Set(
+      cards
+        .filter((c) => c.psid && (c.actionType === 'chatbot_escalation' || hasMergedEscalationNote(c)))
+        .map((c) => c.psid)
+    ),
   ];
   if (handoffPsids.length === 0) return cards;
   const pendingByPsid = await loadPendingByPsid(supabase, handoffPsids);

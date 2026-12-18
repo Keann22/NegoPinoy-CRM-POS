@@ -290,12 +290,12 @@ export async function prunePendingForOpenCard(
   if (hasAged) {
     const { data } = await supabase
       .from('messenger_ai_actions')
-      .select('id')
+      .select('id, staff_note')
       .eq('psid', psid)
-      .eq('action_type', 'chatbot_escalation')
       .eq('status', 'pending_confirm')
-      .limit(1);
-    hasOpenCard = Boolean(data && data.length > 0);
+      .or('action_type.eq.chatbot_escalation,ai_reasoning.ilike.%[Also needs sales reply:%')
+      .limit(10);
+    hasOpenCard = (data ?? []).some((r) => !String(r.staff_note || '').includes('[Merged reply handled]'));
   }
   return {
     activePending: prunePendingHandoff(rawPending, { latestAgentReplyAt: latestHumanReplyAt, hasOpenCard }),

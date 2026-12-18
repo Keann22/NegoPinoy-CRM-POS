@@ -50,7 +50,7 @@ export const ACTION_PROMPT_RE =
  * the Sales Chatbot's "just a question" verdict must not stop Copilot from reading it.
  */
 export const COPILOT_ACTION_HINT_RE =
-  /\b(g-?cash|bayad|binayad|nagbayad|paid|payment|nag-?send|na-?send|sinend|transfer(?:red)?|ref(?:erence)?\s*(?:no|#|number)?|resibo|receipt|cancel|i-?cancel|hold|dagdag|add|palit|papalitan|bawas|swap|resend|basag|sira|damaged?|defective|bus|victory|partas|five\s*star)\b/i;
+  /\b(g-?cash|bayad|binayad|nagbayad|paid|payment|nag-?send|na-?send|sinend|transfer(?:red)?|ref(?:erence)?\s*(?:no|#|number)?|resibo|receipt|cancel|i-?cancel|hold|i-?hold|ipahold|resched(?:ule)?|wag\s+muna|huwag\s+muna|isabay|sabay|pahabol|kuha(?:\s+pa)?\s+ako|pa-?add|paki-?add|dagdag|add|palit|papalitan|bawas|swap|resend|mine|basag|sira|damaged?|defective|bus|victory|partas|five\s*star|sa\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|lunes|martes|miyerkules|huwebes|biyernes|sabado|linggo))\b/i;
 
 function formatPhtStamp(iso: string): string {
   const d = new Date(iso);

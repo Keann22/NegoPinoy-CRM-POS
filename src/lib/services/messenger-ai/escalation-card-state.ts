@@ -1,8 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { MessengerAiAction } from '@/types';
+import type { MessengerAiAction, MessengerAiActionType } from '@/types';
 import { isMetaHandoffMessage, isMetaSystemOrNoise } from '@/lib/services/chatbot/meta-thread-state';
 import { applyAgentHandBackChoice, hasSensitiveOpenCard } from '@/lib/services/chatbot/chatbot-handback';
 import { loadChatbotSettingsAndRules } from '@/lib/services/chatbot/chatbot-settings-service';
+import { hasMergedEscalationNote, MERGED_REPLY_HANDLED_TAG } from './copilot-handoff-fold';
 import { closeCardAsHandled } from './messenger-card-helpers';
 import { CopilotError } from './messenger-context-builder';
 
@@ -46,12 +47,17 @@ export async function markRepliedEscalationCards(
   lastMessageAt: (a: MessengerAiAction) => string | null
 ): Promise<Map<string, string>> {
   const toClose = new Map<string, string>();
-  const escalations = cards.filter((a) => a.actionType === 'chatbot_escalation' && a.status === 'pending_confirm' && a.psid);
+  const escalations = cards.filter(
+    (a) =>
+      a.status === 'pending_confirm' &&
+      a.psid &&
+      (a.actionType === 'chatbot_escalation' || hasMergedEscalationNote(a))
+  );
   await Promise.all(
     escalations.slice(0, 25).map(async (card) => {
       const repliedAt = await latestAgentReplyAt(supabase, card.psid, lastMessageAt(card) || card.createdAt);
       if (!repliedAt) return;
-      if (Date.now() - Date.parse(repliedAt) > STALE_AFTER_AGENT_REPLY_MS) {
+      if (card.actionType === 'chatbot_escalation' && Date.now() - Date.parse(repliedAt) > STALE_AFTER_AGENT_REPLY_MS) {
         toClose.set(card.id, 'agent replied 12+ hours ago; the chat was never handed back');
         return;
       }
@@ -83,25 +89,48 @@ export async function handBackFromCard(
 ): Promise<void> {
   const { data: card, error } = await supabase
     .from('messenger_ai_actions')
-    .select('psid, action_type, assignee_ids, not_mine_ids')
+    .select('psid, action_type, summary_taglish, ai_reasoning, staff_note, assignee_ids, not_mine_ids')
     .eq('id', actionId)
     .maybeSingle();
   if (error) throw error;
   if (!card) throw new CopilotError('Card not found.', 404);
-  if (card.action_type !== 'chatbot_escalation' || !card.psid) {
+  const isMergedCard =
+    card.action_type !== 'chatbot_escalation' &&
+    hasMergedEscalationNote({
+      actionType: card.action_type as MessengerAiActionType,
+      summaryTaglish: String(card.summary_taglish || ''),
+      aiReasoning: String(card.ai_reasoning || ''),
+      staffNote: card.staff_note ? String(card.staff_note) : null,
+    });
+  if ((card.action_type !== 'chatbot_escalation' && !isMergedCard) || !card.psid) {
     throw new CopilotError('Only chatbot handoff cards can be handed back to the bot.', 400);
   }
   if (!canCallerHandBackCard(card, caller)) {
     throw new CopilotError('You are not allowed to hand back this chat.', 403);
   }
-  if (choice === 'handed_back_to_bot' && (await hasSensitiveOpenCard(supabase, String(card.psid), actionId))) {
+  if (
+    choice === 'handed_back_to_bot' &&
+    (await hasSensitiveOpenCard(supabase, String(card.psid), isMergedCard ? undefined : actionId))
+  ) {
     throw new CopilotError(
       'Finish the open payment, cancel, or damage card in this chat before handing back to the bot.',
       409
     );
   }
-  // Claim the card first, so two taps (or two people) can't both decide.
-  await closeCardAsHandled(supabase, actionId, choice, caller);
+  if (isMergedCard) {
+    const prevNote = card.staff_note ? String(card.staff_note).trim() : '';
+    const nextNote = prevNote.includes(MERGED_REPLY_HANDLED_TAG)
+      ? prevNote
+      : [prevNote, MERGED_REPLY_HANDLED_TAG].filter(Boolean).join(' ');
+    await supabase
+      .from('messenger_ai_actions')
+      .update({ staff_note: nextNote })
+      .eq('id', actionId)
+      .eq('status', 'pending_confirm');
+  } else {
+    // Claim the standalone escalation card first, so two taps (or two people) can't both decide.
+    await closeCardAsHandled(supabase, actionId, choice, caller);
+  }
   const { settings } = await loadChatbotSettingsAndRules(supabase);
   await applyAgentHandBackChoice(supabase, {
     psid: String(card.psid),
