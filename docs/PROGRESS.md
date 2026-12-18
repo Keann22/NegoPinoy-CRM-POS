@@ -27,6 +27,8 @@ Both must keep this file current. Dates and times are Philippine time (UTC+8).
 
 Format: `- **Task** (Agent, started YYYY-MM-DD). Files/area. Status.`
 
+- **Staff display-name sync & Jan Marie Madrigal unification** (Antigravity, started 2026-12-18). `scripts/migrations/2026-12-18_sync_staff_display_name.sql`, `src/lib/services/staff-tasks/task-people.ts`, `src/lib/services/staff-tasks/staff-task-service.ts`, `src/lib/services/profile/staff-name-sync.ts`, `src/app/api/profile/name/route.ts`, `src/app/dashboard/settings/page.tsx`, `scripts/tests/staff-name-sync.test.ts`. Standardizing Jan Marie Sabado -> Jan Marie Madrigal and syncing all operational tables on profile rename.
+
 - **In-app CRM Help Assistant button** (Antigravity, started 2026-12-10). `src/types/help.types.ts`, `src/lib/help/`, `src/app/api/help/ask/route.ts`, `src/components/dashboard/help/`, `src/app/dashboard/layout.tsx`. Header `? Help` button opening a context- & role-aware Q&A drawer so staff/owners can ask what to do on any page.
 
 - **PDD Sync v2 review fixes** (Claude, started 2026-12-05). `src/lib/pdd-status-mapper.ts`, `src/lib/services/pdd/pdd-*`, `extensions/pdd-sync/`, PDD Prices card. Fixing stage jumps, FX overwrite, reopened reviews.
@@ -98,6 +100,8 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 ## Done recently
 
 Newer first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
+
+- **2026-12-18** Chatbot soft handover review fixes (Claude, `d9bf8d9`): Draft & Copy Only topics no longer count as "can't answer" (Shadow Mode drafts stay normal; with Auto-Send ON one holding reply, then quiet), mixed nudge + new question is answered, the escalation reason never reaches the customer, `payment_completed` is hard only for the photo, "baka scam" trust questions are soft. Tests: soft-handover, handback, escalation-handoff, pancake, photo-accuracy; typecheck; check:lines.
 
 - **2026-12-18** Chatbot soft handover (Antigravity, `4e12932`): applied `scripts/migrations/2026-12-18_chatbot_pending_handoff.sql` live (`chatbot_sessions.pending_handoff_json`); added deterministic hard vs soft escalation (`classifyEscalationKind`, `SENSITIVE_CARD_TYPES`, `HARD_CUSTOMER_FOLLOWUP_RE` in `chatbot-handback.ts`) so soft escalations no longer pause `chatbot_sessions` and hand-back/keep/reset clear pending state; added pure pending-handoff lifecycle helpers (`chatbot-pending-handoff.ts`: set, extend, prune on real agent reply or 12h TTL, prompt block in PHT, nudge detection, ~2h reminder throttle), code-built Taglish assurance/reassurance lines (`chatbot-assurance-lines.ts`, `chatbot-text-guards.ts`), and card-extension on dedupe (`chatbot-escalation-card.ts`); updated `chatbot-persona-prompt.ts` (`PENDING WITH THE SALES TEAM` + `about_pending`), `chatbot-reply-engine.ts` (`customer_questions` + `about_pending`), `chatbot-escalation-handoff.ts`, `chatbot-burst-dispatch.ts` + `chatbot-burst-worker.ts`, and `/dashboard/simulator` (`simulate/route.ts`, `ChatbotSimulatorPanel.tsx`, `ChatbotBrainInspector.tsx`, `ChatbotShadowQueuePanel.tsx`). Verified `chatbot-soft-handover.test.ts`, `chatbot-handback.test.ts`, `chatbot-escalation-handoff.test.ts`, `pancake-integration.test.ts`, `chatbot-photo-accuracy.test.ts`, `npm run check:lines` (0 offenders), `npm run typecheck` (0 errors), and 4-case Shadow Mode spot-check. Owner approved Taglish wording, ~2h reminder cadence, and 12h expiry.
 
