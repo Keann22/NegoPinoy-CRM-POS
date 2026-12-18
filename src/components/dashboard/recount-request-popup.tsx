@@ -8,13 +8,14 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useRecountRequests } from '@/hooks/useRecountRequests';
 import { RecountLine } from '@/components/dashboard/inventory/recount-line';
+import { FLOATING_PILL_PRIORITY, FloatingPill } from '@/components/dashboard/floating-pill-stack';
 
 const REOPEN_MS = 30 * 60 * 1000;
 export const RECOUNT_PAGE = '/dashboard/inventory/recount';
 /** More open products than this: only a corner chip that opens the Pabilang page, no pop-up (owner 2026-11-04). */
 const INLINE_MAX = 10;
 
-const CHIP = 'fixed bottom-4 left-4 z-50 inline-flex items-center gap-2 rounded-full bg-red-600 px-4 py-2 text-sm font-semibold text-white shadow-lg hover:bg-red-700';
+const CHIP = 'inline-flex items-center gap-2 rounded-full bg-red-600 px-4 py-2 text-sm font-semibold text-white shadow-lg hover:bg-red-700';
 
 /**
  * Recount requests on Jas's and Al's accounts: an owner asked them to count these products.
@@ -46,21 +47,25 @@ export function RecountRequestPopup() {
   if (requests.length === 0 || pathname?.startsWith(RECOUNT_PAGE)) return null;
   if (requests.length > INLINE_MAX) {
     return (
-      <Link href={RECOUNT_PAGE} className={CHIP}>
-        <AlertTriangle className="h-4 w-4" /> {requests.length} left to recount
-      </Link>
+      <FloatingPill priority={FLOATING_PILL_PRIORITY.recount}>
+        <Link href={RECOUNT_PAGE} className={CHIP}>
+          <AlertTriangle className="h-4 w-4" /> {requests.length} left to recount
+        </Link>
+      </FloatingPill>
     );
   }
 
   if (minimized) {
     return (
-      <button
-        type="button"
-        onClick={() => setMinimized(false)}
-        className={CHIP}
-      >
-        <AlertTriangle className="h-4 w-4" /> {requests.length} left to recount
-      </button>
+      <FloatingPill priority={FLOATING_PILL_PRIORITY.recount}>
+        <button
+          type="button"
+          onClick={() => setMinimized(false)}
+          className={CHIP}
+        >
+          <AlertTriangle className="h-4 w-4" /> {requests.length} left to recount
+        </button>
+      </FloatingPill>
     );
   }
 

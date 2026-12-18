@@ -36,7 +36,8 @@ const BusSfPopup = dynamic(() => import('@/components/dashboard/bus-shipping/bus
 const SupplierStockPopup = dynamic(() => import('@/components/dashboard/supplier-stock/supplier-stock-popup').then((m) => m.SupplierStockPopup), { ssr: false });
 const ShipHoldPopup = dynamic(() => import('@/components/dashboard/ship-holds/ship-hold-popup').then((m) => m.ShipHoldPopup), { ssr: false });
 const ChatFollowupPopup = dynamic(() => import('@/components/dashboard/chatbot/chat-followup-popup').then((m) => m.ChatFollowupPopup), { ssr: false });
-const ChatbotEscalationPill = dynamic(() => import('@/components/dashboard/chatbot/chatbot-escalation-pill').then((m) => m.ChatbotEscalationPill), { ssr: false });
+const SalesMessengerDeskPill = dynamic(() => import('@/components/dashboard/messenger-ai/sales-messenger-desk-pill').then((m) => m.SalesMessengerDeskPill), { ssr: false });
+import { FloatingPillStackProvider } from '@/components/dashboard/floating-pill-stack';
 import { MessengerAiCheckPopup } from '@/components/dashboard/messenger-ai/messenger-ai-check-popup';
 import { AiChecksNavBadge } from '@/components/dashboard/messenger-ai/ai-checks-nav-badge';
 import { ChatbotShadowScanTicker } from '@/components/dashboard/chatbot/chatbot-shadow-scan-ticker';
@@ -201,30 +202,34 @@ export default function DashboardLayout({
     <InventoryGuardianProvider>
       <SpotlightTour />
       <HideDuringTour>
-        <DueDateAlert />
-        <StaffMessageFab />
-        <EscalationModal />
-        <SendTodayReminder />
-        {/* Owner asked Jas to count products: sticky until counted (Jas accounts only). */}
-        <RecountRequestPopup />
-        {(isManagement || isSales) && (
-          <>
-            <RtsDecisionPopup />
-            <BusSfPopup />
-            <SupplierStockPopup />
-            <ShipHoldPopup />
-            {/* Interested customers who went quiet: follow up inside Facebook's 24-hour window. */}
-            <ChatFollowupPopup />
-            <ChatbotEscalationPill />
-          </>
-        )}
-        <HandoverWatchPopup />
-        <StaffTaskPopup />
-        {/* Suspense: the pop-up reads the URL to stay hidden on the AI Checks tab. */}
-        <Suspense fallback={null}>
-          <MessengerAiCheckPopup />
-        </Suspense>
-        <InventoryGuardianAlertModal />
+        <FloatingPillStackProvider>
+          <DueDateAlert />
+          <StaffMessageFab />
+          <EscalationModal />
+          <SendTodayReminder />
+          {/* Owner asked Jas to count products: sticky until counted (Jas accounts only). */}
+          <RecountRequestPopup />
+          {(isManagement || isSales) && (
+            <>
+              <RtsDecisionPopup />
+              <BusSfPopup />
+              <SupplierStockPopup />
+              <ShipHoldPopup />
+              {/* Interested customers who went quiet: follow up inside Facebook's 24-hour window. */}
+              <ChatFollowupPopup />
+              <Suspense fallback={null}>
+                <SalesMessengerDeskPill />
+              </Suspense>
+            </>
+          )}
+          <HandoverWatchPopup />
+          <StaffTaskPopup />
+          {/* Suspense: the pop-up reads the URL to stay hidden on the AI Checks tab. */}
+          <Suspense fallback={null}>
+            <MessengerAiCheckPopup />
+          </Suspense>
+          <InventoryGuardianAlertModal />
+        </FloatingPillStackProvider>
       </HideDuringTour>
       <ChatbotShadowScanTicker />
       <div className="grid min-h-screen w-full md:grid-cols-[220px_1fr] lg:grid-cols-[280px_1fr] print:block">

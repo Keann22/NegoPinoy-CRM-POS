@@ -1,0 +1,114 @@
+import { evaluateCopilotUrgency, ruleTypeForAction, sortByCopilotUrgency } from '@/lib/messenger-ai/urgency';
+import type { MessengerAiAction } from '@/types';
+
+export type MessengerDeskTab = 'reply' | 'followups' | 'checks';
+
+export interface MessengerDeskCounts {
+  urgent: number;
+  needReply: number;
+  followups: number;
+  totalBadge: number;
+}
+
+/** Copilot card types that block "Bot can continue" while open. */
+export const SENSITIVE_COPILOT_CARD_TYPES = ['damage_or_complaint', 'order_cancel', 'payment_proof'] as const;
+const SENSITIVE_COPILOT_CARD_TYPE_SET = new Set<string>(SENSITIVE_COPILOT_CARD_TYPES);
+
+export function isSensitiveCopilotCardType(actionType: string | null | undefined): boolean {
+  return Boolean(actionType && SENSITIVE_COPILOT_CARD_TYPE_SET.has(actionType));
+}
+
+export function isUrgentPopupCard(
+  action: MessengerAiAction,
+  ruleByType: Map<string, { popup: boolean }>
+): boolean {
+  const rule = ruleByType.get(ruleTypeForAction(action));
+  return Boolean(rule?.popup && evaluateCopilotUrgency(action).isUrgent);
+}
+
+export function isDeskSuppressedPath(pathname: string | null, tabParam: string | null): boolean {
+  return (
+    pathname === '/dashboard/tasks' ||
+    pathname === '/dashboard/approval-queue' ||
+    (pathname === '/dashboard' && tabParam === 'ai-checks')
+  );
+}
+
+export function cardNeedsReply(action: MessengerAiAction): boolean {
+  return action.actionType === 'chatbot_escalation' || Boolean(action.foldedHandoff);
+}
+
+export function splitDeskTabs(cards: MessengerAiAction[]): {
+  reply: MessengerAiAction[];
+  checks: MessengerAiAction[];
+} {
+  const sorted = sortByCopilotUrgency(cards);
+  return {
+    reply: sorted.filter((a) => cardNeedsReply(a)),
+    checks: sorted.filter((a) => a.actionType !== 'chatbot_escalation'),
+  };
+}
+
+export function deskCounts(
+  cards: MessengerAiAction[],
+  followups: ReadonlyArray<unknown>
+): MessengerDeskCounts {
+  const urgent = cards.filter((a) => Boolean(a.urgentPopup)).length;
+  const needReply = cards.filter((a) => cardNeedsReply(a)).length;
+  const followupCount = followups.length;
+  return {
+    urgent,
+    needReply,
+    followups: followupCount,
+    totalBadge: urgent + needReply + followupCount,
+  };
+}
+
+export function deskLabel(counts: MessengerDeskCounts): string {
+  const parts: string[] = [];
+  if (counts.urgent > 0) parts.push(`${counts.urgent} urgent`);
+  if (counts.needReply > 0) {
+    parts.push(`${counts.needReply} ${counts.needReply === 1 ? 'needs' : 'need'} reply`);
+  }
+  if (counts.followups > 0) {
+    parts.push(`${counts.followups} follow-up${counts.followups === 1 ? '' : 's'}`);
+  }
+  return parts.join(' · ');
+}
+
+export function defaultDeskTab(counts: MessengerDeskCounts): MessengerDeskTab {
+  if (counts.urgent > 0) return 'checks';
+  if (counts.needReply > 0) return 'reply';
+  if (counts.followups > 0) return 'followups';
+  return 'checks';
+}
+
+export const OPEN_MESSENGER_DESK_EVENT = 'open-sales-messenger-desk';
+let preferredDeskTab: MessengerDeskTab | null = null;
+
+export function rememberDeskPreferredTab(tab: MessengerDeskTab): void {
+  preferredDeskTab = tab;
+}
+
+export function consumeDeskPreferredTab(): MessengerDeskTab | null {
+  const tab = preferredDeskTab;
+  preferredDeskTab = null;
+  return tab;
+}
+
+export function openMessengerDesk(tab?: MessengerDeskTab): void {
+  if (tab) rememberDeskPreferredTab(tab);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(OPEN_MESSENGER_DESK_EVENT, { detail: { tab } }));
+  }
+}
+
+export function onOpenMessengerDesk(handler: (tab?: MessengerDeskTab) => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const listener = (e: Event) => {
+    const tab = (e as CustomEvent<{ tab?: MessengerDeskTab }>).detail?.tab;
+    handler(tab);
+  };
+  window.addEventListener(OPEN_MESSENGER_DESK_EVENT, listener);
+  return () => window.removeEventListener(OPEN_MESSENGER_DESK_EVENT, listener);
+}

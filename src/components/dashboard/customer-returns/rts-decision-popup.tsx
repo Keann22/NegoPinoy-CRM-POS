@@ -12,6 +12,7 @@ import { TASKS_CHANGED_EVENT } from '@/hooks/useStaffTasks';
 import { fetchRtsPrompts, patchCustomerReturn } from '@/hooks/useCustomerReturns';
 import { buildSendBackTaskDraft, type SendBackTaskDraft } from '@/lib/shipping/ship-hold-rules';
 import { AssignTaskDialog } from '@/components/dashboard/tasks/assign-task-dialog';
+import { FLOATING_PILL_PRIORITY, FloatingPill } from '@/components/dashboard/floating-pill-stack';
 import type { RtsDecisionPrompt, ShippingPayer } from '@/types/customer-returns.types';
 
 const REFRESH_MS = 5 * 60 * 1000;
@@ -88,13 +89,15 @@ export function RtsDecisionPopup() {
   if (minimized) {
     return (
       <>
-        <button
-          type="button"
-          onClick={() => setMinimized(false)}
-          className="fixed bottom-16 left-4 z-50 inline-flex items-center gap-2 rounded-full bg-orange-600 px-4 py-2 text-sm font-semibold text-white shadow-lg hover:bg-orange-700"
-        >
-          <PackageOpen className="h-4 w-4" /> {prompts.length} returned parcel{prompts.length === 1 ? '' : 's'}: resend or cancel?
-        </button>
+        <FloatingPill priority={FLOATING_PILL_PRIORITY.returns}>
+          <button
+            type="button"
+            onClick={() => setMinimized(false)}
+            className="inline-flex items-center gap-2 rounded-full bg-orange-600 px-4 py-2 text-sm font-semibold text-white shadow-lg hover:bg-orange-700"
+          >
+            <PackageOpen className="h-4 w-4" /> {prompts.length} returned parcel{prompts.length === 1 ? '' : 's'}: resend or cancel?
+          </button>
+        </FloatingPill>
         {assignDialog}
       </>
     );

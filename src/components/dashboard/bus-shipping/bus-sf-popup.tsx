@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { useToast } from '@/hooks/use-toast';
 import { usePopupSnooze } from '@/hooks/usePopupSnooze';
 import { answerBusSfPrompt, fetchBusSfPrompts } from '@/hooks/useBusShipping';
+import { FLOATING_PILL_PRIORITY, FloatingPill } from '@/components/dashboard/floating-pill-stack';
 import type { BusSfAnswer, BusSfPrompt } from '@/types/bus-shipping.types';
 
 const REFRESH_MS = 5 * 60 * 1000;
@@ -108,13 +109,15 @@ export function BusSfPopup() {
 
   if (minimized) {
     return (
-      <button
-        type="button"
-        onClick={() => setMinimized(false)}
-        className="fixed bottom-28 left-4 z-50 inline-flex items-center gap-2 rounded-full bg-sky-700 px-4 py-2 text-sm font-semibold text-white shadow-lg hover:bg-sky-800"
-      >
-        <Bus className="h-4 w-4" /> {prompts.length} bus SF to settle
-      </button>
+      <FloatingPill priority={FLOATING_PILL_PRIORITY.busSf}>
+        <button
+          type="button"
+          onClick={() => setMinimized(false)}
+          className="inline-flex items-center gap-2 rounded-full bg-sky-700 px-4 py-2 text-sm font-semibold text-white shadow-lg hover:bg-sky-800"
+        >
+          <Bus className="h-4 w-4" /> {prompts.length} bus SF to settle
+        </button>
+      </FloatingPill>
     );
   }
 

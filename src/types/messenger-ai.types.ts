@@ -2,6 +2,7 @@
  * messenger-ai.types.ts
  * Centralized types for the Messenger AI Sales Copilot (native Next.js + Supabase + Gemini).
  */
+import type { PendingHandoffItem } from './chatbot.types';
 
 export type MessengerAiActionType =
   | 'order_create'
@@ -218,6 +219,15 @@ export interface MessengerAiRule {
   updatedByName: string | null;
 }
 
+export interface CopilotFoldedHandoff {
+  cardId: string;
+  reason: string | null;
+  agentRepliedAt: string | null;
+  pendingItems: PendingHandoffItem[];
+  chatbotReplyId?: string | null;
+  suggestedReply?: string | null;
+}
+
 export interface MessengerAiAction {
   id: string;
   psid: string;
@@ -262,6 +272,12 @@ export interface MessengerAiAction {
   guardNotes?: string[];
   /** Last time the Card Guard (layer 1) re-checked this pending card. */
   guardCheckedAt?: string | null;
+  /** Server-computed: true when the card's type has Urgent Pop-up ON and meets urgency rules. */
+  urgentPopup?: boolean;
+  /** Queue-only: open chatbot handoff folded onto this customer's most urgent Copilot card. */
+  foldedHandoff?: CopilotFoldedHandoff | null;
+  /** Queue-only: active (unanswered, < 12h) pending questions for standalone handoff cards. */
+  pendingHandoffItems?: PendingHandoffItem[];
 }
 
 export type CopilotGuardVerdict = 'ok' | 'check' | 'not_an_action';

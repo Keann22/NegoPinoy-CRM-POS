@@ -18,6 +18,7 @@ import { ShipHoldDialog } from './ship-hold-dialog';
 import { ShipHoldPromptCard } from './ship-hold-prompt-card';
 import { CancelOrderDialog, type CancelOrderTarget } from '@/components/dashboard/orders/cancel-order-dialog';
 import { AssignTaskDialog } from '@/components/dashboard/tasks/assign-task-dialog';
+import { FLOATING_PILL_PRIORITY, FloatingPill } from '@/components/dashboard/floating-pill-stack';
 
 const REFRESH_MS = 5 * 60 * 1000;
 
@@ -125,13 +126,15 @@ export function ShipHoldPopup() {
   if (minimized) {
     return (
       <>
-        <button
-          type="button"
-          onClick={() => setMinimized(false)}
-          className="fixed bottom-40 left-4 z-50 inline-flex items-center gap-2 rounded-full bg-emerald-700 px-4 py-2 text-sm font-semibold text-white shadow-lg hover:bg-emerald-800"
-        >
-          <PackageCheck className="h-4 w-4" /> {total} held order{total === 1 ? '' : 's'} to check
-        </button>
+        <FloatingPill priority={FLOATING_PILL_PRIORITY.shipHolds}>
+          <button
+            type="button"
+            onClick={() => setMinimized(false)}
+            className="inline-flex items-center gap-2 rounded-full bg-emerald-700 px-4 py-2 text-sm font-semibold text-white shadow-lg hover:bg-emerald-800"
+          >
+            <PackageCheck className="h-4 w-4" /> {total} held order{total === 1 ? '' : 's'} to check
+          </button>
+        </FloatingPill>
         {editDialog}
       </>
     );

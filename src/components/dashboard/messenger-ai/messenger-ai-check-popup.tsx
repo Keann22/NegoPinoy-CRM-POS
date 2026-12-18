@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { usePopupSnooze } from '@/hooks/usePopupSnooze';
 import { useUserProfile } from '@/hooks/useUserProfile';
 import { useMessengerAiPopup } from '@/hooks/useMessengerAiActions';
+import { isDeskSuppressedPath, rememberDeskPreferredTab } from '@/lib/messenger-ai/messenger-desk';
 import { sortByCopilotUrgency } from '@/lib/messenger-ai/urgency';
 import { MessengerAiActionCard } from './messenger-ai-action-card';
 import { useCopilotReviewHandlers } from './use-copilot-review-handlers';
@@ -32,34 +33,25 @@ export function MessengerAiCheckPopup() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   // These pages already list every check; don't cover them with the pop-up.
-  const suppressed =
-    pathname === '/dashboard/tasks' ||
-    pathname === '/dashboard/approval-queue' ||
-    (pathname === '/dashboard' && searchParams.get('tab') === 'ai-checks');
+  const suppressed = isDeskSuppressedPath(pathname, searchParams.get('tab'));
 
   const sorted = useMemo(() => sortByCopilotUrgency(actions), [actions]);
   if (!canSee || sorted.length === 0 || suppressed) return null;
   const visibleActions = sorted.slice(0, MAX_POPUP_CARDS);
   const remaining = sorted.length - visibleActions.length;
 
+  const snooze = () => {
+    rememberDeskPreferredTab('checks');
+    setMinimized(true);
+  };
+
   if (minimized) {
-    return (
-      <>
-        <button
-          type="button"
-          onClick={() => setMinimized(false)}
-          className="fixed bottom-52 left-4 z-50 inline-flex items-center gap-2 rounded-full bg-rose-600 px-4 py-2 text-sm font-semibold text-white shadow-lg hover:bg-rose-700"
-        >
-          <Siren className="h-4 w-4" /> {sorted.length} urgent Messenger check{sorted.length === 1 ? '' : 's'}
-        </button>
-        {dialogs}
-      </>
-    );
+    return <>{dialogs}</>;
   }
 
   return (
     <>
-      <Dialog open={!dialogOpen} onOpenChange={(o) => { if (!o) setMinimized(true); }}>
+      <Dialog open={!dialogOpen} onOpenChange={(o) => { if (!o) snooze(); }}>
         <DialogContent
           className="w-[calc(100vw-1.5rem)] max-w-lg sm:max-w-xl max-h-[85dvh] overflow-y-auto overflow-x-hidden p-3.5 sm:p-5 rounded-xl gap-3"
           onPointerDownOutside={(e) => e.preventDefault()}
@@ -82,13 +74,13 @@ export function MessengerAiCheckPopup() {
           </div>
           <Link
             href="/dashboard?tab=ai-checks"
-            onClick={() => setMinimized(true)}
+            onClick={snooze}
             className="flex items-center justify-center gap-1.5 w-full rounded-xl bg-blue-600 hover:bg-blue-700 text-white py-2 px-3 text-xs font-semibold transition-colors"
           >
             <span>Open all checks in AI Checks</span>
             <ArrowRight className="h-3.5 w-3.5" />
           </Link>
-          <Button variant="ghost" className="w-full" onClick={() => setMinimized(true)}>
+          <Button variant="ghost" className="w-full" onClick={snooze}>
             Later (comes back in 30 minutes)
           </Button>
         </DialogContent>

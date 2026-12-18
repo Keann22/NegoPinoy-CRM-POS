@@ -18,17 +18,19 @@ const supabase = createClient(
 );
 
 /** Signed-in staff member; canCancel matches /api/orders/cancel (Sales or owners). */
-async function getCaller(): Promise<ExecutorCaller | null> {
+async function getCaller(): Promise<(ExecutorCaller & { isSales: boolean }) | null> {
   const session = await createSessionClient();
   const { data: { user } } = await session.auth.getUser();
   if (!user || !isStaffUser(user)) return null;
   const meta: Record<string, unknown> = user.user_metadata || {};
   const isManagement = isManagementUser(user);
+  const isSales = staffRoleNames(user).includes('Sales');
   return {
     id: user.id,
     name: `${meta.first_name || ''} ${meta.last_name || ''}`.trim() || user.email || 'Staff',
     isManagement,
-    canCancel: isManagement || staffRoleNames(user).includes('Sales'),
+    isSales,
+    canCancel: isManagement || isSales,
   };
 }
 

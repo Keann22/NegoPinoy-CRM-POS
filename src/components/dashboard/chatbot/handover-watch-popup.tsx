@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { usePopupSnooze } from '@/hooks/usePopupSnooze';
 import { useToast } from '@/hooks/use-toast';
 import { useUserProfile } from '@/hooks/useUserProfile';
+import { FLOATING_PILL_PRIORITY, FloatingPill } from '@/components/dashboard/floating-pill-stack';
 import type { HandoverAlertKind } from '@/lib/chatbot/handover-watch-clock';
 
 interface HandoverAlert {
@@ -104,16 +105,18 @@ export function HandoverWatchPopup() {
 
   if (minimized) {
     return (
-      <button
-        type="button"
-        onClick={() => setMinimized(false)}
-        className="fixed bottom-64 left-4 z-50 inline-flex items-center gap-2 rounded-full bg-amber-600 px-4 py-2 text-sm font-semibold text-white shadow-lg hover:bg-amber-700"
-      >
-        <MessageSquareWarning className="h-4 w-4" />{' '}
-        {alerts.length > 0
-          ? `${alerts.length} handover alert${alerts.length === 1 ? '' : 's'}`
-          : `${missed.length} missed handover${missed.length === 1 ? '' : 's'}`}
-      </button>
+      <FloatingPill priority={FLOATING_PILL_PRIORITY.handoverWatch}>
+        <button
+          type="button"
+          onClick={() => setMinimized(false)}
+          className="inline-flex items-center gap-2 rounded-full bg-amber-600 px-4 py-2 text-sm font-semibold text-white shadow-lg hover:bg-amber-700"
+        >
+          <MessageSquareWarning className="h-4 w-4" />{' '}
+          {alerts.length > 0
+            ? `${alerts.length} handover alert${alerts.length === 1 ? '' : 's'}`
+            : `${missed.length} missed handover${missed.length === 1 ? '' : 's'}`}
+        </button>
+      </FloatingPill>
     );
   }
 

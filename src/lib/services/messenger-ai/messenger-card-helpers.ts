@@ -405,3 +405,25 @@ export async function loadCustomerOpenOrdersForCopilot(
 
   return { openOrders, salesNames };
 }
+
+/** Batched lookup of each pending card's newest customer message timestamp from `conversation_logs`. */
+export async function loadActionLastMessageAt(
+  supabase: SupabaseClient,
+  cards: Array<{ status: string; sourceLogIds: string[] }>
+): Promise<(a: { sourceLogIds: string[] }) => string | null> {
+  const pendingCards = cards.filter((a) => a.status === 'pending_confirm');
+  const logIds = [...new Set(pendingCards.flatMap((a) => a.sourceLogIds))];
+  const logTime = new Map<string, string>();
+  for (let i = 0; i < logIds.length; i += 200) {
+    const { data: logs } = await supabase
+      .from('conversation_logs')
+      .select('id, created_at')
+      .in('id', logIds.slice(i, i + 200));
+    for (const l of logs ?? []) logTime.set(String(l.id), String(l.created_at));
+  }
+  return (a: { sourceLogIds: string[] }): string | null => {
+    const times = a.sourceLogIds.map((id) => logTime.get(id)).filter((t): t is string => Boolean(t));
+    if (times.length === 0) return null;
+    return new Date(Math.max(...times.map((t) => new Date(t).getTime()))).toISOString();
+  };
+}
