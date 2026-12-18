@@ -51,6 +51,9 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 3. **Customer profile and recommendations, follow-up** (phase 2 released 2e3e586; fallback retry & trigger/cron tuning done 2026-12-01):
    all 352 `heuristic-fallback` profiles upgraded to `gemini-2.5-flash` and backlog cleared; monitor what sales use (`Tama` / `Correct`).
    BUSINESS_WORKFLOW.md.
+4. **Chatbot Answer Checker** (for Antigravity, planned 2026-12-18): check each chatbot reply before it is
+   sent (rule checks + one short Gemini call), Shadow first. Plan: `docs/handover/2026-12-18_chatbot_answer_checker_plan.md`,
+   prompt: `docs/handover/2026-12-18_chatbot_answer_checker_PROMPT.md`. Not started.
 
 ## Waiting on the owners
 
