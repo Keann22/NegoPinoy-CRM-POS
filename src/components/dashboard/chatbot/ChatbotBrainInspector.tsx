@@ -4,6 +4,7 @@ import React from 'react';
 import { ShoppingBag, HeartHandshake, Clock } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { CheckerVerdictBadge } from './CheckerVerdictBadge';
 import type { BuyerNeedsMemory, ChatbotSimulationResult, OrderIntakeDraft, PendingHandoff } from '@/types';
 
 interface Props {
@@ -161,6 +162,29 @@ export function ChatbotBrainInspector({ latestResult, sessionNeeds, sessionOrder
           {latestResult.assuranceLines.map((line, i) => (
             <div key={i} className="text-[11px] text-foreground">{line}</div>
           ))}
+        </div>
+      )}
+
+      {/* Answer Checker Preview */}
+      {latestResult?.answerCheck && latestResult.answerCheck.source !== 'skipped' && (
+        <div className="p-2.5 rounded-xl border border-border/70 bg-muted/30 space-y-1.5 text-xs">
+          <div className="text-[11px] font-semibold">Answer Checker</div>
+          <CheckerVerdictBadge
+            verdict={latestResult.answerCheck.verdict}
+            problems={latestResult.answerCheck.problems}
+            source={latestResult.answerCheck.source}
+            blocked={latestResult.checkerBlocked}
+          />
+          {latestResult.answerCheck.problems.length > 0 && (
+            <div className="space-y-0.5 text-[11px] text-muted-foreground">
+              {latestResult.answerCheck.problems.map((p, idx) => (
+                <div key={`${p.code}-${idx}`}>
+                  <span className="font-mono text-[10px] mr-1">[{p.code}]</span>
+                  {p.detail}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

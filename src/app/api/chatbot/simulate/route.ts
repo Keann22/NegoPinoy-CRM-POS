@@ -19,6 +19,7 @@ import {
   pickHardEscalationMessage,
 } from '@/lib/services/chatbot/chatbot-assurance-lines';
 import { classifyEscalationKind } from '@/lib/services/chatbot/chatbot-handback';
+import { checkChatbotAnswer } from '@/lib/services/chatbot/chatbot-answer-checker';
 import { ChatbotError } from '@/lib/services/chatbot/chatbot-knowledge-service';
 import {
   canReassureNudge,
@@ -168,6 +169,27 @@ export async function POST(req: Request) {
         hasImage: Boolean(body.imageDataUri),
       });
 
+    const buyerNeedsSummary = Object.entries(generated.buyerNeeds || body.sessionNeeds || {})
+      .filter(([k, v]) => k !== 'lifeNotes' && k !== 'notes' && Boolean(v))
+      .map(([k, v]) => `${k}=${String(v)}`)
+      .join(', ');
+    const simCheck = await checkChatbotAnswer({
+      mode: settings.answerCheckerMode === 'off' ? 'shadow' : settings.answerCheckerMode,
+      dailyCap: settings.answerCheckerDailyCap,
+      skipDailyCapCheck: true,
+      skipFixedText: isNudge || generated.aiFailed || generated.photoDraftReplaced,
+      draftReply: generated.draftReply,
+      latestCustomerText: customerText,
+      recentThreadLines: transcriptText,
+      matchedProducts: context.matchedProducts,
+      matchedFaqs: context.matchedFaqs,
+      recommendedPicks: generated.recommendedPicks,
+      customer: context.customer,
+      customerQuestions: generated.customerQuestions,
+      buyerNeedsSummary: buyerNeedsSummary || null,
+      customerSentImage: Boolean(body.imageDataUri),
+    });
+
     if (isNudge && activePending) {
       if (canReassureNudge(activePending)) {
         finalDraft = sanitizeCustomerFacingText(buildPendingReassuranceLine(activePending));
@@ -252,6 +274,8 @@ export async function POST(req: Request) {
       pendingHandoff: nextPending,
       assuranceLines,
       silentNudge,
+      answerCheck: simCheck.answerCheck,
+      checkerBlocked: simCheck.checkerBlocked,
     };
 
     return NextResponse.json(result);

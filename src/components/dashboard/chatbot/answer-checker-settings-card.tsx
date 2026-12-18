@@ -26,11 +26,11 @@ export function AnswerCheckerSettingsCard({ settings, checkerStats7d, busyId, on
   const { userProfile } = useUserProfile();
   const isOwnerOrAdmin =
     Boolean(userProfile?.roles?.includes('Owner') || userProfile?.roles?.includes('Admin'));
-  const [dailyCap, setDailyCap] = useState(settings.answerCheckerDailyCap);
+  const [dailyCapText, setDailyCapText] = useState(String(settings.answerCheckerDailyCap));
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- syncs daily cap when settings reload
-    setDailyCap(settings.answerCheckerDailyCap);
+    setDailyCapText(String(settings.answerCheckerDailyCap));
   }, [settings.answerCheckerDailyCap]);
 
   if (!isOwnerOrAdmin) return null;
@@ -56,8 +56,11 @@ export function AnswerCheckerSettingsCard({ settings, checkerStats7d, busyId, on
   };
 
   const handleSaveCap = async () => {
+    const parsed = Number(dailyCapText);
+    const clamped = Math.max(10, Math.min(2000, Math.round(Number.isFinite(parsed) && parsed > 0 ? parsed : 300)));
+    setDailyCapText(String(clamped));
     try {
-      await onSaveSettings({ answerCheckerDailyCap: dailyCap });
+      await onSaveSettings({ answerCheckerDailyCap: clamped });
       toast({ title: 'Answer Checker daily cap saved' });
     } catch (err) {
       toast({
@@ -87,8 +90,8 @@ export function AnswerCheckerSettingsCard({ settings, checkerStats7d, busyId, on
               type="number"
               min={10}
               max={2000}
-              value={dailyCap}
-              onChange={(e) => setDailyCap(Number(e.target.value) || 300)}
+              value={dailyCapText}
+              onChange={(e) => setDailyCapText(e.target.value)}
               className="w-20 px-2 py-1 rounded-lg border border-input bg-background text-xs"
             />
           </label>
@@ -131,6 +134,9 @@ export function AnswerCheckerSettingsCard({ settings, checkerStats7d, busyId, on
           {checkerStats7d.fixCount} fix · {checkerStats7d.aiCallsCount} AI calls ·{' '}
           {checkerStats7d.tokensIn.toLocaleString('en-PH')} in / {checkerStats7d.tokensOut.toLocaleString('en-PH')} out
           tokens · est. ₱{checkerStats7d.estimatedCostPhp.toFixed(2)}
+          {typeof checkerStats7d.todayAiCallsCount === 'number' && (
+            <> · Today: {checkerStats7d.todayAiCallsCount} / {settings.answerCheckerDailyCap} AI calls</>
+          )}
         </div>
       )}
     </Card>

@@ -39,6 +39,90 @@ export function sanitizeFollowupDraft(text: string): string {
   return toMessengerText(withoutUrls);
 }
 
+function safeFirstName(customerName: string | null | undefined): string {
+  const first = String(customerName || '')
+    .trim()
+    .split(/\s+/)[0]
+    ?.replace(/[^\p{L}\p{N}'-]/gu, '');
+  return first || '';
+}
+
+function formatPeso(amount: number): string {
+  return `₱${Math.round(amount).toLocaleString('en-PH')}`;
+}
+
+/**
+ * Deterministic $0 Wais na Nanay Taglish follow-up template used when auto-send is OFF
+ * (or as a zero-cost fallback). Never guesses Ma'am/Sir, never includes URLs or urgency.
+ */
+export function buildTemplateFollowupDraft(input: {
+  stage: ChatFollowupStage;
+  reason: ChatFollowupReason;
+  customerName?: string | null;
+  primaryProduct?: { name: string; effectivePrice: number; installmentPrice?: number | null } | null;
+  recommendedProduct?: TailoredFollowupProduct | null;
+  willAttachPhoto?: boolean;
+}): string {
+  const firstName = safeFirstName(input.customerName);
+  const hi = firstName ? `Hi ${firstName} po!` : 'Hi po!';
+  const p = input.primaryProduct ?? null;
+  const itemText = p ? `${p.name} (${formatPeso(p.effectivePrice)})` : 'pinag-usapan nating item';
+
+  if (input.stage === 2) {
+    const rec = input.recommendedProduct ?? null;
+    if (rec) {
+      const photoNote = input.willAttachPhoto ? ' (nasa baba po yung photo)' : '';
+      const angleLine =
+        rec.angle === 'budget_alternative'
+          ? `Baka mas sakto sa budget itong ${rec.name} (${formatPeso(rec.price)})${photoNote} — pwede rin sa 20% Lay-away.`
+          : rec.angle === 'complementary_pairing'
+            ? `Sakto pong isabay itong ${rec.name} (${formatPeso(rec.price)})${photoNote} para isang shipping fee na lang.`
+            : `Baka magustuhan nyo rin po itong ${rec.name} (${formatPeso(rec.price)})${photoNote}.`;
+      return sanitizeFollowupDraft(
+        `${hi} Kumusta po? ${angleLine}\nGusto nyo po bang i-check o i-add ito sa order nyo?`
+      );
+    }
+    return sanitizeFollowupDraft(
+      `${hi} Checking in lang po kung may gusto pa kayong itanong tungkol sa ${itemText}.\nMas prefer nyo po ba ang COD o 20% Lay-away?`
+    );
+  }
+
+  if (input.stage === 3) {
+    return sanitizeFollowupDraft(
+      `${hi} Checking in lang po ulit — pwede po namin i-reserve sa 20% Lay-away (walang interest, ship pag fully paid) o COD kung ready na kayo.\nSabihan nyo lang po kami anytime kung gusto nyo pong ituloy!`
+    );
+  }
+
+  // Stage 1 templates by reason
+  switch (input.reason) {
+    case 'ready':
+      return sanitizeFollowupDraft(
+        `${hi} Ready na po ba tayo i-process yung ${itemText}?\nPa-send na lang po ng full name, contact number, complete address, at kung COD, 20% Lay-away, o Installment po ang gusto nyo.`
+      );
+    case 'budget': {
+      const instNote = p?.installmentPrice
+        ? ` o Installment (${formatPeso(p.installmentPrice)}, kalahati COD down at 3 months ang balance)`
+        : '';
+      return sanitizeFollowupDraft(
+        `${hi} Para mas magaan sa budget yung ${itemText}, pwede po ang 20% Lay-away (walang interest, hulugan anytime, ship pag fully paid)${instNote}.\nAlin po sa mga option ang mas convenient sa inyo?`
+      );
+    }
+    case 'thinking':
+      return sanitizeFollowupDraft(
+        `${hi} Quick summary lang po para madali nyo mapakita sa bahay: ${itemText} — pwede COD o 20% Lay-away.\nMay iba pa po ba kayong gustong itanong tungkol sa size o gamit nito?`
+      );
+    case 'deciding':
+      return sanitizeFollowupDraft(
+        `${hi} Nandito lang po kami kung pinagpipilian nyo pa yung ${itemText}.\nAnong size, color, o gamit sa bahay/negosyo po ang mas gusto nyo para matulungan namin kayo pumili?`
+      );
+    case 'asked':
+    default:
+      return sanitizeFollowupDraft(
+        `${hi} Checking in lang po tungkol sa ${itemText} na tinanong nyo kanina.\nMas gusto nyo po ba ito via COD o 20% Lay-away?`
+      );
+  }
+}
+
 async function geminiText(prompt: string): Promise<string> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('GEMINI_API_KEY is not configured.');
@@ -70,9 +154,11 @@ export async function writeFollowupDraft(
     reason: ChatFollowupReason;
     transcript: string;
     customerText: string;
+    customerName?: string | null;
     recommendedProduct?: TailoredFollowupProduct | null;
     preloadedContext?: RetrievedChatbotContext;
     willAttachPhoto?: boolean;
+    useAi?: boolean;
   }
 ): Promise<string> {
   const [{ settings }, context] = await Promise.all([
@@ -83,19 +169,30 @@ export async function writeFollowupDraft(
           psid: input.psid,
           searchText: input.customerText,
           contextText: input.transcript.slice(-500),
+          skipKnowledgeSearch: true,
         }),
   ]);
   const cust = context.customer;
   if (cust?.hasOverdueLayaway) {
     throw new Error('overdue lay-away: payment follow-up, not a sales follow-up');
   }
+  const rec = input.stage === 2 ? input.recommendedProduct : null;
+  const attachPhoto = Boolean(rec?.imageUrl && (input.willAttachPhoto ?? settings.followupIncludeProductPhoto));
+  if (input.useAi === false) {
+    return buildTemplateFollowupDraft({
+      stage: input.stage,
+      reason: input.reason,
+      customerName: cust?.fullName || input.customerName,
+      primaryProduct: context.matchedProducts[0] ?? null,
+      recommendedProduct: rec,
+      willAttachPhoto: attachPhoto,
+    });
+  }
   const products = context.matchedProducts
     .slice(0, 6)
     .map((p) => `- ${p.name} | ₱${p.effectivePrice}${p.installmentPrice ? ` | Installment ₱${p.installmentPrice}` : ''}${p.supplierFlagStatus ? ` | ${p.supplierFlagStatus}` : ''}`)
     .join('\n') || 'None found.';
 
-  const rec = input.stage === 2 ? input.recommendedProduct : null;
-  const attachPhoto = Boolean(rec?.imageUrl && (input.willAttachPhoto ?? settings.followupIncludeProductPhoto));
   const recBlock = rec
     ? `\n=== TAILORED PICK FOR TOUCH 2 (in-stock; ${attachPhoto ? 'photo will be attached separately' : 'text only — do NOT say a photo is attached'}) ===\n- Product: ${rec.name}\n- Price: ₱${rec.price}${rec.installmentPrice ? ` | Installment ₱${rec.installmentPrice}` : ''}\n- Angle: ${rec.pitchHint}\n`
     : '';

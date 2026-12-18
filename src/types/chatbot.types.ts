@@ -76,6 +76,7 @@ export interface ChatbotCheckerStats7d {
   fixCount: number;
   okCount: number;
   aiCallsCount: number;
+  todayAiCallsCount?: number;
   tokensIn: number;
   tokensOut: number;
   estimatedCostPhp: number;
@@ -395,4 +396,6 @@ export interface ChatbotSimulationResult {
   pendingHandoff?: PendingHandoff | null;
   assuranceLines?: string[];
   silentNudge?: boolean;
+  answerCheck?: ChatbotAnswerCheckResult | null;
+  checkerBlocked?: boolean;
 }

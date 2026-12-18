@@ -185,6 +185,7 @@ export async function pickTailoredFollowupProduct(
       psid: input.psid,
       searchText: input.customerText,
       contextText: input.transcript.slice(-500),
+      skipKnowledgeSearch: true,
     }));
   const primary = ctx.matchedProducts[0] ?? null;
   const primaryText = `${primary?.name ?? ''} ${primary?.category ?? ''} ${input.customerText}`;

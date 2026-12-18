@@ -82,7 +82,7 @@ export async function countTodayCheckerAiCalls(supabase: SupabaseClient): Promis
     .from('chatbot_replies')
     .select('id', { count: 'exact', head: true })
     .gte('created_at', startOfTodayPhtIso())
-    .eq('checker_source', 'rules+ai');
+    .in('checker_source', ['rules+ai', 'ai_error']);
   return Number(count || 0);
 }
 
@@ -116,7 +116,7 @@ export function parseAnswerCheckerJson(
 
     const finalVerdict: AnswerCheckerVerdict =
       verdict === 'fix' &&
-      problems.some((p) => p.code === 'unsupported_fact' || p.code === 'wrong_product')
+      problems.some((p) => p.code === 'unsupported_fact' || p.code === 'wrong_product' || p.code === 'promise')
         ? 'hold'
         : verdict;
     if (finalVerdict === 'hold') {
@@ -132,7 +132,7 @@ export function parseAnswerCheckerJson(
 function compactProductsBlock(products: MatchedProductContext[]): string {
   if (!products.length) return '(no matched catalog products)';
   return products
-    .slice(0, 10)
+    .slice(0, 20)
     .map((p) => {
       const priceParts = [`₱${Math.round(p.effectivePrice)}`];
       if (p.sellingPrice && Math.round(p.sellingPrice) !== Math.round(p.effectivePrice)) {
@@ -142,14 +142,16 @@ function compactProductsBlock(products: MatchedProductContext[]): string {
         priceParts.push(`inst ₱${Math.round(p.installmentPrice)}`);
       }
       const stockTag =
-        p.availabilityStatus === 'unavailable_discontinued' || p.supplierFlagStatus === 'stop_selling'
-          ? 'STOP_SELLING'
-          : p.availabilityStatus === 'waiting_restock' || p.supplierFlagStatus === 'waiting_restock'
-            ? 'WAITING_RESTOCK'
+        p.availabilityStatus === 'unavailable_discontinued' ||
+        (p.supplierFlagStatus === 'stop_selling' && p.shelfStock <= 0)
+          ? 'STOP_SELLING (0 shelf)'
+          : p.availabilityStatus === 'waiting_restock' ||
+              (p.supplierFlagStatus === 'waiting_restock' && p.shelfStock <= 0)
+            ? 'WAITING_RESTOCK (0 shelf)'
             : p.shelfStock > 0
-              ? `shelf ${p.shelfStock}`
+              ? `shelf ${p.shelfStock}${p.supplierFlagStatus ? ` (${p.supplierFlagStatus}, remaining shelf OK to sell)` : ''}`
               : 'preorder(0 shelf)';
-      const snippet = p.descriptionSnippet ? ` | ${p.descriptionSnippet.slice(0, 90)}` : '';
+      const snippet = p.descriptionSnippet ? ` | ${p.descriptionSnippet.slice(0, 220)}` : '';
       return `- ${p.name}${p.variantName ? ` [${p.variantName}]` : ''} | ${priceParts.join(', ')} | ${stockTag}${snippet}`;
     })
     .join('\n');
@@ -170,18 +172,43 @@ function buildCheckerPrompt(params: {
   matchedProducts: MatchedProductContext[];
   matchedFaqs: MatchedFaqItem[];
   customer?: AnswerRuleCustomerContext | null;
+  pendingShopOrderSummary?: string | null;
+  adReferralText?: string | null;
+  buyerNeedsSummary?: string | null;
 }): string {
   const orderSummary = params.customer?.orders?.length
     ? params.customer.orders
-        .slice(0, 3)
-        .map(
-          (o) =>
-            `${o.status} (total ₱${Math.round(o.totalAmount)}, bal ₱${Math.round(o.balanceDue)}${
-              o.itemsSummary ? `, items: ${o.itemsSummary.slice(0, 80)}` : ''
-            }${o.trackingNumber ? `, tracking: ${o.trackingNumber}` : ''})`
-        )
+        .slice(0, 8)
+        .map((o) => {
+          const idTag = o.shortId ? `${o.shortId} ` : '';
+          const methodTag = o.paymentMethod ? `, ${o.paymentMethod}` : '';
+          const dueTag = o.nextDueDate ? `, due ${o.nextDueDate}` : '';
+          const moTag = o.monthlyPayment ? `, mo ₱${Math.round(o.monthlyPayment)}` : '';
+          const itemsTag = o.itemsSummary ? `, items: ${o.itemsSummary.slice(0, 80)}` : '';
+          const trkTag = o.trackingNumber ? `, tracking: ${o.trackingNumber}` : '';
+          return `${idTag}[${o.status}] (total ₱${Math.round(o.totalAmount)}, paid ₱${Math.round(o.amountPaid)}, bal ₱${Math.round(o.balanceDue)}${methodTag}${dueTag}${moTag}${itemsTag}${trkTag})`;
+        })
         .join('; ')
     : 'none';
+
+  const cust = params.customer;
+  const custDetails = [
+    cust?.fullName || '(name from Facebook/CRM profile)',
+    `Overdue lay-away: ${cust?.hasOverdueLayaway ? 'YES (no product pitch allowed)' : 'no'}`,
+    cust?.deliveryAddress ? `Addr: ${cust.deliveryAddress.slice(0, 120)}` : null,
+    cust?.mobileNumber ? `Phone: ${cust.mobileNumber}` : null,
+    cust?.storeCredit && cust.storeCredit > 0 ? `Store credit: ₱${Math.round(cust.storeCredit)}` : null,
+    cust?.unboughtInquiries?.length ? `Prior inquiries: ${cust.unboughtInquiries.slice(0, 4).join(', ')}` : null,
+  ]
+    .filter(Boolean)
+    .join(' | ');
+  const extraContextLines = [
+    params.pendingShopOrderSummary ? `Pending Web Order: ${params.pendingShopOrderSummary}` : null,
+    params.adReferralText ? `Recent Ad / Comment: ${params.adReferralText.slice(0, 260)}` : null,
+    params.buyerNeedsSummary ? `Known Buyer Needs: ${params.buyerNeedsSummary.slice(0, 220)}` : null,
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   return `You check a Philippine home-goods Messenger sales chatbot draft BEFORE it is sent to a customer.
 Verify facts against the Store Facts below and the chat. Keep it strict on facts, lenient on Taglish phrasing.
@@ -198,7 +225,8 @@ ${params.draftReply.slice(0, 1200)}
 === STORE FACTS ===
 Store Policy:
 ${formatPolicyFactsForChecker()}
-Customer: ${params.customer?.fullName || '(name from Facebook/CRM profile)'} | Overdue lay-away: ${params.customer?.hasOverdueLayaway ? 'YES (no product pitch allowed)' : 'no'} | Orders: ${orderSummary}
+Customer: ${custDetails}
+Orders: ${orderSummary}${extraContextLines ? `\n${extraContextLines}` : ''}
 Matched Catalog Products:
 ${compactProductsBlock(params.matchedProducts)}
 Matched FAQs:
@@ -214,9 +242,10 @@ Check:
 Verdict rules:
 - Catalog prices in Store Facts ALWAYS override older prices mentioned earlier in the chat (e.g. Meta AI's old price).
 - Do NOT flag the customer's name/honorific — the bot sees their Facebook/CRM profile name.
+- Do NOT flag references to known customer CRM details, prior inquiries, or ad context listed in Store Facts.
 - Layer 1 already checked catalog prices and 20% lay-away / 50%+3-month installment math (±₱5 rounding); do NOT second-guess valid rounded lay-away/installment math.
 - Never return "hold" solely because the draft hands off to the sales team ("ipapasa sa team" / "iche-check ng team"). Handing off to the team is NOT a contradiction. Use "ok" when the answer isn't in Store Facts, or "fix" at most.
-- "hold": wrong or invented price, spec, size, stock, policy, or policy requirement (e.g. wrong number of references/IDs); invented customer address/phone/order; wrong product/variant; unauthorized promise; or contradicts what the customer asked/decided. If you list an "unsupported_fact" or "wrong_product" problem, the verdict MUST be "hold".
+- "hold": wrong or invented price, spec, size, stock, policy, or policy requirement (e.g. wrong number of references/IDs); invented customer address/phone/order; wrong product/variant; unauthorized promise; or contradicts what the customer asked/decided. If you list an "unsupported_fact", "wrong_product", or "promise" problem, the verdict MUST be "hold".
 - "fix": minor issue only (missed a small secondary question, slightly confusing wording, or re-asked known info) while all stated facts and sizes are grounded.
 - "ok": all facts are grounded (or it honestly hands off without inventing facts). Do NOT nitpick Taglish warmth or /shop links.
 
@@ -252,7 +281,11 @@ async function callGeminiChecker(prompt: string): Promise<{
         }),
       }
     );
-    if (!res.ok) return { parsed: null, tokensIn: null, tokensOut: null };
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      console.warn(`[AnswerChecker] Gemini HTTP ${res.status}: ${errBody.slice(0, 160)}`);
+      return { parsed: null, tokensIn: null, tokensOut: null };
+    }
     const json = (await res.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
       usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
@@ -263,8 +296,12 @@ async function callGeminiChecker(prompt: string): Promise<{
       typeof json?.usageMetadata?.candidatesTokenCount === 'number' ? json.usageMetadata.candidatesTokenCount : null;
     const raw = json?.candidates?.[0]?.content?.parts?.[0]?.text;
     const parsed = raw ? parseAnswerCheckerJson(raw) : null;
+    if (!parsed) {
+      console.warn('[AnswerChecker] Invalid or empty Gemini JSON:', (raw || '(empty)').slice(0, 160));
+    }
     return { parsed, tokensIn, tokensOut };
-  } catch {
+  } catch (err) {
+    console.warn('[AnswerChecker] Gemini call failed:', err instanceof Error ? err.message : String(err));
     return { parsed: null, tokensIn: null, tokensOut: null };
   } finally {
     clearTimeout(timer);
@@ -286,6 +323,10 @@ export async function checkChatbotAnswer(input: {
   recommendedPicks?: RecommendedPick[];
   customer?: AnswerRuleCustomerContext | null;
   customerQuestions?: string[];
+  pendingShopOrderSummary?: string | null;
+  adReferralText?: string | null;
+  buyerNeedsSummary?: string | null;
+  customerSentImage?: boolean;
 }): Promise<{ answerCheck: ChatbotAnswerCheckResult; checkerBlocked: boolean }> {
   if (input.mode === 'off' || input.skipFixedText) {
     return {
@@ -303,6 +344,10 @@ export async function checkChatbotAnswer(input: {
     customerMessagesText: input.latestCustomerText,
     earlierTranscriptText: input.recentThreadLines,
     customerQuestions: input.customerQuestions,
+    pendingShopOrderSummary: input.pendingShopOrderSummary,
+    adReferralText: input.adReferralText,
+    buyerNeedsSummary: input.buyerNeedsSummary,
+    customerSentImage: input.customerSentImage,
   });
 
   const hasRuleHold = ruleProblems.some((p) => p.severity === 'hold');
@@ -354,6 +399,9 @@ export async function checkChatbotAnswer(input: {
     matchedProducts: input.matchedProducts,
     matchedFaqs: input.matchedFaqs,
     customer: input.customer,
+    pendingShopOrderSummary: input.pendingShopOrderSummary,
+    adReferralText: input.adReferralText,
+    buyerNeedsSummary: input.buyerNeedsSummary,
   });
   const aiRes = await callGeminiChecker(prompt);
   if (!aiRes.parsed) {

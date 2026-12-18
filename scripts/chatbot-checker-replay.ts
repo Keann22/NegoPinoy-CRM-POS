@@ -25,6 +25,7 @@ import type {
 import { assertBulkLlmAllowed } from '../src/lib/ai/colab-llm';
 import { formatProductSpecsLine } from '../src/lib/product-specs';
 import { shelfNumberOf } from '../src/lib/services/inventory/shelf-stock-service';
+import { listActiveFlags } from '../src/lib/services/supplier-stock/supplier-flag-service';
 import {
   checkChatbotAnswer,
   estimateCheckerCostPhp,
@@ -95,20 +96,34 @@ async function expandSiblingVariants(
     .limit(60);
 
   const seen = new Set(baseProducts.map((p) => p.productId));
+  const newRows = ((siblings || []) as Array<Record<string, unknown>>).filter((r) => !seen.has(String(r.id)));
+  const activeFlags = newRows.length
+    ? await listActiveFlags(supabase, newRows.map((r) => String(r.id)))
+    : [];
+  const flagByProd = new Map(activeFlags.map((f) => [f.productId, f]));
+
   const out = [...baseProducts];
-  for (const r of (siblings || []) as Array<Record<string, unknown>>) {
+  for (const r of newRows) {
     const id = String(r.id);
-    if (seen.has(id)) continue;
     seen.add(id);
+    const flag = flagByProd.get(id);
     const sellingPrice = Number(r.selling_price || 0);
     const isOnSale = Boolean(r.is_on_sale && r.sale_price && Number(r.sale_price) > 0);
-    const effectivePrice = isOnSale ? Number(r.sale_price) : sellingPrice;
+    const effectivePrice =
+      flag?.status === 'price_up' && flag.newPrice ? flag.newPrice : isOnSale ? Number(r.sale_price) : sellingPrice;
     const shelfStock = shelfNumberOf(
       { shelf_stock: r.shelf_stock as number | null, stock_level: r.stock_level as number | null },
       0
     );
-    const availabilityStatus: ProductAvailabilityStatus =
+    const freeToSell = Math.max(0, Number(r.stock_level || 0));
+    let availabilityStatus: ProductAvailabilityStatus =
       shelfStock > 0 ? 'available_on_hand' : 'available_preorder';
+    if (flag) {
+      if (flag.status === 'stop_selling' && freeToSell <= 0) availabilityStatus = 'unavailable_discontinued';
+      else if (flag.status === 'waiting_restock' && shelfStock <= 0) availabilityStatus = 'waiting_restock';
+      else if (flag.status === 'other_variant' && shelfStock <= 0) availabilityStatus = 'only_other_variant';
+      else if (flag.status === 'price_up') availabilityStatus = 'price_updated';
+    }
     const specsLine = formatProductSpecsLine((r.specs as ProductSpecs | null) ?? null);
     out.push({
       productId: id,
@@ -122,11 +137,11 @@ async function expandSiblingVariants(
       installmentPrice: r.installment_price != null ? Number(r.installment_price) : null,
       shelfStock,
       availabilityStatus,
-      supplierFlagStatus: null,
-      supplierFlagNote: null,
-      altProductNames: [],
-      newPrice: null,
-      checkAgainOn: null,
+      supplierFlagStatus: flag?.status ?? null,
+      supplierFlagNote: flag?.note ?? null,
+      altProductNames: flag?.altProductNames ?? [],
+      newPrice: flag?.newPrice ?? null,
+      checkAgainOn: flag?.checkAgainOn ?? null,
       descriptionSnippet: specsLine || (r.description ? String(r.description).slice(0, 140) : null),
       matchSource: 'text',
     });
@@ -279,7 +294,13 @@ async function main() {
 
     const logsChron = ((rawLogs || []) as ThreadLogRow[]).reverse();
     const cls = classifyMetaThread(logsChron);
-    const recentThreadLines = earlierTranscriptText(cls.cleanTranscript, row.created_at, {
+    const excerptNeedle = row.customer_message_excerpt.split('\n')[0]?.trim().slice(0, 40) || '';
+    const matchedCustTurn = excerptNeedle
+      ? [...cls.cleanTranscript].reverse().find((t) => t.sender === 'customer' && t.text.includes(excerptNeedle))
+      : undefined;
+    const lastCustTurn = [...cls.cleanTranscript].reverse().find((t) => t.sender === 'customer');
+    const cutoffIso = matchedCustTurn?.createdAt ?? lastCustTurn?.createdAt ?? row.created_at;
+    const recentThreadLines = earlierTranscriptText(cls.cleanTranscript, cutoffIso, {
       maxLines: 10,
       maxChars: 1800,
     });

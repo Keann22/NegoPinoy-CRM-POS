@@ -9,8 +9,9 @@ import {
   extractPesoAmounts,
   runChatbotAnswerRules,
 } from '@/lib/services/chatbot/chatbot-answer-rules';
+import { parseAnswerCheckerJson } from '@/lib/services/chatbot/chatbot-answer-checker';
 import { pickSoftEscalationMessage } from '@/lib/services/chatbot/chatbot-assurance-lines';
-import { decideEscalationPath } from '@/lib/services/chatbot/chatbot-handback';
+import { decideEscalationPath, isSensitiveEscalationCardReasoning } from '@/lib/services/chatbot/chatbot-handback';
 import { DEFAULT_ESCALATION_HANDOFF_MESSAGE } from '@/lib/services/chatbot/chatbot-escalation-handoff';
 
 function makeProduct(overrides: Partial<MatchedProductContext> = {}): MatchedProductContext {
@@ -88,9 +89,10 @@ function makeSettings(overrides: Partial<ChatbotSettings> = {}): ChatbotSettings
   };
 }
 
-// 1. Peso extraction
+// 1. Peso extraction (glued Taglish suffix + case-sensitive P)
 assert.deepEqual(extractPesoAmounts('Yung 25kg ay ₱1,640, Php 750, P500, o 2,460 pesos.'), [1640, 750, 2460, 500]);
 assert.deepEqual(extractPesoAmounts('Link: https://shop.test/p/123?t=P9999'), []);
+assert.deepEqual(extractPesoAmounts('₱1,640po at ₱750each, p 50 lang'), [1640, 750]);
 
 // 2. Correct catalog prices, x2 qty, rounded lay-away 20%, installment 50% + 3mo
 const rice25 = makeProduct();
@@ -309,5 +311,144 @@ const blockedPath = decideEscalationPath({
 assert.equal(blockedPath.needsEscalation, true);
 assert.equal(blockedPath.cannotAnswer, true);
 assert.equal(blockedPath.draftOnlyOnly, false);
+
+// 11. Audit regression tests
+// 11a. Wrong price + GCash "pakisend ng screenshot ng receipt para ma-verify" must still trigger price_not_in_catalog
+const wrongPriceWithGcashFaq = runChatbotAnswerRules({
+  draftReply:
+    'Ang Rice Barrel 25kg ay ₱888! Send sa GCash 0917 186 9554 at pakisend po ng screenshot ng receipt para ma-verify agad.',
+  matchedProducts: [rice25],
+  matchedFaqs: [],
+  customerMessagesText: 'Magkano 25kg at paano bayaran?',
+});
+assert.equal(wrongPriceWithGcashFaq.problems.some((p) => p.code === 'price_not_in_catalog'), true);
+
+// 11b. Genuine receipt acknowledgement passes cleanly
+const genuineReceiptAck = runChatbotAnswerRules({
+  draftReply: 'Natanggap ko po ang screenshot ng resibo para sa ₱2,808. Iche-check po ito ng aming team.',
+  matchedProducts: [],
+  matchedFaqs: [],
+  customerMessagesText: 'Eto na po resibo ko',
+});
+assert.equal(genuineReceiptAck.problems.length, 0);
+
+// 11c. Multi-line unofficial GCash & +63 format caught; formatted customer phone echoed is allowed
+const multilineBadGcash = runChatbotAnswerRules({
+  draftReply: 'Send po sa GCash:\n0917 999 8888\nSalamat po!',
+  matchedProducts: [],
+  matchedFaqs: [],
+  customerMessagesText: 'Ano gcash nyo?',
+});
+assert.equal(multilineBadGcash.problems[0]?.code, 'policy_number');
+
+const plus63BadGcash = runChatbotAnswerRules({
+  draftReply: 'GCash number: +639179998888',
+  matchedProducts: [],
+  matchedFaqs: [],
+  customerMessagesText: 'Ano gcash nyo?',
+});
+assert.equal(plus63BadGcash.problems[0]?.code, 'policy_number');
+
+const echoedFormattedPhone = runChatbotAnswerRules({
+  draftReply: 'Sige po, naka-note ang GCash number ninyo na 0917-555-1234.',
+  matchedProducts: [],
+  matchedFaqs: [],
+  customerMessagesText: 'GCash ko po ay 0917-555-1234',
+});
+assert.equal(echoedFormattedPhone.problems.length, 0);
+
+// 11d. Store credit, order monthlyPayment, and pendingShopOrderSummary amounts are allowed
+const crmAmountsAllowed = runChatbotAnswerRules({
+  draftReply:
+    'May store credit po kayo na ₱450, monthly payment ₱1,085, at pending web order total ₱2,390.',
+  matchedProducts: [],
+  matchedFaqs: [],
+  customer: {
+    storeCredit: 450,
+    orders: [{ status: 'Confirmed', totalAmount: 3255, balanceDue: 2170, amountPaid: 1085, monthlyPayment: 1085 }],
+  },
+  customerMessagesText: 'Magkano balance ko?',
+  pendingShopOrderSummary: 'WEB-1234 [pending_confirmation] | COD | Total ₱2,390',
+});
+assert.equal(crmAmountsAllowed.problems.length, 0);
+
+// 11e. Stopped/waiting_restock with shelfStock > 0 is sellable; stopped sibling variant doesn't block in-stock sibling
+const waitingWithShelf = makeProduct({
+  productId: 'prod-wait-shelf',
+  name: 'Rice Barrel 25kg',
+  variantName: '25kg',
+  shelfStock: 4,
+  availabilityStatus: 'available_on_hand',
+  supplierFlagStatus: 'waiting_restock',
+});
+const offerRemainingShelf = runChatbotAnswerRules({
+  draftReply: 'Available po ang Rice Barrel 25kg sa ₱1,640, may 4 pcs pa on hand!',
+  matchedProducts: [waitingWithShelf],
+  matchedFaqs: [],
+  customerMessagesText: 'May 25kg pa ba?',
+});
+assert.equal(offerRemainingShelf.problems.length, 0);
+
+const stopped15kg = makeProduct({
+  productId: 'prod-stop-15',
+  name: 'Rice Barrel 15kg',
+  variantName: '15kg',
+  effectivePrice: 1200,
+  sellingPrice: 1200,
+  shelfStock: 0,
+  availabilityStatus: 'unavailable_discontinued',
+  supplierFlagStatus: 'stop_selling',
+});
+const offerInStockSibling = runChatbotAnswerRules({
+  draftReply: 'Available po ang Rice Barrel 25kg sa ₱1,640, pwede po i-order!',
+  matchedProducts: [rice25, stopped15kg],
+  matchedFaqs: [],
+  customerMessagesText: 'May rice barrel pa ba?',
+});
+assert.equal(offerInStockSibling.problems.length, 0);
+
+// 11f. Reversed lay-away % and cross-sentence installment months
+const reversedLayaway = runChatbotAnswerRules({
+  draftReply: 'Sa lay-away po, ang down payment ay 50% para ma-reserve.',
+  matchedProducts: [],
+  matchedFaqs: [],
+  customerMessagesText: 'Paano layaway?',
+});
+assert.equal(reversedLayaway.problems[0]?.code, 'policy_number');
+
+const crossSentenceInstallment = runChatbotAnswerRules({
+  draftReply: 'Pwede po ang installment. 6 months via GCash ang bayaran.',
+  matchedProducts: [],
+  matchedFaqs: [],
+  customerMessagesText: 'Paano installment?',
+});
+assert.equal(crossSentenceInstallment.problems[0]?.code, 'policy_number');
+
+// 11g. parseAnswerCheckerJson promotes fix + promise to hold
+const promotedPromise = parseAnswerCheckerJson(
+  JSON.stringify({ verdict: 'fix', problems: [{ code: 'promise', detail: 'Draft promises free shipping.' }] })
+);
+assert.equal(promotedPromise?.verdict, 'hold');
+assert.equal(promotedPromise?.problems[0]?.severity, 'hold');
+
+// 11h. decideEscalationPath with autoSendEnabled: false does not escalate on checkerBlocked
+const shadowOnlyPath = decideEscalationPath({
+  shouldEscalate: false,
+  aiFailed: false,
+  confidence: 0.95,
+  ruleMode: 'auto_send',
+  ruleMinConfidence: 0.85,
+  escalateDraftOnlyTopics: true,
+  autoSendEnabled: false,
+  sensitiveStaged: false,
+  escalationKind: 'soft',
+  checkerBlocked: true,
+});
+assert.equal(shadowOnlyPath.needsEscalation, false);
+assert.equal(shadowOnlyPath.cannotAnswer, false);
+
+// 11i. isSensitiveEscalationCardReasoning ignores "Answer checker:" prefix
+assert.equal(isSensitiveEscalationCardReasoning('Answer checker: Draft promises a refund.'), false);
+assert.equal(isSensitiveEscalationCardReasoning('Customer asks for refund; Answer checker: Draft promises a refund.'), true);
 
 console.log('CHATBOT_ANSWER_RULES_TESTS_PASSED');

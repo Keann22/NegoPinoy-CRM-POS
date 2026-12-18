@@ -60,7 +60,7 @@ const isNightNow = () => {
 
 export async function runFollowupScan(
   supabase: SupabaseClient,
-  opts: { maxDrafts?: number; maxAutoSends?: number; timeBudgetMs?: number; dryRun?: boolean } = {}
+  opts: { maxDrafts?: number; maxAutoSends?: number; timeBudgetMs?: number; dryRun?: boolean; useAi?: boolean } = {}
 ): Promise<{
   closed: { replied: number; expired: number; recovered: number };
   created: number;
@@ -89,7 +89,8 @@ export async function runFollowupScan(
     opts.dryRun ? Promise.resolve(0) : countTodayAiCalls(supabase).catch(() => 0),
   ]);
   if (error) throw error;
-  const remainingAiBudget = opts.dryRun ? maxDrafts : Math.max(0, settings.maxDailyAiCalls - todayAiCalls);
+  const useAiForDrafts = opts.useAi ?? (settings.autoSendEnabled && settings.followupAutoSendEnabled);
+  const remainingAiBudget = opts.dryRun || !useAiForDrafts ? maxDrafts : Math.max(0, settings.maxDailyAiCalls - todayAiCalls);
   const candidates = ((cands ?? []) as Candidate[]).sort((a, b) => a.last_customer_at.localeCompare(b.last_customer_at));
 
   if (candidates.length && remainingAiBudget > 0) {
@@ -167,9 +168,11 @@ export async function runFollowupScan(
             reason,
             transcript,
             customerText,
+            customerName: c.customer_name,
             recommendedProduct: recProduct,
             preloadedContext: recRes?.context,
             willAttachPhoto,
+            useAi: useAiForDrafts,
           });
         } catch (e) {
           if (String(e).includes('overdue lay-away')) {

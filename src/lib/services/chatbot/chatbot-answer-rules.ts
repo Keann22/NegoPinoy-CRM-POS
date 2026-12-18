@@ -1,54 +1,19 @@
 /**
  * chatbot-answer-rules.ts — Layer 1 pure rule checks for Wais na Nanay replies (zero DB, zero LLM).
  *
- * Policy constants below match CORE_STORE_FAQS in chatbot-knowledge-service.ts:
- * - Lay-away (~line 223): 20% down payment
- * - Warranty (~line 243): 7 days replacement
- * - Installment (~line 250): 50% (half) down payment, 3 months monthly via GCash
- * - Official GCash (~line 219): 0917 186 9554 / 0923 290 2128
+ * Price & peso extraction rules live in `chatbot-answer-price-rules.ts`.
  */
-import type {
-  AnswerProblem,
-  MatchedFaqItem,
-  MatchedProductContext,
-  RecommendedPick,
-} from '@/types';
-import type { CustomerOrderContextItem } from './chatbot-customer-context';
+import type { AnswerProblem, MatchedProductContext } from '@/types';
+import {
+  CHATBOT_POLICY_CONSTANTS,
+  checkPricesNotInCatalog,
+  extractPesoAmounts,
+  stripUrls,
+  type AnswerRuleCustomerContext,
+  type AnswerRuleInput,
+} from './chatbot-answer-price-rules';
 
-export const CHATBOT_POLICY_CONSTANTS = {
-  layawayDownPct: 20,
-  installmentDownPct: 50,
-  installmentMonths: 3,
-  warrantyReplacementDays: 7,
-  officialGcashNumbers: ['0917 186 9554', '0923 290 2128'] as const,
-} as const;
-
-export interface AnswerRuleCustomerContext {
-  fullName?: string | null;
-  hasOverdueLayaway?: boolean;
-  orders?: Array<
-    Pick<CustomerOrderContextItem, 'status' | 'totalAmount' | 'balanceDue' | 'amountPaid'> & {
-      itemsSummary?: string;
-      trackingNumber?: string | null;
-    }
-  >;
-}
-
-export interface AnswerRuleInput {
-  draftReply: string;
-  matchedProducts: MatchedProductContext[];
-  matchedFaqs: MatchedFaqItem[];
-  recommendedPicks?: RecommendedPick[];
-  customer?: AnswerRuleCustomerContext | null;
-  customerMessagesText: string;
-  earlierTranscriptText?: string;
-  customerQuestions?: string[];
-}
-
-interface AllowedAmount {
-  value: number;
-  tol: number;
-}
+export { CHATBOT_POLICY_CONSTANTS, extractPesoAmounts, type AnswerRuleCustomerContext, type AnswerRuleInput };
 
 export function formatPolicyFactsForChecker(): string {
   return [
@@ -61,152 +26,28 @@ export function formatPolicyFactsForChecker(): string {
   ].join('\n');
 }
 
-function stripUrls(text: string): string {
-  return text.replace(/https?:\/\/\S+/gi, ' ');
+function normalizePhMobileDigits(raw: string): string | null {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length === 11 && digits.startsWith('09')) return digits;
+  if (digits.length === 12 && digits.startsWith('639')) return `0${digits.slice(2)}`;
+  return null;
 }
 
-function parseNumericAmount(raw: string): number | null {
-  const num = Number(raw.replace(/,/g, ''));
-  return Number.isFinite(num) && num > 0 ? num : null;
-}
-
-/** Extracts peso amounts written as ₱1,640, Php 1,640, P1640, or 1,640 pesos. */
-export function extractPesoAmounts(text: string): number[] {
+function extractNormalizedPhMobiles(text: string): Array<{ raw: string; digits: string }> {
   const clean = stripUrls(text || '');
-  const found: number[] = [];
-  const patterns: Array<{ re: RegExp; min: number }> = [
-    { re: /₱\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?(?![a-zA-Z\d])/g, min: 1 },
-    { re: /\b(?:php|ph\.?p\.?)\s*\.?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?(?![a-zA-Z\d])/gi, min: 1 },
-    { re: /(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*(?:pesos?|php)\b/gi, min: 1 },
-    { re: /(?:^|[\s(,:;/-])P\.?\s*(\d{1,3}(?:,\d{3})+|\d{2,6})(?:\.\d{1,2})?(?![a-zA-Z\d])/gi, min: 20 },
-  ];
-  for (const { re, min } of patterns) {
+  const seen = new Set<string>();
+  const out: Array<{ raw: string; digits: string }> = [];
+  const patterns = [/(?:\+?63|0)9\d{2}[\s.-]?\d{3}[\s.-]?\d{4}/g, /(?:\+?63|0)9\d{9}\b/g];
+  for (const re of patterns) {
     for (const m of clean.matchAll(re)) {
-      const val = parseNumericAmount(m[1]);
-      if (val !== null && val >= min) found.push(val);
-    }
-  }
-  return found;
-}
-
-function extractBareNumbers(text: string, min = 20): number[] {
-  const clean = stripUrls(text || '');
-  const out: number[] = [];
-  for (const m of clean.matchAll(/\b(\d{1,3}(?:,\d{3})+|\d{2,6})(?:\.\d{1,2})?\b/g)) {
-    const val = parseNumericAmount(m[1]);
-    if (val !== null && val >= min) out.push(val);
-  }
-  return out;
-}
-
-function addAllowed(list: AllowedAmount[], value: number | null | undefined, tol = 1): void {
-  if (value != null && Number.isFinite(value) && value > 0) {
-    list.push({ value, tol });
-  }
-}
-
-function matchesAllowed(amount: number, allowed: AllowedAmount[]): boolean {
-  return allowed.some((a) => Math.abs(amount - a.value) <= a.tol);
-}
-
-function buildAllowedAmounts(input: AnswerRuleInput): { allowed: AllowedAmount[]; catalogBases: number[] } {
-  const allowed: AllowedAmount[] = [];
-  const catalogBases = new Set<number>();
-
-  for (const p of input.matchedProducts) {
-    const cashBases = [p.effectivePrice, p.sellingPrice, p.newPrice].filter(
-      (v): v is number => v != null && Number.isFinite(v) && v > 0
-    );
-    const allBases = [
-      ...cashBases,
-      ...(p.installmentPrice && p.installmentPrice > 0 ? [p.installmentPrice] : []),
-    ];
-    for (const base of allBases) {
-      catalogBases.add(base);
-      for (let q = 1; q <= 10; q++) addAllowed(allowed, base * q, 1);
-    }
-    for (const base of cashBases) {
-      const dp20 = base * (CHATBOT_POLICY_CONSTANTS.layawayDownPct / 100);
-      addAllowed(allowed, dp20, 5);
-      addAllowed(allowed, base - dp20, 5);
-      for (let q = 2; q <= 5; q++) addAllowed(allowed, base * q * 0.2, 5);
-    }
-    if (p.installmentPrice && p.installmentPrice > 0) {
-      const down50 = p.installmentPrice * (CHATBOT_POLICY_CONSTANTS.installmentDownPct / 100);
-      const monthly = (p.installmentPrice - down50) / CHATBOT_POLICY_CONSTANTS.installmentMonths;
-      addAllowed(allowed, down50, 5);
-      addAllowed(allowed, monthly, 5);
-      for (let q = 2; q <= 5; q++) {
-        addAllowed(allowed, down50 * q, 5);
-        addAllowed(allowed, monthly * q, 5);
+      const digits = normalizePhMobileDigits(m[0]);
+      if (digits && !seen.has(digits)) {
+        seen.add(digits);
+        out.push({ raw: m[0].trim(), digits });
       }
     }
   }
-
-  const baseList = Array.from(catalogBases);
-  for (const pick of input.recommendedPicks || []) {
-    if (pick.price > 0 && baseList.some((b) => Math.abs(b - pick.price) <= 1)) {
-      addAllowed(allowed, pick.price, 1);
-    }
-  }
-
-  for (const faq of input.matchedFaqs) {
-    for (const amt of extractPesoAmounts(faq.answer)) addAllowed(allowed, amt, 1);
-  }
-
-  const custSources = [input.customerMessagesText];
-  if (input.earlierTranscriptText) {
-    const custLines = input.earlierTranscriptText
-      .split('\n')
-      .filter((l) => /^\[CUSTOMER\b/i.test(l))
-      .join('\n');
-    if (custLines) custSources.push(custLines);
-  }
-  for (const src of custSources) {
-    for (const amt of extractPesoAmounts(src)) addAllowed(allowed, amt, 1);
-    for (const amt of extractBareNumbers(src, 20)) addAllowed(allowed, amt, 1);
-  }
-
-  for (const ord of input.customer?.orders || []) {
-    addAllowed(allowed, ord.totalAmount, 1);
-    addAllowed(allowed, ord.balanceDue, 1);
-    addAllowed(allowed, ord.amountPaid, 1);
-  }
-
-  return { allowed, catalogBases: baseList };
-}
-
-function checkPricesNotInCatalog(input: AnswerRuleInput): AnswerProblem[] {
-  const draftAmounts = extractPesoAmounts(input.draftReply);
-  if (draftAmounts.length === 0) return [];
-  // Payment-receipt acknowledgements echo the customer's screenshot amount, not a catalog price.
-  if (
-    /\b(?:screenshot|receipt|resibo)\b/i.test(input.draftReply) &&
-    /\b(?:iche-?check|ipapa-?check|ma-?verify|ipa-?verify)\b/i.test(input.draftReply)
-  ) {
-    return [];
-  }
-
-  const { allowed, catalogBases } = buildAllowedAmounts(input);
-  // Allow pairwise sums of catalog prices that already appear in the draft (e.g. bundle/total).
-  const seenCatalogInDraft = catalogBases.filter((b) => draftAmounts.some((a) => Math.abs(a - b) <= 1));
-  for (let i = 0; i < seenCatalogInDraft.length; i++) {
-    for (let j = i; j < seenCatalogInDraft.length; j++) {
-      addAllowed(allowed, seenCatalogInDraft[i] + seenCatalogInDraft[j], 1);
-    }
-  }
-
-  const bad = Array.from(new Set(draftAmounts.filter((amt) => !matchesAllowed(amt, allowed))));
-  if (bad.length === 0) return [];
-  const formatted = bad.slice(0, 3).map((n) => `₱${n.toLocaleString('en-PH')}`).join(', ');
-  return [
-    {
-      code: 'price_not_in_catalog',
-      detail: `Draft quotes ${formatted} not found in matched catalog/FAQs.`,
-      severity: 'hold',
-      layer: 'rules',
-    },
-  ];
+  return out;
 }
 
 function closestPlanKeyword(low: string, matchIdx: number): 'layaway' | 'installment' | null {
@@ -228,17 +69,18 @@ function closestPlanKeyword(low: string, matchIdx: number): 'layaway' | 'install
 function checkPolicyNumbers(input: AnswerRuleInput): AnswerProblem[] {
   const problems: AnswerProblem[] = [];
   const clauses = input.draftReply.split(/[.!?\n;]+/).map((c) => c.trim()).filter(Boolean);
-  const officialDigits = new Set(CHATBOT_POLICY_CONSTANTS.officialGcashNumbers.map((n) => n.replace(/\D/g, '')));
-  const customerDigits = new Set((input.customerMessagesText.match(/09\d{9}/g) || []).map((n) => n.replace(/\D/g, '')));
+  const draftHasInstallment = /\binstallment\b/i.test(input.draftReply);
 
   for (const clause of clauses) {
     const low = clause.toLowerCase();
+    const seenPctViolations = new Set<string>();
 
-    // Down payment %: attribute each % match to the closest keyword (lay-away vs installment)
-    for (const m of low.matchAll(/(\d{1,3})\s*%\s*(?:(?:ang|na)\s+)?(?:down|dp|pauna|deposit|reserve)/gi)) {
-      const pct = Number(m[1]);
-      const plan = closestPlanKeyword(low, m.index ?? 0);
+    const checkDownPct = (pct: number, idx: number, forcedPlan?: 'layaway' | 'installment') => {
+      const plan = forcedPlan ?? closestPlanKeyword(low, idx);
       if (plan === 'layaway' && pct !== CHATBOT_POLICY_CONSTANTS.layawayDownPct) {
+        const key = `layaway:${pct}`;
+        if (seenPctViolations.has(key)) return;
+        seenPctViolations.add(key);
         problems.push({
           code: 'policy_number',
           detail: `Lay-away down payment must be ${CHATBOT_POLICY_CONSTANTS.layawayDownPct}%, draft says ${pct}%.`,
@@ -246,6 +88,9 @@ function checkPolicyNumbers(input: AnswerRuleInput): AnswerProblem[] {
           layer: 'rules',
         });
       } else if (plan === 'installment' && pct !== CHATBOT_POLICY_CONSTANTS.installmentDownPct) {
+        const key = `installment:${pct}`;
+        if (seenPctViolations.has(key)) return;
+        seenPctViolations.add(key);
         problems.push({
           code: 'policy_number',
           detail: `Installment down payment must be ${CHATBOT_POLICY_CONSTANTS.installmentDownPct}%, draft says ${pct}%.`,
@@ -253,14 +98,27 @@ function checkPolicyNumbers(input: AnswerRuleInput): AnswerProblem[] {
           layer: 'rules',
         });
       }
+    };
+
+    for (const m of low.matchAll(/(\d{1,3})\s*%\s*(?:(?:ang|na)\s+)?(?:down|dp|pauna|deposit|reserve)/gi)) {
+      checkDownPct(Number(m[1]), m.index ?? 0);
+    }
+    for (const m of low.matchAll(/(?:down\s*payment|dp|pauna|deposit)\s*(?:ay|is|of|po|na|:)?\s*(\d{1,3})\s*%/gi)) {
+      checkDownPct(Number(m[1]), m.index ?? 0);
+    }
+    for (const m of low.matchAll(/(?:lay-?away|layaway)\b[^.!?\n;]{0,30}?(\d{1,3})\s*%/gi)) {
+      const pctIdx = m.index! + m[0].lastIndexOf(m[1]);
+      checkDownPct(Number(m[1]), pctIdx);
     }
 
-    // Installment months
-    if (/\binstallment\b/.test(low)) {
+    // Installment months (same clause or cross-sentence when installment is in the draft)
+    if (draftHasInstallment) {
       for (const moM of low.matchAll(/(\d{1,2})\s*(?:months?|mos\.?|buwan)\b/gi)) {
         const idx = moM.index ?? 0;
         const win = low.slice(Math.max(0, idx - 90), Math.min(low.length, idx + 45));
-        if (/\binstallment\b/.test(win) && !/\b(?:warranty|garantiya)\b/.test(win)) {
+        const hasInstallmentCue =
+          /\b(?:installment|hulugan|gcash|to\s+pay|monthly|kada\s+buwan)\b/i.test(win);
+        if (hasInstallmentCue && !/\b(?:warranty|garantiya)\b/i.test(win)) {
           if (Number(moM[1]) !== CHATBOT_POLICY_CONSTANTS.installmentMonths) {
             problems.push({
               code: 'policy_number',
@@ -291,22 +149,40 @@ function checkPolicyNumbers(input: AnswerRuleInput): AnswerProblem[] {
         }
       }
     }
+  }
 
-    // Unofficial GCash number
-    if (/\bgcash\b/.test(low)) {
-      for (const m of clause.matchAll(/09\d{2}[\s-]?\d{3}[\s-]?\d{4}/g)) {
-        const digits = m[0].replace(/\D/g, '');
-        if (!officialDigits.has(digits) && !customerDigits.has(digits)) {
-          problems.push({
-            code: 'policy_number',
-            detail: `Draft includes unofficial GCash number (${m[0]}).`,
-            severity: 'hold',
-            layer: 'rules',
-          });
-        }
+  // Unofficial GCash number check across full draft (handles multi-line "GCash:\n0917..." & +63)
+  if (/\bgcash\b/i.test(input.draftReply)) {
+    const officialDigits = new Set(
+      CHATBOT_POLICY_CONSTANTS.officialGcashNumbers
+        .map((n) => normalizePhMobileDigits(n))
+        .filter((d): d is string => Boolean(d))
+    );
+    const customerDigits = new Set<string>();
+    for (const m of extractNormalizedPhMobiles(input.customerMessagesText)) customerDigits.add(m.digits);
+    if (input.earlierTranscriptText) {
+      const custLines = input.earlierTranscriptText
+        .split('\n')
+        .filter((l) => /^\[CUSTOMER\b/i.test(l))
+        .join('\n');
+      for (const m of extractNormalizedPhMobiles(custLines)) customerDigits.add(m.digits);
+    }
+    if (input.customer?.mobileNumber) {
+      const norm = normalizePhMobileDigits(input.customer.mobileNumber);
+      if (norm) customerDigits.add(norm);
+    }
+    for (const m of extractNormalizedPhMobiles(input.draftReply)) {
+      if (!officialDigits.has(m.digits) && !customerDigits.has(m.digits)) {
+        problems.push({
+          code: 'policy_number',
+          detail: `Draft includes unofficial GCash number (${m.raw}).`,
+          severity: 'hold',
+          layer: 'rules',
+        });
       }
     }
   }
+
   return problems;
 }
 
@@ -368,31 +244,35 @@ function distinctiveTokens(p: MatchedProductContext): string[] {
     .filter((w) => w.length >= 4 && !stop.has(w));
 }
 
-function checkStoppedItems(input: AnswerRuleInput): AnswerProblem[] {
-  const stopped = input.matchedProducts.filter(
-    (p) =>
-      (p.supplierFlagStatus === 'stop_selling' && p.shelfStock <= 0) ||
-      p.availabilityStatus === 'unavailable_discontinued' ||
-      p.supplierFlagStatus === 'waiting_restock' ||
-      p.availabilityStatus === 'waiting_restock'
+function isStoppedProduct(p: MatchedProductContext): boolean {
+  return (
+    p.availabilityStatus === 'unavailable_discontinued' ||
+    p.availabilityStatus === 'waiting_restock' ||
+    (p.shelfStock <= 0 &&
+      (p.supplierFlagStatus === 'stop_selling' || p.supplierFlagStatus === 'waiting_restock'))
   );
+}
+
+function checkStoppedItems(input: AnswerRuleInput): AnswerProblem[] {
+  const stopped = input.matchedProducts.filter(isStoppedProduct);
   if (stopped.length === 0) return [];
 
+  const availableProducts = input.matchedProducts.filter((p) => !isStoppedProduct(p));
+  const availableTokens = new Set(availableProducts.flatMap((p) => distinctiveTokens(p)));
   const availablePrices = new Set(
-    input.matchedProducts
-      .filter((p) => !stopped.includes(p))
-      .map((p) => Math.round(p.effectivePrice))
-      .filter((n) => n > 0)
+    availableProducts.map((p) => Math.round(p.effectivePrice)).filter((n) => n > 0)
   );
   const sentences = input.draftReply.split(/[.!?\n]+/).map((s) => s.trim()).filter(Boolean);
 
   for (const item of stopped) {
     const tokens = distinctiveTokens(item);
+    const uniqueTokens = tokens.filter((t) => !availableTokens.has(t));
+    const matchTokens = uniqueTokens.length > 0 ? uniqueTokens : tokens;
     const price = Math.round(item.effectivePrice);
     for (const s of sentences) {
       if (!OFFER_AVAILABLE_RE.test(s) || NEGATED_STOCK_RE.test(s)) continue;
       const sLow = s.toLowerCase();
-      const mentionsName = tokens.some((t) => sLow.includes(t));
+      const mentionsName = matchTokens.some((t) => sLow.includes(t));
       const mentionsUniquePrice =
         price > 0 && !availablePrices.has(price) && extractPesoAmounts(s).some((a) => Math.abs(a - price) <= 1);
       if (mentionsName || mentionsUniquePrice) {

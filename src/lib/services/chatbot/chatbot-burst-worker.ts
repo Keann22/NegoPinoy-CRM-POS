@@ -12,9 +12,19 @@ import {
 } from './chatbot-auto-dispatch';
 import { dispatchBurstReplyAndHandoff } from './chatbot-burst-dispatch';
 import { checkChatbotAnswer, countTodayCheckerAiCalls } from './chatbot-answer-checker';
-import { parsePendingHandoff, prunePendingHandoff, shouldClearPendingHandoff } from './chatbot-pending-handoff';
+import {
+  isNudgeAboutPending,
+  parsePendingHandoff,
+  prunePendingHandoff,
+  shouldClearPendingHandoff,
+} from './chatbot-pending-handoff';
 import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
-import { botMayAnswerThread, logIdsToMarkWhilePaused, runHandBackStep } from './chatbot-handback';
+import {
+  botMayAnswerThread,
+  classifyEscalationKind,
+  logIdsToMarkWhilePaused,
+  runHandBackStep,
+} from './chatbot-handback';
 import {
   findOpenShopOrderForThread,
   formatPendingShopOrderContext,
@@ -291,26 +301,45 @@ export async function scanTransferredInquiries(
         pendingShopOrderSummary,
         pendingHandoff: activePending,
       });
-      generated.draftReply = maybeAppendSignedShopLink(generated.draftReply, {
-        settings,
-        attachShopProductId: generated.attachShopProductId,
-        matchedProducts: ctx.matchedProducts,
-        psid,
-        customerId: ctx.customer?.id ?? null,
-        hasOverdueInstallment: ctx.customer?.hasOverdueLayaway,
-        shouldEscalate: generated.shouldEscalate,
+      const preEscalationKind = classifyEscalationKind({
+        escalationReason: generated.escalationReason,
+        transferReason: cls.transferReason,
+        copilotHandoffIntent: generated.copilotHandoff.intent,
+        customerText: latestCustomerText,
+        hasImage: Boolean(attachmentUrl),
       });
+      const isPendingNudge =
+        preEscalationKind !== 'hard' &&
+        Boolean(activePending) &&
+        isNudgeAboutPending({
+          aboutPending: generated.aboutPending,
+          latestCustomerText,
+          pending: activePending,
+          hasImage: Boolean(attachmentUrl),
+        });
 
       const checkerThreadLines = earlierTranscriptText(
         cls.cleanTranscript,
         customerLines[0]?.created_at ?? null,
         { maxLines: 10, maxChars: 1800 }
       );
+      const adReferralText = [
+        ctx.adReferral?.adTitle ? `Ad: ${ctx.adReferral.adTitle}` : null,
+        ctx.adReferral?.postCaption ? ctx.adReferral.postCaption.slice(0, 120) : null,
+        ctx.recentPostComment?.commentText ? `Comment: ${ctx.recentPostComment.commentText.slice(0, 120)}` : null,
+      ]
+        .filter(Boolean)
+        .join(' | ');
+      const buyerNeedsSummary = Object.entries(generated.buyerNeeds || prevNeeds || {})
+        .filter(([k, v]) => k !== 'lifeNotes' && k !== 'notes' && Boolean(v))
+        .map(([k, v]) => `${k}=${String(v)}`)
+        .join(', ');
+
       const checkRes = await checkChatbotAnswer({
         supabase,
         mode: settings.answerCheckerMode,
         dailyCap: settings.answerCheckerDailyCap,
-        skipFixedText: generated.aiFailed || generated.photoDraftReplaced,
+        skipFixedText: generated.aiFailed || generated.photoDraftReplaced || isPendingNudge,
         todayAiCallsUsed: todayCheckerAiCalls,
         draftReply: generated.draftReply,
         latestCustomerText,
@@ -320,12 +349,26 @@ export async function scanTransferredInquiries(
         recommendedPicks: generated.recommendedPicks,
         customer: ctx.customer,
         customerQuestions: generated.customerQuestions,
+        pendingShopOrderSummary,
+        adReferralText: adReferralText || null,
+        buyerNeedsSummary: buyerNeedsSummary || null,
+        customerSentImage: Boolean(attachmentUrl),
       });
-      if (checkRes.answerCheck.source === 'rules+ai') {
+      if (checkRes.answerCheck.source === 'rules+ai' || checkRes.answerCheck.source === 'ai_error') {
         todayCheckerAiCalls++;
       }
       generated.answerCheck = checkRes.answerCheck;
-      generated.checkerBlocked = checkRes.checkerBlocked;
+      generated.checkerBlocked = checkRes.checkerBlocked && settings.autoSendEnabled;
+
+      generated.draftReply = maybeAppendSignedShopLink(generated.draftReply, {
+        settings,
+        attachShopProductId: generated.attachShopProductId,
+        matchedProducts: ctx.matchedProducts,
+        psid,
+        customerId: ctx.customer?.id ?? null,
+        hasOverdueInstallment: ctx.customer?.hasOverdueLayaway,
+        shouldEscalate: generated.shouldEscalate || generated.checkerBlocked,
+      });
 
       const nowIso = new Date().toISOString();
       await supabase.from('chatbot_sessions').upsert({

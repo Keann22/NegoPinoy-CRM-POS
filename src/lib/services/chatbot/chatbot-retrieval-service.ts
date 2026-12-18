@@ -332,6 +332,8 @@ export async function retrieveChatbotContext(
      * the product is usually named earlier, by Meta's AI, an ad card or sales.
      */
     contextText?: string;
+    /** Skip FAQ & past-answer vector searches when the caller does not use them (saves 2 embedding calls). */
+    skipKnowledgeSearch?: boolean;
   }
 ): Promise<RetrievedChatbotContext> {
   try {
@@ -398,10 +400,12 @@ export async function retrieveChatbotContext(
     const [customer, matchedProducts, matchedFaqs, pastAnswers, adReferral, recentPostComment] = await Promise.all([
       loadCustomerContext(supabase, input.psid, input.customerId),
       productSearch,
-      searchVerifiedFaqs(supabase, input.searchText, 4),
-      searchPastAnswers(supabase, input.searchText, {
-        excludePsid: input.hideOwnPastAnswers ? input.psid : null,
-      }),
+      input.skipKnowledgeSearch ? Promise.resolve([] as MatchedFaqItem[]) : searchVerifiedFaqs(supabase, input.searchText, 4),
+      input.skipKnowledgeSearch
+        ? Promise.resolve([] as PastAnswerExample[])
+        : searchPastAnswers(supabase, input.searchText, {
+            excludePsid: input.hideOwnPastAnswers ? input.psid : null,
+          }),
       adPromise,
       commentPromise,
     ]);

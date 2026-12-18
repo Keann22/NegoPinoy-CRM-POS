@@ -40,6 +40,13 @@ export function isSensitiveEscalationReason(reason: string | null | undefined): 
   return Boolean(reason && SENSITIVE_REASON_RE.test(reason));
 }
 
+/** Strips "Answer checker: ..." notes so soft checker holds on GCash/refund/cancel wording don't block 30-min hand-back. */
+export function isSensitiveEscalationCardReasoning(reasoning: string | null | undefined): boolean {
+  if (!reasoning) return false;
+  const withoutChecker = reasoning.replace(/(?:^|;\s*)Answer checker:[^;]*/gi, '').trim();
+  return Boolean(withoutChecker && SENSITIVE_REASON_RE.test(withoutChecker));
+}
+
 const HARD_HANDOFF_INTENT_MAP: Partial<Record<CopilotHandoffIntent, string>> = {
   damage_complaint: 'damage_or_complaint',
   order_cancel: 'order_cancel',
@@ -91,11 +98,12 @@ export function decideEscalationPath(params: {
   escalationKind: EscalationKind;
   checkerBlocked?: boolean;
 }): { needsEscalation: boolean; cannotAnswer: boolean; draftOnlyOnly: boolean } {
+  const checkerHoldActive = Boolean(params.checkerBlocked) && params.autoSendEnabled;
   const cannotAnswer =
     params.shouldEscalate ||
     params.aiFailed ||
     params.confidence < params.ruleMinConfidence ||
-    Boolean(params.checkerBlocked);
+    checkerHoldActive;
   const draftOnlyBlocked = params.escalateDraftOnlyTopics && params.ruleMode === 'draft_only';
   const needsEscalation =
     cannotAnswer ||
@@ -221,7 +229,7 @@ export async function hasSensitiveOpenCard(
     if (excludeId && String(row.id) === excludeId) return false;
     const type = String(row.action_type || '');
     if (isSensitiveCardType(type)) return true;
-    return type === 'chatbot_escalation' && isSensitiveEscalationReason(String(row.ai_reasoning || ''));
+    return type === 'chatbot_escalation' && isSensitiveEscalationCardReasoning(String(row.ai_reasoning || ''));
   });
 }
 

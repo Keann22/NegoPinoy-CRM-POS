@@ -58,21 +58,8 @@ export async function dispatchBurstReplyAndHandoff(
   }
 ): Promise<{ createdDraft: boolean }> {
   const {
-    psid,
-    customerId,
-    customerName,
-    unprocIds,
-    customerLines,
-    logsChron,
-    latestCustomerText,
-    attachmentUrl,
-    cls,
-    settings,
-    ruleMap,
-    isManualPaused,
-    generated,
-    activePending,
-    ctx,
+    psid, customerId, customerName, unprocIds, customerLines, logsChron, latestCustomerText,
+    attachmentUrl, cls, settings, ruleMap, isManualPaused, generated, activePending, ctx,
   } = params;
   const nowIso = new Date().toISOString();
 
@@ -181,11 +168,15 @@ export async function dispatchBurstReplyAndHandoff(
 
   // 2. Escalation path (Hard vs Soft)
   // Draft-only topics hand off only with Auto-Send ON (see decideEscalationPath).
-  const checkerBlocked = Boolean(generated.checkerBlocked);
+  const checkerBlocked = Boolean(generated.checkerBlocked) && settings.autoSendEnabled;
   const effectiveShouldEscalate = generated.shouldEscalate || checkerBlocked;
   const effectiveEscalationReason = checkerBlocked
     ? formatCheckerEscalationReason(generated.answerCheck)
     : generated.escalationReason;
+  const hardEscalationReason =
+    [generated.escalationReason, checkerBlocked ? formatCheckerEscalationReason(generated.answerCheck) : null]
+      .filter(Boolean)
+      .join('; ') || null;
 
   const { needsEscalation, draftOnlyOnly } = decideEscalationPath({
     shouldEscalate: generated.shouldEscalate,
@@ -213,7 +204,7 @@ export async function dispatchBurstReplyAndHandoff(
       draftReply: stagedActionType === 'payment_proof' ? hardMsg.text : generated.draftReply,
       status: 'escalated',
       shouldEscalate: true,
-      escalationReason: generated.escalationReason,
+      escalationReason: hardEscalationReason,
       aiReasoning: generated.aiReasoning,
       handoffMeta: {
         escalationKind: 'hard',
@@ -239,7 +230,7 @@ export async function dispatchBurstReplyAndHandoff(
         replyId,
         topic: generated.topic,
         confidence: generated.confidence,
-        escalationReason: generated.escalationReason,
+        escalationReason: hardEscalationReason,
         draftReply: generated.draftReply,
         photoGuarded: generated.photoGuarded,
         photoDraftReplaced: generated.photoDraftReplaced,
@@ -345,7 +336,7 @@ export async function dispatchBurstReplyAndHandoff(
         lastCustomerMsgAt: cls.latestCustomerMessageAt,
         checkHumanSinceAt,
         classifiedLogIds,
-        copilotAlreadyStaged: hasHighVisibilityCopilotCard(handoffResult),
+        copilotAlreadyStaged: !checkerBlocked && hasHighVisibilityCopilotCard(handoffResult),
         escalationKind: 'soft',
         overrideMessage: softMsg.text,
         assuranceLines: softMsg.assuranceLines,
