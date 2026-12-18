@@ -7,6 +7,7 @@ import {
   ruleTypeForAction,
   sortByCopilotUrgency,
 } from '@/lib/messenger-ai/urgency';
+import { isUrgentPopupCard } from '@/lib/messenger-ai/messenger-desk';
 import type {
   CopilotActionPayload,
   CopilotOpenOrderOption,
@@ -23,7 +24,12 @@ import type {
 import { isActionSuperseded } from './messenger-action-executor';
 import { closeCards, findHandledCards } from './copilot-card-guard';
 import { markRepliedEscalationCards } from './escalation-card-state';
-import { fetchAllPendingActionRows, fetchPendingActionsForOrder } from './messenger-card-helpers';
+import { foldHandoffCards, loadPendingByPsid } from './copilot-handoff-fold';
+import {
+  fetchAllPendingActionRows,
+  fetchPendingActionsForOrder,
+  loadActionLastMessageAt,
+} from './messenger-card-helpers';
 import { syncTeamCardOwners } from './copilot-claim-service';
 import { gradeActionFromSales } from './messenger-sales-grader';
 import { buildAccuracySummary, mapAliasRow, mapLessonRow } from './messenger-learning-service';
@@ -329,21 +335,7 @@ async function fetchVisibleOpenActions(
     });
 
   // The customer's last message per card, so work staff did before the scan also clears it.
-  const pendingCards = candidates.filter((a) => a.status === 'pending_confirm');
-  const logIds = [...new Set(pendingCards.flatMap((a) => a.sourceLogIds))];
-  const logTime = new Map<string, string>();
-  for (let i = 0; i < logIds.length; i += 200) {
-    const { data: logs } = await supabase
-      .from('conversation_logs')
-      .select('id, created_at')
-      .in('id', logIds.slice(i, i + 200));
-    for (const l of logs ?? []) logTime.set(String(l.id), String(l.created_at));
-  }
-  const lastMessageAt = (a: MessengerAiAction): string | null => {
-    const times = a.sourceLogIds.map((id) => logTime.get(id)).filter((t): t is string => Boolean(t));
-    if (times.length === 0) return null;
-    return new Date(Math.max(...times.map((t) => new Date(t).getTime()))).toISOString();
-  };
+  const lastMessageAt = await loadActionLastMessageAt(supabase, candidates);
 
   // Checked in bounded batches: the sidebar badge polls this every minute on every open dashboard.
   const superseded: boolean[] = new Array(candidates.length).fill(false);
@@ -370,7 +362,11 @@ async function fetchVisibleOpenActions(
   }
   if (ungraded.size > 0) await closeCards(supabase, ungraded);
   // Urgent first (receiver warnings, risky cancels, payments...), then newest (D6).
-  return sortByCopilotUrgency(candidates.filter((a) => !reasons.has(a.id)));
+  return sortByCopilotUrgency(
+    candidates
+      .filter((a) => !reasons.has(a.id))
+      .map((a) => ({ ...a, urgentPopup: isUrgentPopupCard(a, ruleByType) }))
+  );
 }
 
 export async function listPopupActions(supabase: SupabaseClient, caller: CopilotQueueCaller): Promise<MessengerAiAction[]> {
@@ -378,7 +374,13 @@ export async function listPopupActions(supabase: SupabaseClient, caller: Copilot
 }
 
 export async function listQueueActions(supabase: SupabaseClient, caller: CopilotQueueCaller): Promise<MessengerAiAction[]> {
-  return fetchVisibleOpenActions(supabase, caller, 'queue');
+  const cards = await fetchVisibleOpenActions(supabase, caller, 'queue');
+  const handoffPsids = [
+    ...new Set(cards.filter((c) => c.actionType === 'chatbot_escalation' && c.psid).map((c) => c.psid)),
+  ];
+  if (handoffPsids.length === 0) return cards;
+  const pendingByPsid = await loadPendingByPsid(supabase, handoffPsids);
+  return foldHandoffCards(cards, pendingByPsid);
 }
 
 export async function listOrderActions(

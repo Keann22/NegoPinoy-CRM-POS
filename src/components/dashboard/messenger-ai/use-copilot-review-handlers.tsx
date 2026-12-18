@@ -83,6 +83,15 @@ export function useCopilotReviewHandlers({
     }
   };
 
+  const handleHandBackFolded = async (handoffCardId: string, reason: HandledReason) => {
+    try {
+      await onReview({ actionId: handoffCardId, verdict: 'correct', handledReason: reason });
+      toast({ title: `Closed — ${HANDLED_REASONS[reason]}` });
+    } catch (err) {
+      fail('Could not update chat hand-back', err);
+    }
+  };
+
   const dialogs = (
     <>
       <MessengerAiEditDialog
@@ -126,12 +135,15 @@ export function useCopilotReviewHandlers({
   const cardProps = (a: MessengerAiAction) => ({
     audience,
     busy: busyId === a.id,
+    foldedBusy: Boolean(a.foldedHandoff && busyId === a.foldedHandoff.cardId),
     onConfirm: (p: CopilotActionPayload) => void handleConfirm(a, p),
     onEdit: (p: CopilotActionPayload) => setEditing({ action: a, payload: p }),
     onReject: () => setRejecting(a),
     onMarkDoneRight: () => void handleMarkDoneRight(a),
     onCloseAsHandled: (reason: HandledReason, opts?: { silent?: boolean }) =>
       handleCloseAsHandled(a, reason, opts),
+    onHandBackFolded: (handoffCardId: string, reason: HandledReason) =>
+      void handleHandBackFolded(handoffCardId, reason),
     onCreateNewOrder: () => setNewOrderAction(a),
   });
 

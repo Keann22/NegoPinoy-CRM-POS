@@ -1,13 +1,21 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { MessengerAiAction } from '@/types';
 import { isMetaHandoffMessage, isMetaSystemOrNoise } from '@/lib/services/chatbot/meta-thread-state';
-import { applyAgentHandBackChoice } from '@/lib/services/chatbot/chatbot-handback';
+import { applyAgentHandBackChoice, hasSensitiveOpenCard } from '@/lib/services/chatbot/chatbot-handback';
 import { loadChatbotSettingsAndRules } from '@/lib/services/chatbot/chatbot-settings-service';
 import { closeCardAsHandled } from './messenger-card-helpers';
 import { CopilotError } from './messenger-context-builder';
 
 /** A card an agent replied on but never answered "Bot can continue / keep" closes after this long. */
 const STALE_AFTER_AGENT_REPLY_MS = 12 * 3_600_000; // the bot's own human pause (12 h by default) is over by then
+
+/** True when a `conversation_logs` agent row is a real human reply (not bot, not failed, not Meta noise). */
+export function isRealAgentReply(row: { message_text?: unknown; metadata?: unknown }): boolean {
+  const meta = (row.metadata as Record<string, unknown> | null) ?? null;
+  if (meta?.sent_by_bot === true || meta?.delivery === 'failed') return false;
+  const txt = typeof row.message_text === 'string' ? row.message_text : null;
+  return !isMetaSystemOrNoise(txt) && !isMetaHandoffMessage(txt);
+}
 
 /** The agent's newest real reply in the chat after `sinceIso` (not the bot, not Meta notices). */
 export async function latestAgentReplyAt(
@@ -23,12 +31,7 @@ export async function latestAgentReplyAt(
     .gt('created_at', sinceIso)
     .order('created_at', { ascending: false })
     .limit(20);
-  const row = (data ?? []).find((r) => {
-    const meta = (r.metadata as Record<string, unknown> | null) ?? null;
-    if (meta?.sent_by_bot === true || meta?.delivery === 'failed') return false;
-    const txt = r.message_text as string | null;
-    return !isMetaSystemOrNoise(txt) && !isMetaHandoffMessage(txt);
-  });
+  const row = (data ?? []).find((r) => isRealAgentReply(r));
   return row ? String(row.created_at) : null;
 }
 
@@ -58,22 +61,44 @@ export async function markRepliedEscalationCards(
   return toClose;
 }
 
+/** Same visibility rule as the queue: management, or unassigned / assigned Sales who didn't tap "No, not mine". */
+export function canCallerHandBackCard(
+  card: { assignee_ids?: unknown; not_mine_ids?: unknown },
+  caller: { id: string; isManagement?: boolean; isSales?: boolean }
+): boolean {
+  if (caller.isManagement) return true;
+  if (caller.isSales === false) return false;
+  const notMineIds = Array.isArray(card.not_mine_ids) ? card.not_mine_ids.map(String) : [];
+  if (notMineIds.includes(caller.id)) return false;
+  const assigneeIds = Array.isArray(card.assignee_ids) ? card.assignee_ids.map(String) : [];
+  return assigneeIds.length === 0 || assigneeIds.includes(caller.id);
+}
+
 /** "Bot can continue" / "I'll keep this chat" on a handoff card: close it and tell the bot who answers next. */
 export async function handBackFromCard(
   supabase: SupabaseClient,
   actionId: string,
   choice: 'handed_back_to_bot' | 'agent_keeps_chat',
-  caller: { id: string; name: string }
+  caller: { id: string; name: string; isManagement?: boolean; isSales?: boolean }
 ): Promise<void> {
   const { data: card, error } = await supabase
     .from('messenger_ai_actions')
-    .select('psid, action_type')
+    .select('psid, action_type, assignee_ids, not_mine_ids')
     .eq('id', actionId)
     .maybeSingle();
   if (error) throw error;
   if (!card) throw new CopilotError('Card not found.', 404);
   if (card.action_type !== 'chatbot_escalation' || !card.psid) {
     throw new CopilotError('Only chatbot handoff cards can be handed back to the bot.', 400);
+  }
+  if (!canCallerHandBackCard(card, caller)) {
+    throw new CopilotError('You are not allowed to hand back this chat.', 403);
+  }
+  if (choice === 'handed_back_to_bot' && (await hasSensitiveOpenCard(supabase, String(card.psid), actionId))) {
+    throw new CopilotError(
+      'Finish the open payment, cancel, or damage card in this chat before handing back to the bot.',
+      409
+    );
   }
   // Claim the card first, so two taps (or two people) can't both decide.
   await closeCardAsHandled(supabase, actionId, choice, caller);

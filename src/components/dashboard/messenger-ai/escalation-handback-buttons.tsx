@@ -23,11 +23,15 @@ export function EscalationHandBackButtons({
   busy,
   agentRepliedAt,
   repliedHere,
+  botContinueDisabled = false,
+  botContinueDisabledHint,
   onChoose,
 }: {
   busy: boolean;
   agentRepliedAt: string | null | undefined;
   repliedHere: boolean;
+  botContinueDisabled?: boolean;
+  botContinueDisabledHint?: string;
   onChoose: (reason: HandledReason) => void;
 }) {
   const replied = repliedHere || Boolean(agentRepliedAt);
@@ -41,7 +45,8 @@ export function EscalationHandBackButtons({
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         <button
           type="button"
-          disabled={busy}
+          disabled={busy || botContinueDisabled}
+          title={botContinueDisabled ? botContinueDisabledHint : undefined}
           onClick={() => onChoose('handed_back_to_bot')}
           className={`${BTN} bg-emerald-600 hover:bg-emerald-700 text-white`}
         >
@@ -58,11 +63,17 @@ export function EscalationHandBackButtons({
           <span>I&apos;ll keep this chat</span>
         </button>
       </div>
-      <p className="text-[10px] text-muted-foreground">
-        {replied
-          ? 'No tap: the bot answers again once the customer waits 30 minutes without a reply (not on complaints, refunds, cancels or payments).'
-          : 'Bot can continue = the bot answers the customer from now on. Keep = the bot stays quiet in this chat.'}
-      </p>
+      {botContinueDisabled && botContinueDisabledHint ? (
+        <p className="text-[10px] font-medium text-amber-700 dark:text-amber-300">
+          {botContinueDisabledHint} — &ldquo;Bot can continue&rdquo; unlocks after you finish this card.
+        </p>
+      ) : (
+        <p className="text-[10px] text-muted-foreground">
+          {replied
+            ? 'No tap: the bot answers again once the customer waits 30 minutes without a reply (not on complaints, refunds, cancels or payments).'
+            : 'Bot can continue = the bot answers the customer from now on. Keep = the bot stays quiet in this chat.'}
+        </p>
+      )}
     </div>
   );
 }

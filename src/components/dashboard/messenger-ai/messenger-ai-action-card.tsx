@@ -24,10 +24,12 @@ import { CardGuardNote } from './card-guard-note';
 import { MessengerAiClaimBanner } from './messenger-ai-claim-banner';
 import { MessengerAiPhase2Preview } from './messenger-ai-phase2-preview';
 import { CopilotEscalationReplyBox } from './copilot-escalation-reply-box';
+import { CopilotHandoffPanel, PendingHandoffList } from './copilot-handoff-panel';
 
 interface MessengerAiActionCardProps {
   action: MessengerAiAction;
   busy: boolean;
+  foldedBusy?: boolean;
   /** 'sales' = check-only on non-payment cards, no Draft Reply (except cancel). 'owner' = full card. */
   audience?: CopilotCardAudience;
   pendingEditCard?: MessengerAiAction;
@@ -37,6 +39,7 @@ interface MessengerAiActionCardProps {
   onReject: () => void;
   onMarkDoneRight: () => void;
   onCloseAsHandled?: (reason: HandledReason, opts?: { silent?: boolean }) => Promise<void> | void;
+  onHandBackFolded?: (handoffCardId: string, reason: HandledReason) => void;
   onOpenChat?: () => void;
   onCreateNewOrder?: () => void;
 }
@@ -44,6 +47,7 @@ interface MessengerAiActionCardProps {
 export function MessengerAiActionCard({
   action,
   busy,
+  foldedBusy = false,
   audience = 'sales',
   pendingEditCard,
   onJumpToEdits,
@@ -52,6 +56,7 @@ export function MessengerAiActionCard({
   onReject,
   onMarkDoneRight,
   onCloseAsHandled,
+  onHandBackFolded,
   onOpenChat,
   onCreateNewOrder,
 }: MessengerAiActionCardProps) {
@@ -359,15 +364,20 @@ export function MessengerAiActionCard({
 
       {/* Draft Reply: owners always; Sales only the save-the-sale reply on cancels (D2) */}
       {payload.kind === 'chatbot_escalation' && (
-        <CopilotEscalationReplyBox
-          psid={action.psid}
-          customerName={action.customerName}
-          chatbotReplyId={payload.chatbotReplyId}
-          audience={audience}
-          unvettedDraft={payload.suggestedReply ?? action.draftReply}
-          disabled={busy}
-          onSent={() => setRepliedHere(true)}
-        />
+        <>
+          {(action.pendingHandoffItems?.length ?? 0) > 0 && (
+            <PendingHandoffList items={action.pendingHandoffItems!} />
+          )}
+          <CopilotEscalationReplyBox
+            psid={action.psid}
+            customerName={action.customerName}
+            chatbotReplyId={payload.chatbotReplyId}
+            audience={audience}
+            unvettedDraft={payload.suggestedReply ?? action.draftReply}
+            disabled={busy}
+            onSent={() => setRepliedHere(true)}
+          />
+        </>
       )}
       {audience === 'owner' && action.draftReply && payload.kind !== 'chatbot_escalation' && (
         <CopilotReplyBox reply={action.draftReply} title="Draft Reply (copy & send in Business Suite)" />
@@ -388,6 +398,18 @@ export function MessengerAiActionCard({
         onCloseAsHandled={(reason) => void onCloseAsHandled?.(reason)}
         repliedHere={repliedHere}
       />
+
+      {action.foldedHandoff && onHandBackFolded && (
+        <CopilotHandoffPanel
+          psid={action.psid}
+          customerName={action.customerName}
+          hostActionType={effectiveType}
+          foldedHandoff={action.foldedHandoff}
+          audience={audience}
+          busy={foldedBusy}
+          onChooseHandBack={onHandBackFolded}
+        />
+      )}
     </div>
   );
 }
