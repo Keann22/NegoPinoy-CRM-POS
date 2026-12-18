@@ -41,6 +41,8 @@ const STOP_WORDS = new Set([
   'usap', 'muna', 'partner', 'wais', 'desisyon', 'nandito', 'andito', 'open', 'approval', 'paalala',
   'handled', 'chat', 'team', 'assist', 'ready', 'message', 'ulit', 'forward', 'computation', 'guide',
   'next', 'steps', 'process', 'mahingi', 'kmi',
+  // Noise words in follow-up / brand / shipping-fee questions (2026-12-18)
+  'brand', 'brands', 'ibang', 'iba', 'bukod', 'maliban', 'okie', 'fee', 'fees', 'est', 'estimate', 'estimated',
 ]);
 
 /** Words customers type vs how the catalog names things (kaldero → casserole / cookware). */
@@ -62,6 +64,13 @@ const SYNONYMS: Record<string, string[]> = {
   gasul: ['lpg', 'gasul'],
   lagayan: ['barrel', 'organizer', 'holder', 'rack', 'canister'],
   sweeper: ['sweeper'],
+  lamesa: ['table', 'lamesa'],
+  mesa: ['table', 'lamesa'],
+  takuri: ['kettle', 'takure', 'takuri'],
+  upuan: ['chair', 'stool', 'upuan'],
+  plato: ['plate', 'plato'],
+  mangkok: ['bowl', 'mangkok'],
+  kutsara: ['spoon', 'cutlery'],
 };
 
 const PAYMENT_RECEIPT_TEXT_RE =

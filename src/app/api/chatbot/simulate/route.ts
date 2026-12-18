@@ -188,6 +188,7 @@ export async function POST(req: Request) {
       customerQuestions: generated.customerQuestions,
       buyerNeedsSummary: buyerNeedsSummary || null,
       customerSentImage: Boolean(body.imageDataUri),
+      preorderLeadTimeNote: settings.preorderLeadTimeNote,
     });
 
     if (isNudge && activePending) {

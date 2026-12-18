@@ -71,15 +71,15 @@ function parseNumericAmount(raw: string): number | null {
   return Number.isFinite(num) && num > 0 ? num : null;
 }
 
-/** Extracts peso amounts written as ₱1,640, Php 1,640, P1640, or 1,640 pesos. */
+/** Extracts peso amounts written as ₱1,640, ₱7.50, Php 1,640, P1640, or 1,640 pesos. */
 export function extractPesoAmounts(text: string): number[] {
   const clean = stripUrls(text || '');
   const found: number[] = [];
   const patterns: Array<{ re: RegExp; min: number }> = [
-    { re: /₱\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?(?!\d)/g, min: 1 },
-    { re: /\b(?:php|ph\.?p\.?)\s*\.?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?(?![a-zA-Z\d])/gi, min: 1 },
-    { re: /(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*(?:pesos?|php)\b/gi, min: 1 },
-    { re: /(?:^|[\s(,:;/-])P\.?\s*(\d{1,3}(?:,\d{3})+|\d{2,6})(?:\.\d{1,2})?(?![a-zA-Z\d])/g, min: 20 },
+    { re: /₱\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?!\d)/g, min: 1 },
+    { re: /\b(?:php|ph\.?p\.?)\s*\.?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?![a-zA-Z\d])/gi, min: 1 },
+    { re: /(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:pesos?|php)\b/gi, min: 1 },
+    { re: /(?:^|[\s(,:;/-])P\.?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d{2,6}(?:\.\d{1,2})?)(?![a-zA-Z\d])/g, min: 20 },
   ];
   for (const { re, min } of patterns) {
     for (const m of clean.matchAll(re)) {
@@ -93,7 +93,7 @@ export function extractPesoAmounts(text: string): number[] {
 function extractBareNumbers(text: string, min = 20): number[] {
   const clean = stripUrls(text || '');
   const out: number[] = [];
-  for (const m of clean.matchAll(/\b(\d{1,3}(?:,\d{3})+|\d{2,6})(?:\.\d{1,2})?\b/g)) {
+  for (const m of clean.matchAll(/\b(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d{2,6}(?:\.\d{1,2})?)\b/g)) {
     const val = parseNumericAmount(m[1]);
     if (val !== null && val >= min) out.push(val);
   }
@@ -130,6 +130,8 @@ function buildAllowedAmounts(input: AnswerRuleInput): { allowed: AllowedAmount[]
       const dp20 = base * (CHATBOT_POLICY_CONSTANTS.layawayDownPct / 100);
       addAllowed(allowed, dp20, 5);
       addAllowed(allowed, base - dp20, 5);
+      addAllowed(allowed, base * 0.01, 1);
+      addAllowed(allowed, base * 1.01, 1);
       for (let q = 2; q <= 5; q++) addAllowed(allowed, base * q * 0.2, 5);
     }
     if (p.installmentPrice && p.installmentPrice > 0) {
@@ -171,6 +173,10 @@ function buildAllowedAmounts(input: AnswerRuleInput): { allowed: AllowedAmount[]
   addAllowed(allowed, input.customer?.storeCredit, 1);
   for (const ord of input.customer?.orders || []) {
     addAllowed(allowed, ord.totalAmount, 1);
+    if (ord.totalAmount > 0) {
+      addAllowed(allowed, ord.totalAmount * 0.01, 1);
+      addAllowed(allowed, ord.totalAmount * 1.01, 1);
+    }
     addAllowed(allowed, ord.balanceDue, 1);
     addAllowed(allowed, ord.amountPaid, 1);
     addAllowed(allowed, ord.monthlyPayment, 5);

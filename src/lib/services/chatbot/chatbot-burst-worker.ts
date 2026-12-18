@@ -353,6 +353,7 @@ export async function scanTransferredInquiries(
         adReferralText: adReferralText || null,
         buyerNeedsSummary: buyerNeedsSummary || null,
         customerSentImage: Boolean(attachmentUrl),
+        preorderLeadTimeNote: settings.preorderLeadTimeNote,
       });
       if (checkRes.answerCheck.source === 'rules+ai' || checkRes.answerCheck.source === 'ai_error') {
         todayCheckerAiCalls++;
