@@ -1811,12 +1811,13 @@ How it works (built 2026-12-01):
   does **not** pause the session, keeps answering other questions it knows, sends its draft +
   hand-off line on `auto_send` topics (or the holding message once per pending set on draft-only),
   tracks pending questions on `chatbot_sessions.pending_handoff_json` (cleared on real agent reply,
-  hand-back, or 24h), gives one reassurance per nudge set then stays silent, and appends
+  hand-back, or 12h), gives one reassurance per nudge set then stays silent, and appends
   code-built assurance lines for soft escalations and Copilot staged actions (never "done /
   confirmed / payment received"). Complaints, damage, refunds, payment proofs/disputes,
   cancellations, angry customers, and Community Standards transfers stay **hard** escalations
-  (pause + holding reply + card). Still open for the owner: which topics may switch from
-  `draft_only` to `auto_send`, and final approval of the Taglish assurance/reassurance wording.
+  (pause + holding reply + card). Owner approved (2026-12-18): Taglish assurance/reassurance
+  wording, ~2h reminder cadence, and 12h expiry (re-asking after 12h starts a fresh handoff). Still
+  open for the owner: which topics may switch from `draft_only` to `auto_send`.
 - **Copilot Queue Is Not Graded:** `/dashboard/approval-queue` and AI Checks are strictly time-savers and AI training tools — sales are **never** graded on clicking `✓ Tama / ✎ Edit / ✗ Mali` so they never rubber-stamp live orders or corrupt AI accuracy. Owners can use **Clear Stale (> 24h)** to clear untouched dry-run cards cleanly without affecting accuracy or mistake lessons.
 - **Owner-Only Silent Baseline (Reports → Sales Scorecard, `GET /api/reports/sales-performance`):** Hidden from Sales & Inventory (`403`) during the 2–4 week calibration baseline before exposing self-service metrics or adjusting incentives. Tracks:
   1. **Volume & Current Incentive Reference:** shipped sales (`salesAmount()` excl. SF), AOV, Big Items (`₱1,600+` excl. Gold/Jewelry category — never excluding `"Gold"` color variants), Perfume Kits (`₱100/kit`), and current ladderized estimate (`0.4% ≥ ₱310k` + Big Items `₱130k / +₱65k @ 2%/3%/3.5%`). Incentive rules stay unchanged until AI auto-send and Copilot pop-ups actively reduce workload.

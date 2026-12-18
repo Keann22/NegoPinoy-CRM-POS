@@ -230,8 +230,22 @@ async function run() {
   assert.equal(prunePendingHandoff(firstSet.pending, { latestAgentReplyAt: t1, nowMs: baseMs + 40 * 60_000 }), null);
   assert.equal(shouldClearPendingHandoff(firstSet.pending, { latestAgentReplyAt: t1, nowMs: baseMs + 40 * 60_000 }), true);
 
-  // 24h expiry clears pending
-  assert.equal(prunePendingHandoff(firstSet.pending, { nowMs: baseMs + 24 * 3_600_000 }), null);
+  // 12h expiry clears pending; asking the same question again after 12h starts a fresh handoff
+  assert.ok(prunePendingHandoff(firstSet.pending, { nowMs: baseMs + 11 * 3_600_000 + 59 * 60_000 }));
+  assert.equal(prunePendingHandoff(firstSet.pending, { nowMs: baseMs + 12 * 3_600_000 }), null);
+  const reAskedAfter12h = upsertPendingHandoff(
+    prunePendingHandoff(firstSet.pending, { nowMs: baseMs + 12 * 3_600_000 }),
+    {
+      questions: labels,
+      reason: 'Exact thickness not in specs',
+      cardId: 'card-new',
+      nowIso: new Date(baseMs + 12 * 3_600_000).toISOString(),
+      holdingSent: true,
+    }
+  );
+  assert.equal(reAskedAfter12h.addedNewItem, true);
+  assert.equal(reAskedAfter12h.pending.cardId, 'card-new');
+  assert.equal(reAskedAfter12h.pending.items.length, 1);
 
   // parsePendingHandoff validates shape
   assert.equal(parsePendingHandoff(null), null);

@@ -1,6 +1,6 @@
 import type { PendingHandoff, PendingHandoffItem } from '@/types';
 
-export const PENDING_HANDOFF_TTL_MS = 24 * 3_600_000;
+export const PENDING_HANDOFF_TTL_MS = 12 * 3_600_000;
 export const PENDING_REMINDER_INTERVAL_MS = 2 * 3_600_000;
 export const MAX_PENDING_ITEMS = 6;
 
@@ -49,7 +49,7 @@ export function parsePendingHandoff(raw: unknown): PendingHandoff | null {
 }
 
 /**
- * Drops items older than 24h or already answered by a real agent reply after `passedAt`.
+ * Drops items older than 12h or already answered by a real agent reply after `passedAt`.
  * Returns null when no active pending items remain.
  */
 export function prunePendingHandoff(
