@@ -102,7 +102,7 @@ export async function createOrExtendEscalationCard(
     assigneeOverride?: { ids: string[]; name: string | null };
   }
 ): Promise<string | null> {
-  const cutoffIso = new Date(Date.now() - 12 * 3_600_000).toISOString();
+  const cutoffIso = new Date(Date.now() - 72 * 3_600_000).toISOString();
   const { data: existingCard } = await supabase
     .from('messenger_ai_actions')
     .select('id, chat_excerpt, ai_reasoning, source_log_ids')
@@ -146,21 +146,27 @@ export async function createOrExtendEscalationCard(
   const assigneeId = cust?.assigned_agent_id ? String(cust.assigned_agent_id) : null;
   const assigneeName = cust?.assigned_agent_name ? String(cust.assigned_agent_name) : null;
 
-  const [staffPeople, ordersRes] = await Promise.all([
-    assigneeId ? people(supabase).catch(() => []) : Promise.resolve([]),
-    resolvedCustomerId
-      ? loadCustomerOpenOrdersForCopilot(supabase, resolvedCustomerId).catch(() => ({ openOrders: [], salesNames: [] }))
-      : Promise.resolve({ openOrders: [], salesNames: [] }),
-  ]);
-  const person = assigneeId ? staffPeople.find((p) => p.ids.includes(assigneeId)) : undefined;
+  const ordersRes = resolvedCustomerId
+    ? await loadCustomerOpenOrdersForCopilot(supabase, resolvedCustomerId).catch(() => ({ openOrders: [], salesNames: [] }))
+    : { openOrders: [], salesNames: [] };
+  const orderSalesName = ordersRes.salesNames[0]?.trim().toLowerCase() || '';
+  const staffPeople =
+    assigneeId || orderSalesName ? await people(supabase).catch(() => []) : [];
+  const crmPerson = assigneeId ? staffPeople.find((p) => p.ids.includes(assigneeId)) : undefined;
+  const orderPerson = !crmPerson && orderSalesName
+    ? staffPeople.find((p) => p.name.trim().toLowerCase() === orderSalesName)
+    : undefined;
+  const person = crmPerson || orderPerson;
   const assigneeIds = params.assigneeOverride?.ids.length
     ? params.assigneeOverride.ids
-    : assigneeId
-      ? (person?.ids?.length ? person.ids : [assigneeId])
-      : [];
+    : person?.ids?.length
+      ? person.ids
+      : assigneeId
+        ? [assigneeId]
+        : [];
   const resolvedAssigneeName = params.assigneeOverride?.ids.length
     ? params.assigneeOverride.name
-    : person?.name || assigneeName;
+    : person?.name || assigneeName || ordersRes.salesNames[0] || null;
 
   const payload: ChatbotEscalationPayload = {
     kind: 'chatbot_escalation',

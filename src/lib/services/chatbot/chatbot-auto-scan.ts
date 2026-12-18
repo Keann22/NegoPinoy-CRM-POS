@@ -7,7 +7,7 @@ export const CHATBOT_AUTO_SCAN_INTERVAL_SECONDS = 120;
 /** Sales reply to transferred chats hours later (median ~7.7 h, 2026-11-30), so look back a day. */
 const AUTO_SCAN_LOOKBACK_HOURS = 24;
 /** Keeps one run well inside the 60-second function limit. */
-const AUTO_SCAN_MAX_THREADS = 3;
+const AUTO_SCAN_MAX_THREADS = 5;
 /** Skipping a chat is a few quick reads, so look at many (608 unread chats a day, 2026-11-30). */
 const AUTO_SCAN_MAX_CANDIDATES = 40;
 
@@ -80,6 +80,26 @@ export async function releaseScanLease(
     .eq('scan_lease_until', leaseToken);
   if (error) {
     console.warn('[ChatbotAutoScan] lease release warning:', error.message);
+  }
+}
+
+/**
+ * Retries `acquireScanLease` for up to `maxWaitMs` so concurrent webhook bursts
+ * wait briefly instead of dropping a second customer's message at night or on Sundays.
+ */
+export async function acquireScanLeaseWithWait(
+  supabase: SupabaseClient,
+  leaseSeconds = 45,
+  maxWaitMs = 18_000,
+  pollMs = 2_500
+): Promise<string | null> {
+  const deadline = Date.now() + Math.max(0, maxWaitMs);
+  while (true) {
+    const lease = await acquireScanLease(supabase, leaseSeconds);
+    if (lease) return lease;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return null;
+    await new Promise((r) => setTimeout(r, Math.min(pollMs, remaining)));
   }
 }
 

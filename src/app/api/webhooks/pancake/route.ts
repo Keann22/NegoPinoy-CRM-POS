@@ -1,6 +1,6 @@
 import { after, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { acquireScanLease, releaseScanLease } from '@/lib/services/chatbot/chatbot-auto-scan';
+import { acquireScanLeaseWithWait, releaseScanLease } from '@/lib/services/chatbot/chatbot-auto-scan';
 import { scanTransferredInquiries } from '@/lib/services/chatbot/chatbot-burst-worker';
 import { loadChatbotSettingsAndRules } from '@/lib/services/chatbot/chatbot-settings-service';
 import {
@@ -77,10 +77,10 @@ export async function POST(req: Request) {
         try {
           const { settings } = await loadChatbotSettingsAndRules(supabase);
           if (!settings.shadowScanEnabled && !settings.autoSendEnabled) return;
-          if (settings.quietWindowSeconds > 30) return;
+          if (settings.quietWindowSeconds > 45) return;
 
           const waitMs =
-            Math.max(settings.quietWindowSeconds, 0) * 1000 +
+            Math.min(Math.max(settings.quietWindowSeconds, 0), 25) * 1000 +
             (settings.quietWindowSeconds > 0 ? 500 : 0);
           if (waitMs > 0) {
             await new Promise((r) => setTimeout(r, waitMs));
@@ -108,13 +108,21 @@ export async function POST(req: Request) {
             return;
           }
 
-          const lease = await acquireScanLease(supabase, 40);
+          const lease = await acquireScanLeaseWithWait(supabase, 45, Math.max(4_000, 35_000 - waitMs), 2_500);
           if (!lease) return;
 
           try {
+            if (latest?.id) {
+              const { data: recheck } = await supabase
+                .from('conversation_logs')
+                .select('chatbot_processed_at')
+                .eq('id', latest.id)
+                .maybeSingle();
+              if (recheck?.chatbot_processed_at) return;
+            }
             await scanTransferredInquiries(supabase, {
-              maxThreads: 2,
-              maxCandidates: 10,
+              maxThreads: 4,
+              maxCandidates: 20,
               timeBudgetMs: Math.max(8_000, 45_000 - waitMs),
               prioritizePsid: triggerPsid,
               quietGraceSeconds: 2,

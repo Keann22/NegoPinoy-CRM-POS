@@ -15,13 +15,13 @@ import { checkChatbotAnswer, countTodayCheckerAiCalls } from './chatbot-answer-c
 import {
   isNudgeAboutPending,
   parsePendingHandoff,
-  prunePendingHandoff,
-  shouldClearPendingHandoff,
 } from './chatbot-pending-handoff';
+import { prunePendingForOpenCard } from './chatbot-tier2-safety';
 import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
 import {
   botMayAnswerThread,
   classifyEscalationKind,
+  hasSensitiveOpenCard,
   logIdsToMarkWhilePaused,
   runHandBackStep,
 } from './chatbot-handback';
@@ -159,12 +159,12 @@ export async function scanTransferredInquiries(
       .maybeSingle();
 
     const rawPending = parsePendingHandoff(existingSess?.pending_handoff_json);
-    const activePending = prunePendingHandoff(rawPending, {
-      latestAgentReplyAt: cls.latestHumanReplyAt,
-    });
-    const pendingCleared = shouldClearPendingHandoff(rawPending, {
-      latestAgentReplyAt: cls.latestHumanReplyAt,
-    });
+    const { activePending, pendingCleared } = await prunePendingForOpenCard(
+      supabase,
+      psid,
+      rawPending,
+      cls.latestHumanReplyAt
+    );
 
     // Bot first (owner, 2026-12-17): an agent who stepped in and forgot to hand back gets 30 minutes.
     const { decision: handBack, humanPause, sessionPausedUntil: sessPausedUntil } = await runHandBackStep(supabase, {
@@ -226,6 +226,12 @@ export async function scanTransferredInquiries(
     }
 
     if (isManualPaused && !opts.bypassPause) {
+      await markLogsProcessed(supabase, unprocIds);
+      skippedHumanOwned++;
+      continue;
+    }
+
+    if (!opts.bypassPause && (await hasSensitiveOpenCard(supabase, psid))) {
       await markLogsProcessed(supabase, unprocIds);
       skippedHumanOwned++;
       continue;

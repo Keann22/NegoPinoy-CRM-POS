@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { classifyMetaThread, type ThreadLogRow } from './meta-thread-state';
+import { runTier2SafetySweep } from './chatbot-tier2-safety';
 import { extractOrderNumbers, extractPhones } from '@/lib/messenger-ai/card-guard-rules';
 import { findMatchingOrderForChat, type OrderMatchRow } from '@/lib/services/messenger-ai/order-match-helper';
 import { activeHandoverAlerts, findFirstHumanReplyAfter } from '@/lib/chatbot/handover-watch-clock';
@@ -274,6 +275,10 @@ export async function runHandoverWatchScan(supabase: SupabaseClient): Promise<{ 
       scanned++;
     }
   }
+
+  await runTier2SafetySweep(supabase).catch((err) => {
+    console.warn('[Tier2Safety] sweep failed:', err);
+  });
 
   return { scanned, dryRun };
 }

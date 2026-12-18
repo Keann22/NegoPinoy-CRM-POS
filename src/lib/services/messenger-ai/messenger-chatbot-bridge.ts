@@ -37,7 +37,7 @@ export async function handleChatbotCopilotHandoff(
     generated: GeneratedChatbotReply;
     transferReason: MetaTransferReason | null;
   }
-): Promise<{ outcome: ChatbotHandoffOutcome; stagedActionType?: MessengerAiActionType }> {
+): Promise<{ outcome: ChatbotHandoffOutcome; stagedActionType?: MessengerAiActionType; stagedActionId?: string }> {
   const { psid, customerMessages, chatExcerpt, attachmentUrl, generated, transferReason } = params;
   const customerLogIds = customerMessages.map((m) => m.id);
   if (customerLogIds.length === 0) return { outcome: 'none' };
@@ -78,19 +78,30 @@ export async function handleChatbotCopilotHandoff(
   if (analyzerEnabledTypes.length === 0) return { outcome: 'none' };
 
   if (!(await claimBurstLogs(supabase, customerLogIds).catch(() => false))) {
-    const recentIso = new Date(Date.now() - 10 * 60_000).toISOString();
-    const { data: recentCard } = await supabase
+    const recentIso = new Date(Date.now() - 2 * 3_600_000).toISOString();
+    const { data: recentCards } = await supabase
       .from('messenger_ai_actions')
-      .select('action_type')
+      .select('id, action_type, source_log_ids')
       .eq('psid', psid)
       .eq('status', 'pending_confirm')
       .gte('created_at', recentIso)
       .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    const recentType = recentCard?.action_type ? String(recentCard.action_type) : null;
-    if (recentType && HIGH_VISIBILITY_COPILOT_TYPES.has(recentType)) {
-      return { outcome: 'staged_via_analyzer', stagedActionType: recentType as MessengerAiActionType };
+      .limit(5);
+    const logSet = new Set(customerLogIds);
+    const matched =
+      (recentCards ?? []).find(
+        (r) =>
+          HIGH_VISIBILITY_COPILOT_TYPES.has(String(r.action_type || '')) &&
+          Array.isArray(r.source_log_ids) &&
+          r.source_log_ids.some((lid) => logSet.has(String(lid)))
+      ) ??
+      (recentCards ?? []).find((r) => HIGH_VISIBILITY_COPILOT_TYPES.has(String(r.action_type || '')));
+    if (matched?.id) {
+      return {
+        outcome: 'staged_via_analyzer',
+        stagedActionType: String(matched.action_type) as MessengerAiActionType,
+        stagedActionId: String(matched.id),
+      };
     }
     return { outcome: 'none' };
   }
@@ -168,31 +179,39 @@ export async function handleChatbotCopilotHandoff(
         recentThread: formatThreadForChecker(ctx.recentThread),
         openOrders: ctx.openOrders,
       });
-      const { error: insErr } = await supabase.from('messenger_ai_actions').insert({
-        psid,
-        customer_id: ctx.customer.id ?? params.customerId,
-        customer_name: ctx.customer.fullName ?? params.customerName,
-        order_id: null,
-        source_log_ids: customerLogIds,
-        chat_excerpt: burst.chatExcerpt,
-        attachment_url: attachmentUrl,
-        action_type: 'order_edit_items',
-        execution_mode: 'stage_confirm',
-        confidence: generated.confidence,
-        ambiguous_order: false,
-        ai_reasoning: aiReasoning,
-        summary_taglish: summaryTaglish,
-        draft_reply: generated.draftReply,
-        before_snapshot: {},
-        proposed_payload: proposedPayload,
-        open_orders_snapshot: ctx.openOrders,
-        status: 'pending_confirm',
-        assignee_ids: ctx.assigneeIds,
-        assignee_name: ctx.assigneeName,
-        ...guard,
-      });
+      const { data: insDirect, error: insErr } = await supabase
+        .from('messenger_ai_actions')
+        .insert({
+          psid,
+          customer_id: ctx.customer.id ?? params.customerId,
+          customer_name: ctx.customer.fullName ?? params.customerName,
+          order_id: null,
+          source_log_ids: customerLogIds,
+          chat_excerpt: burst.chatExcerpt,
+          attachment_url: attachmentUrl,
+          action_type: 'order_edit_items',
+          execution_mode: 'stage_confirm',
+          confidence: generated.confidence,
+          ambiguous_order: false,
+          ai_reasoning: aiReasoning,
+          summary_taglish: summaryTaglish,
+          draft_reply: generated.draftReply,
+          before_snapshot: {},
+          proposed_payload: proposedPayload,
+          open_orders_snapshot: ctx.openOrders,
+          status: 'pending_confirm',
+          assignee_ids: ctx.assigneeIds,
+          assignee_name: ctx.assigneeName,
+          ...guard,
+        })
+        .select('id')
+        .single();
       if (insErr) throw insErr;
-      return { outcome: 'staged_direct', stagedActionType: 'order_create' };
+      return {
+        outcome: 'staged_direct',
+        stagedActionType: 'order_create',
+        stagedActionId: insDirect?.id ? String(insDirect.id) : undefined,
+      };
     }
 
     // Case C: Complex CRM action or ambiguous photo -> run Copilot analyzer with Chatbot's instruction in context.
@@ -245,31 +264,39 @@ export async function handleChatbotCopilotHandoff(
       recentThread: formatThreadForChecker(ctx.recentThread),
       openOrders: ordersSnapshot,
     });
-    const { error: insErr } = await supabase.from('messenger_ai_actions').insert({
-      psid,
-      customer_id: ctx.customer.id ?? params.customerId,
-      customer_name: ctx.customer.fullName ?? params.customerName,
-      order_id: result.orderId,
-      source_log_ids: customerLogIds,
-      chat_excerpt: burst.chatExcerpt,
-      attachment_url: archivedAttachmentUrl,
-      action_type: result.actionType,
-      execution_mode: 'stage_confirm',
-      confidence: result.confidence,
-      ambiguous_order: result.ambiguousOrder,
-      ai_reasoning: result.aiReasoning,
-      summary_taglish: result.summaryTaglish,
-      draft_reply: result.draftReply ?? generated.draftReply,
-      before_snapshot: {},
-      proposed_payload: result.proposedPayload,
-      open_orders_snapshot: ordersSnapshot,
-      status: 'pending_confirm',
-      assignee_ids: ctx.assigneeIds,
-      assignee_name: ctx.assigneeName,
-      ...guard,
-    });
+    const { data: insAnalyzer, error: insErr } = await supabase
+      .from('messenger_ai_actions')
+      .insert({
+        psid,
+        customer_id: ctx.customer.id ?? params.customerId,
+        customer_name: ctx.customer.fullName ?? params.customerName,
+        order_id: result.orderId,
+        source_log_ids: customerLogIds,
+        chat_excerpt: burst.chatExcerpt,
+        attachment_url: archivedAttachmentUrl,
+        action_type: result.actionType,
+        execution_mode: 'stage_confirm',
+        confidence: result.confidence,
+        ambiguous_order: result.ambiguousOrder,
+        ai_reasoning: result.aiReasoning,
+        summary_taglish: result.summaryTaglish,
+        draft_reply: result.draftReply ?? generated.draftReply,
+        before_snapshot: {},
+        proposed_payload: result.proposedPayload,
+        open_orders_snapshot: ordersSnapshot,
+        status: 'pending_confirm',
+        assignee_ids: ctx.assigneeIds,
+        assignee_name: ctx.assigneeName,
+        ...guard,
+      })
+      .select('id')
+      .single();
     if (insErr) throw insErr;
-    return { outcome: 'staged_via_analyzer', stagedActionType: result.actionType };
+    return {
+      outcome: 'staged_via_analyzer',
+      stagedActionType: result.actionType,
+      stagedActionId: insAnalyzer?.id ? String(insAnalyzer.id) : undefined,
+    };
   } catch (err) {
     await releaseBurstLogs(supabase, customerLogIds, false).catch(() => undefined);
     throw err;

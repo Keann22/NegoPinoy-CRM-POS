@@ -18,6 +18,7 @@ import {
   pickSoftEscalationMessage,
 } from './chatbot-assurance-lines';
 import { insertBurstReplyRow, savePendingHandoffSession } from './chatbot-escalation-card';
+import { attachEscalationNoteToCopilotCard } from './chatbot-tier2-safety';
 import {
   dispatchEscalationHandoff,
   hasHighVisibilityCopilotCard,
@@ -222,28 +223,23 @@ export async function dispatchBurstReplyAndHandoff(
         sessionPaused: isManualPaused,
       })
     ) {
+      const hasCopilotCard = hasHighVisibilityCopilotCard(handoffResult);
+      if (hasCopilotCard && handoffResult.stagedActionId) {
+        await attachEscalationNoteToCopilotCard(supabase, {
+          actionId: handoffResult.stagedActionId,
+          escalationReason: hardEscalationReason || `Topic "${generated.topic}" needs sales review`,
+          pendingQuestions: generated.customerQuestions,
+        }).catch(() => false);
+      }
       await dispatchEscalationHandoff(supabase, {
-        settings,
-        psid,
-        customerId,
-        customerName,
-        replyId,
-        topic: generated.topic,
-        confidence: generated.confidence,
-        escalationReason: hardEscalationReason,
-        draftReply: generated.draftReply,
-        photoGuarded: generated.photoGuarded,
-        photoDraftReplaced: generated.photoDraftReplaced,
-        chatExcerpt: latestCustomerText,
-        attachmentUrl,
-        sourceLogIds: unprocIds,
-        lastCustomerMsgAt: cls.latestCustomerMessageAt,
-        checkHumanSinceAt,
-        classifiedLogIds,
-        copilotAlreadyStaged: hasHighVisibilityCopilotCard(handoffResult),
-        escalationKind: 'hard',
-        overrideMessage: hardMsg.text,
-        assuranceLines: hardMsg.assuranceLines,
+        settings, psid, customerId, customerName, replyId,
+        topic: generated.topic, confidence: generated.confidence,
+        escalationReason: hardEscalationReason, draftReply: generated.draftReply,
+        photoGuarded: generated.photoGuarded, photoDraftReplaced: generated.photoDraftReplaced,
+        chatExcerpt: latestCustomerText, attachmentUrl, sourceLogIds: unprocIds,
+        lastCustomerMsgAt: cls.latestCustomerMessageAt, checkHumanSinceAt, classifiedLogIds,
+        copilotAlreadyStaged: hasCopilotCard, escalationKind: 'hard',
+        overrideMessage: hardMsg.text, assuranceLines: hardMsg.assuranceLines,
       });
     }
     return { createdDraft: true };
@@ -318,28 +314,23 @@ export async function dispatchBurstReplyAndHandoff(
         sessionPaused: isManualPaused,
       })
     ) {
+      const softCopilotStaged = !checkerBlocked && hasHighVisibilityCopilotCard(handoffResult);
+      if (softCopilotStaged && handoffResult.stagedActionId) {
+        await attachEscalationNoteToCopilotCard(supabase, {
+          actionId: handoffResult.stagedActionId,
+          escalationReason: effectiveEscalationReason || `Topic "${generated.topic}" needs sales review`,
+          pendingQuestions,
+        }).catch(() => false);
+      }
       handoffMeta = await dispatchEscalationHandoff(supabase, {
-        settings,
-        psid,
-        customerId,
-        customerName,
-        replyId,
-        topic: generated.topic,
-        confidence: generated.confidence,
-        escalationReason: effectiveEscalationReason,
-        draftReply: generated.draftReply,
-        photoGuarded: generated.photoGuarded,
-        photoDraftReplaced: generated.photoDraftReplaced,
-        chatExcerpt: latestCustomerText,
-        attachmentUrl,
-        sourceLogIds: unprocIds,
-        lastCustomerMsgAt: cls.latestCustomerMessageAt,
-        checkHumanSinceAt,
-        classifiedLogIds,
-        copilotAlreadyStaged: !checkerBlocked && hasHighVisibilityCopilotCard(handoffResult),
-        escalationKind: 'soft',
-        overrideMessage: softMsg.text,
-        assuranceLines: softMsg.assuranceLines,
+        settings, psid, customerId, customerName, replyId,
+        topic: generated.topic, confidence: generated.confidence,
+        escalationReason: effectiveEscalationReason, draftReply: generated.draftReply,
+        photoGuarded: generated.photoGuarded, photoDraftReplaced: generated.photoDraftReplaced,
+        chatExcerpt: latestCustomerText, attachmentUrl, sourceLogIds: unprocIds,
+        lastCustomerMsgAt: cls.latestCustomerMessageAt, checkHumanSinceAt, classifiedLogIds,
+        copilotAlreadyStaged: softCopilotStaged, escalationKind: 'soft',
+        overrideMessage: softMsg.text, assuranceLines: softMsg.assuranceLines,
         sentDraft: softMsg.sentDraft,
         pendingItemsCount: (activePending?.items.length ?? 0) + pendingQuestions.length,
         skipHandoverWatch: Boolean(activePending && activePending.items.length > 0),

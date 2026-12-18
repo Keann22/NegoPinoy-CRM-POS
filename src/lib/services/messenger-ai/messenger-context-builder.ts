@@ -11,6 +11,7 @@ import type {
   VariantSearchResult,
 } from '@/types';
 import { findExtraCopilotOrders, loadCustomerOpenOrdersForCopilot } from './messenger-card-helpers';
+import { filterDeferredBotBursts } from './copilot-bot-defer';
 import { findPaymentCatchupBursts } from './copilot-offhours-catchup';
 import { mapLessonRow } from './messenger-learning-service';
 import { loadCustomerPhase2Context } from './messenger-phase2-context';
@@ -226,10 +227,12 @@ export async function findReadyMessageBursts(
     for (const b of catchupBursts) candidates.push({ ...b, isCatchup: true });
   }
 
+  const eligibleCandidates = await filterDeferredBotBursts(supabase, candidates).catch(() => candidates);
+
   // Priority: (0) live <2h photo bursts newest-first, (1) 2h-36h payment catch-up bursts, (2) live <2h text bursts oldest-first.
   const priorityTier = (c: { attachmentUrl: string | null; isCatchup?: boolean }) =>
     !c.isCatchup && c.attachmentUrl ? 0 : c.isCatchup ? 1 : 2;
-  candidates.sort((a, b) => {
+  eligibleCandidates.sort((a, b) => {
     const tDiff = priorityTier(a) - priorityTier(b);
     if (tDiff !== 0) return tDiff;
     if (priorityTier(a) === 1) {
@@ -241,7 +244,7 @@ export async function findReadyMessageBursts(
     return priorityTier(a) === 0 ? b.sortMs - a.sortMs : a.sortMs - b.sortMs;
   });
 
-  const readyBursts: ReadyMessageBurst[] = candidates
+  const readyBursts: ReadyMessageBurst[] = eligibleCandidates
     .slice(0, maxBursts)
     .map(({ sortMs: _omit, isCatchup: _omitCatchup, ...burst }) => burst);
 

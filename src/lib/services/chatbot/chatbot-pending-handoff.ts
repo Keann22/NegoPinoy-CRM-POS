@@ -1,6 +1,7 @@
 import type { PendingHandoff, PendingHandoffItem } from '@/types';
 
 export const PENDING_HANDOFF_TTL_MS = 12 * 3_600_000;
+export const PENDING_HANDOFF_OPEN_CARD_TTL_MS = 72 * 3_600_000;
 export const PENDING_REMINDER_INTERVAL_MS = 2 * 3_600_000;
 export const MAX_PENDING_ITEMS = 6;
 
@@ -54,16 +55,17 @@ export function parsePendingHandoff(raw: unknown): PendingHandoff | null {
  */
 export function prunePendingHandoff(
   pending: PendingHandoff | null,
-  params: { latestAgentReplyAt?: string | null; nowMs?: number } = {}
+  params: { latestAgentReplyAt?: string | null; nowMs?: number; hasOpenCard?: boolean } = {}
 ): PendingHandoff | null {
   if (!pending || pending.items.length === 0) return null;
   const nowMs = params.nowMs ?? Date.now();
+  const ttlMs = params.hasOpenCard ? PENDING_HANDOFF_OPEN_CARD_TTL_MS : PENDING_HANDOFF_TTL_MS;
   const agentReplyMs = params.latestAgentReplyAt ? Date.parse(params.latestAgentReplyAt) : NaN;
 
   const remaining = pending.items.filter((item) => {
     const passedMs = Date.parse(item.passedAt);
     if (!Number.isFinite(passedMs)) return false;
-    if (nowMs - passedMs >= PENDING_HANDOFF_TTL_MS) return false;
+    if (nowMs - passedMs >= ttlMs) return false;
     if (Number.isFinite(agentReplyMs) && agentReplyMs > passedMs) return false;
     return true;
   });
@@ -74,7 +76,7 @@ export function prunePendingHandoff(
 
 export function shouldClearPendingHandoff(
   pending: PendingHandoff | null,
-  params: { latestAgentReplyAt?: string | null; nowMs?: number } = {}
+  params: { latestAgentReplyAt?: string | null; nowMs?: number; hasOpenCard?: boolean } = {}
 ): boolean {
   return Boolean(pending && pending.items.length > 0 && prunePendingHandoff(pending, params) === null);
 }
