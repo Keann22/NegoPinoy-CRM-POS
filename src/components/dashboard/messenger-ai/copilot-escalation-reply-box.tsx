@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { Send } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
+import { FlagBotLink } from '@/components/dashboard/chatbot/FlagBotLink';
 import type { CopilotCardAudience } from '@/types';
 
 interface Props {
@@ -104,7 +105,8 @@ export function CopilotEscalationReplyBox({
         disabled={sending || disabled}
         className="w-full rounded-lg border border-input bg-background px-2.5 py-1.5 text-[11px] leading-relaxed"
       />
-      <div className="flex justify-end">
+      <div className="flex items-center justify-between gap-2">
+        <FlagBotLink detail={{ psid, customerName, chatbotReplyId, source: 'handoff_card' }} />
         <Button
           type="button"
           size="sm"

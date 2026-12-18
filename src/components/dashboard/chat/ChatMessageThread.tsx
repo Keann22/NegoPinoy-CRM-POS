@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useRef, useEffect } from 'react';
-import { Bot, User, ShieldCheck, ShoppingCart, MessageSquare, Image as ImageIcon } from 'lucide-react';
+import { Bot, User, ShieldCheck, ShoppingCart, MessageSquare, Image as ImageIcon, Flag } from 'lucide-react';
+import { openReportBotModal } from '@/lib/chatbot/open-report-bot';
 import { ChatAvatar } from './ChatSidebar';
 import { ChatAdActivityStrip } from './ChatAdActivityStrip';
 import type { ConversationLog, ChatThread, CustomerDossier, CustomerPancakeContext } from '@/types';
@@ -78,16 +79,33 @@ export function ChatMessageThread({
           </div>
         </div>
 
-        {/* Action button */}
-        {onOpenOrderDialog && (
+        {/* Action buttons */}
+        <div className="flex items-center gap-2">
           <button
-            onClick={onOpenOrderDialog}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl shadow-sm transition-all"
+            type="button"
+            onClick={() =>
+              openReportBotModal({
+                psid: thread.psid,
+                customerName: displayName,
+                source: 'live_chat',
+              })
+            }
+            className="flex items-center gap-1 px-2.5 py-1.5 border border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/10 text-xs font-medium rounded-xl transition-all"
+            title="Report a chatbot issue on this chat"
           >
-            <ShoppingCart className="w-3.5 h-3.5" />
-            <span>Create Order</span>
+            <Flag className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Flag bot</span>
           </button>
-        )}
+          {onOpenOrderDialog && (
+            <button
+              onClick={onOpenOrderDialog}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl shadow-sm transition-all"
+            >
+              <ShoppingCart className="w-3.5 h-3.5" />
+              <span>Create Order</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Ad & Post Activity Strip */}

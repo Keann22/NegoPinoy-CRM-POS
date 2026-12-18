@@ -5,6 +5,7 @@ import { Copy, Image as ImageIcon, Send } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import type { ChatFollowup, ChatFollowupAnswer, ChatFollowupStage } from '@/types/chat-followups.types';
+import { FlagBotLink } from './FlagBotLink';
 
 const REASON_LABEL: Record<ChatFollowup['reason'], string> = {
   ready: 'Was ready to order',
@@ -144,6 +145,10 @@ export function ChatFollowupCard({
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => onAnswer(f, 'not_needed')}>
           Not needed
         </Button>
+        <FlagBotLink
+          className="ml-auto self-center"
+          detail={{ psid: f.customerPsid, customerName: f.customerName, botDraftText: f.draft, source: 'followup' }}
+        />
       </div>
     </li>
   );

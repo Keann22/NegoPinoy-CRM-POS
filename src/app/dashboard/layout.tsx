@@ -49,6 +49,7 @@ import { buildDashboardNavLinks } from '@/components/dashboard/dashboard-nav-lin
 import { HideDuringTour, TourProvider } from '@/components/demo/tour-context';
 import { SpotlightTour } from '@/components/demo/spotlight-tour';
 import { DemoBanner } from '@/components/demo/demo-banner';
+import { ReportBotButton } from '@/components/dashboard/chatbot/ReportBotButton';
 
 export default function DashboardLayout({
   children,
@@ -285,6 +286,7 @@ export default function DashboardLayout({
           </Sheet>
           <div className="w-full flex-1">
           </div>
+          <ReportBotButton />
           {isDesktop === false && (
             <div className="flex items-center gap-1 md:hidden mr-2">
               <InventoryGuardianTrigger />

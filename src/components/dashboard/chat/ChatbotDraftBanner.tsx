@@ -6,6 +6,7 @@ import {
   Bot,
   Copy,
   CornerDownLeft,
+  Flag,
   PauseCircle,
   PlayCircle,
   ShoppingCart,
@@ -16,6 +17,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
 import { createOrderFromDraft } from '@/lib/chatbot/create-order-from-draft';
+import { openReportBotModal } from '@/lib/chatbot/open-report-bot';
 import { CheckerVerdictBadge } from '@/components/dashboard/chatbot/CheckerVerdictBadge';
 import type { BuyerNeedsMemory, ChatbotReply } from '@/types';
 
@@ -203,13 +205,29 @@ export function ChatbotDraftBanner({
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => void onDismiss()}
-              className="text-[11px] text-muted-foreground hover:text-foreground flex items-center gap-0.5"
-            >
-              <X className="w-3.5 h-3.5" /> Dismiss
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() =>
+                  openReportBotModal({
+                    psid,
+                    customerName: draft.customerName,
+                    chatbotReplyId: draft.id,
+                    source: 'live_chat',
+                  })
+                }
+                className="text-[11px] text-amber-700 dark:text-amber-300 hover:underline flex items-center gap-1"
+              >
+                <Flag className="w-3 h-3" /> Flag bot
+              </button>
+              <button
+                type="button"
+                onClick={() => void onDismiss()}
+                className="text-[11px] text-muted-foreground hover:text-foreground flex items-center gap-0.5"
+              >
+                <X className="w-3.5 h-3.5" /> Dismiss
+              </button>
+            </div>
           </div>
         </div>
       )}

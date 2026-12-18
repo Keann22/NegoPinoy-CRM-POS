@@ -1711,6 +1711,20 @@ How it works (built 2026-11-20):
     - **Draft-only topics + Auto-Send (Claude review, 2026-12-12):** with **Hand Off Draft-Only Topics** ON (the default), every topic still on Draft & Copy Only gets the holding reply once Master Auto-Send is ON. While all topics are draft-only (all 6 were on 2026-12-12), turning on Auto-Send would make the bot answer nothing itself: every handed-over chat gets "Sandali lang po…" and the bot pauses 12 h. The settings card warns about this, and turning on Master Auto-Send asks a second time. Set topics to Auto-Send first, or turn the hand-off switch off.
     - **One handover alert per chat:** a chat Meta handed over and the chatbot then escalated keeps two watch rows (both are checked for a reply), but the owner pop-up shows one alert per chat, and dismissing it closes both rows.
   - **Answer Checker (2026-12-18; Shadow Mode active):** Before any chatbot draft is sent, a two-layer checker verifies facts: (1) free deterministic rules (`chatbot-answer-rules.ts` — catalog/FAQ/customer prices, lay-away 20% / installment 50%+3mo / warranty 7d / official GCash numbers, unauthorized payment/order/delivery/discount promises, stopped/waiting-restock items, overdue lay-away pitch, pure hand-off warn) and (2) one short Gemini 2.5 Flash call (`chatbot-answer-checker.ts`, `thinkingBudget: 0`, `temperature: 0`, 8s timeout, skipped when Layer 1 already holds, on fact-free replies, on fixed-text paths, or past the daily cap). Starts in **Shadow** (`answer_checker_mode = 'shadow'`): labels drafts in Shadow Queue and Live Chat without changing what is sent; owners switch Off / Shadow / On on `/dashboard/simulator` with 7-day accuracy and cost tracking. When **On (`enforce`)**, a held reply becomes a **soft escalation** (holding reply to customer, draft + `"Answer checker: ..."` reason on the agent card, never auto-sent).
+  - **Reporting a bot mistake (owner, 2026-12-18: "they will just report, the easiest way possible").**
+    Sales and owners tap **Report Bot** (header) or **Flag bot** wherever the bot's words show: Live Chat,
+    a bot draft, a chatbot handoff card (reply box), and the 24-hour follow-up pop-up. Then **paste a
+    screenshot (Ctrl+V) or tap what went wrong, and Send**: a screenshot alone is enough (it is filed as
+    "Other"), the chat is optional (opened from a chat it is already picked; else recent bot chats, the
+    agent's own customers first, or search any Messenger name, Meta AI chats included). The server attaches
+    the chat (the messages up to the flagged reply, so a late report still shows what the bot answered) and
+    the bot's reply or follow-up message. Screenshots stay in the private `chatbot-report-screenshots`
+    bucket. A double tap within 3 minutes doesn't file it twice. Owners review in **Owner To-Do** (`Review
+    chatbot reports`) → `/dashboard/simulator?tab=reports` (Save as FAQ, Mark Fixed, Dismiss, PII-masked
+    **Copy Reports for AI**). **Fixed / Dismissed sends the reporter a bell** with the owner's note, and the
+    dialog shows **Your reports** (waiting / fixed), so nobody has to ask "did you see it?".
+    Since Auto-Send is off (2026-12-18), customers only see **Meta AI**: most reports for now will be Meta AI
+    answers seen in Business Suite (screenshot + "Meta AI issue").
   Full context, Meta transfer rules, and API usage status:
   `docs/handover/2026-11-28_wais_na_nanay_inquiry_chatbot_context.md`.
 

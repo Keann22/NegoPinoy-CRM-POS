@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { Bot, Lock, RefreshCw, Sparkles } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
@@ -11,10 +12,13 @@ import { ChatbotPersonaPanel } from '@/components/dashboard/chatbot/ChatbotPerso
 import { ChatbotSettingsPanel } from '@/components/dashboard/chatbot/ChatbotSettingsPanel';
 import { ChatbotShadowQueuePanel } from '@/components/dashboard/chatbot/ChatbotShadowQueuePanel';
 import { ChatbotSimulatorPanel } from '@/components/dashboard/chatbot/ChatbotSimulatorPanel';
+import { ChatbotReportsPanel } from '@/components/dashboard/chatbot/ChatbotReportsPanel';
 
-type HubTab = 'simulator' | 'shadow' | 'persona' | 'knowledge' | 'settings';
+type HubTab = 'simulator' | 'shadow' | 'reports' | 'persona' | 'knowledge' | 'settings';
 
-export default function SimulatorPage() {
+function SimulatorPageInner() {
+  const searchParams = useSearchParams();
+  const initialTabParam = searchParams.get('tab');
   const { toast } = useToast();
   const {
     data,
@@ -36,7 +40,17 @@ export default function SimulatorPage() {
     deleteVerified,
   } = useChatbotHub();
 
-  const [tab, setTab] = useState<HubTab>('simulator');
+  const [tab, setTab] = useState<HubTab>(() =>
+    initialTabParam && ['simulator', 'shadow', 'reports', 'persona', 'knowledge', 'settings'].includes(initialTabParam)
+      ? (initialTabParam as HubTab)
+      : 'simulator'
+  );
+
+  useEffect(() => {
+    if (initialTabParam && ['simulator', 'shadow', 'reports', 'persona', 'knowledge', 'settings'].includes(initialTabParam)) {
+      setTab(initialTabParam as HubTab);
+    }
+  }, [initialTabParam]);
 
   const handleScan = async () => {
     try {
@@ -117,6 +131,7 @@ export default function SimulatorPage() {
         {[
           { key: 'simulator' as const, label: 'Live Simulator' },
           { key: 'shadow' as const, label: `Shadow Queue & Accuracy (${unreviewedCount})` },
+          { key: 'reports' as const, label: 'Bot Reports' },
           { key: 'persona' as const, label: 'Wais na Nanay Persona' },
           { key: 'knowledge' as const, label: `Knowledge & FAQs (${pendingFaqs.length} pending)` },
           { key: 'settings' as const, label: 'Settings & Auto-Send' },
@@ -147,6 +162,8 @@ export default function SimulatorPage() {
           onReview={reviewReply}
         />
       )}
+
+      {tab === 'reports' && <ChatbotReportsPanel onSaveFaq={saveFaq} />}
 
       {tab === 'persona' && data && (
         <ChatbotPersonaPanel
@@ -181,5 +198,13 @@ export default function SimulatorPage() {
         />
       )}
     </div>
+  );
+}
+
+export default function SimulatorPage() {
+  return (
+    <Suspense fallback={<div className="max-w-7xl mx-auto py-4 text-xs text-muted-foreground">Loading...</div>}>
+      <SimulatorPageInner />
+    </Suspense>
   );
 }
