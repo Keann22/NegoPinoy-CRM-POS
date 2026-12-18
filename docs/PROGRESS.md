@@ -29,8 +29,6 @@ Format: `- **Task** (Agent, started YYYY-MM-DD). Files/area. Status.`
 
 - **Sales Messenger Desk** (Antigravity, started 2026-12-18). `floating-pill-stack`, `sales-messenger-desk-{pill,tabs}`, `messenger-desk.ts`, `useChatFollowups.ts`, `messenger-copilot-queries.ts`, `copilot-handoff-{fold,panel}.ts(x)`, `escalation-card-state.ts`, `chatbot-handback.ts`. Building Phase A (shared pill stack + Sales Messenger Desk) and Phase B (folded handoff cards + pending questions + hand-back guards).
 
-- **Chatbot Answer Checker** (Antigravity, started 2026-12-18). `src/lib/services/chatbot/chatbot-answer-{rules,checker}.ts`, `chatbot-burst-{worker,dispatch}.ts`, `chatbot-assurance-lines.ts`, `chatbot-escalation-card.ts`, `chatbot-settings-service.ts`, `chatbot-dashboard-service.ts`, `scripts/migrations/2026-12-19_chatbot_answer_checker.sql`, simulator/chat UI. Building two-layer answer checker (Shadow first).
-
 - **In-app CRM Help Assistant button** (Antigravity, started 2026-12-10). `src/types/help.types.ts`, `src/lib/help/`, `src/app/api/help/ask/route.ts`, `src/components/dashboard/help/`, `src/app/dashboard/layout.tsx`. Header `? Help` button opening a context- & role-aware Q&A drawer so staff/owners can ask what to do on any page.
 
 - **PDD Sync v2 review fixes** (Claude, started 2026-12-05). `src/lib/pdd-status-mapper.ts`, `src/lib/services/pdd/pdd-*`, `extensions/pdd-sync/`, PDD Prices card. Fixing stage jumps, FX overwrite, reopened reviews.
@@ -53,9 +51,6 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 3. **Customer profile and recommendations, follow-up** (phase 2 released 2e3e586; fallback retry & trigger/cron tuning done 2026-12-01):
    all 352 `heuristic-fallback` profiles upgraded to `gemini-2.5-flash` and backlog cleared; monitor what sales use (`Tama` / `Correct`).
    BUSINESS_WORKFLOW.md.
-4. **Chatbot Answer Checker** (for Antigravity, planned 2026-12-18): check each chatbot reply before it is
-   sent (rule checks + one short Gemini call), Shadow first. Plan: `docs/handover/2026-12-18_chatbot_answer_checker_plan.md`,
-   prompt: `docs/handover/2026-12-18_chatbot_answer_checker_PROMPT.md`. Not started.
 
 ## Waiting on the owners
 
@@ -105,6 +100,8 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 ## Done recently
 
 Newer first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
+
+- **2026-12-18** Chatbot Answer Checker (Antigravity, `60ed103`): applied `scripts/migrations/2026-12-19_chatbot_answer_checker.sql` live (`answer_checker_mode = 'shadow'`, `answer_checker_daily_cap = 300`); built Layer 1 pure rules (`chatbot-answer-rules.ts`), Layer 2 Gemini 2.5 Flash checker (`chatbot-answer-checker.ts`, `thinkingBudget: 0`, 8s timeout), burst-worker wiring (`chatbot-burst-worker.ts`, `chatbot-burst-dispatch.ts` soft-escalation hold when `enforce`), and `/dashboard/simulator` + Live Chat UI badges & 7-day cost/accuracy stats. 94-row live `chatbot_replies` replay (`chatbot-checker-replay.ts`): raw fact catch rate 9/16 (56.3%; effective text-verifiable ~9/11 = 81.8%), false holds 10/77 (13.0%; ~4/77 = 5.2% excluding 8-item save-slice & outdated-price catches), `fix` on OK drafts 1/77 (1.3%), 0 AI errors, avg 1,825 in / 18 out tokens/check (est. ₱0.034/check). Verified `chatbot-answer-rules`, `chatbot-soft-handover`, `chatbot-escalation-handoff`, `chatbot-handback`, `chatbot-copilot-handoff`, `chatbot-photo-accuracy`, `npm run typecheck`, and `npm run check:lines`.
 
 - **2026-12-18** Staff display-name sync & Jan Marie Madrigal unification (Antigravity, uncommitted): applied `scripts/migrations/2026-12-18_sync_staff_display_name.sql` live (`public.sync_staff_display_name` RPC, `service_role`-only) and unified all live operational records for Jan Marie (`88595c11-f764-497e-a3b6-08e4254781f6`) from `"Jan Marie Sabado"` to `"Jan Marie Madrigal"` (`2,243` orders, `11,945` customers, `3,579` notifications including `102` missed unread alerts since Dec 14, `72`+`218`+`69`+`4`+`67` `staff_tasks` fields, `471` `messenger_ai_actions`, `92` `thread_participants`, `66` `payment_discrepancies`, `45` `chat_handover_watch`, and `4` `meta_agent_aliases` + added `jan marie madrigal` / `jan marie sabado` aliases); added `resolveCanonicalTaskAssigneeName` in `task-people.ts` + wired into `listAllTasks` (`staff-task-service.ts`) so owner task views group by user ID; added `staff-name-sync.ts`, `POST /api/profile/name`, and wired `/dashboard/settings` (`settings/page.tsx`) with duplicate-name protection, atomic auth+DB sync, session refresh, and owner bell notification on non-owner renames. Verified `npx tsx scripts/tests/staff-name-sync.test.ts`, `npm run check:lines` (0 offenders), `npm run typecheck` (0 errors), `npm run build` (exit 0), and live SQL checks (0 remaining `"Jan Marie Sabado"` rows).
 
