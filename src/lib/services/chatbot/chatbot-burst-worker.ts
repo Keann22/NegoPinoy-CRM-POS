@@ -8,14 +8,10 @@ import { retrieveChatbotContext } from './chatbot-retrieval-service';
 import {
   enrichEmptyCustomerFields,
   markLogsProcessed,
-  maybeDispatchAutoReply,
   persistHumanTakeoverPause,
 } from './chatbot-auto-dispatch';
-import {
-  dispatchEscalationHandoff,
-  hasHighVisibilityCopilotCard,
-  shouldTriggerEscalationHandoff,
-} from './chatbot-escalation-handoff';
+import { dispatchBurstReplyAndHandoff } from './chatbot-burst-dispatch';
+import { parsePendingHandoff, prunePendingHandoff, shouldClearPendingHandoff } from './chatbot-pending-handoff';
 import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
 import { botMayAnswerThread, logIdsToMarkWhilePaused, runHandBackStep } from './chatbot-handback';
 import {
@@ -24,14 +20,12 @@ import {
   maybeAppendSignedShopLink,
   tryVerifyShopOrderOnBypassedThread,
 } from './chatbot-shop-verifier';
-import { handleChatbotCopilotHandoff } from '@/lib/services/messenger-ai/messenger-chatbot-bridge';
 import {
   chatContextForSearch,
   classifyMetaThread,
   computeActiveHumanPause,
   earlierTranscriptText,
   isMetaSystemOrNoise,
-  isStickerImageUrl,
   pickRecentCustomerImageUrl,
   pickUnansweredCustomerLogs,
   isTransferTriggerMessage,
@@ -151,6 +145,14 @@ export async function scanTransferredInquiries(
       .eq('psid', psid)
       .maybeSingle();
 
+    const rawPending = parsePendingHandoff(existingSess?.pending_handoff_json);
+    const activePending = prunePendingHandoff(rawPending, {
+      latestAgentReplyAt: cls.latestHumanReplyAt,
+    });
+    const pendingCleared = shouldClearPendingHandoff(rawPending, {
+      latestAgentReplyAt: cls.latestHumanReplyAt,
+    });
+
     // Bot first (owner, 2026-12-17): an agent who stepped in and forgot to hand back gets 30 minutes.
     const { decision: handBack, humanPause, sessionPausedUntil: sessPausedUntil } = await runHandBackStep(supabase, {
       psid,
@@ -203,6 +205,7 @@ export async function scanTransferredInquiries(
         existingPausedUntil: existingSess?.paused_until,
         existingPausedReason: typeof existingSess?.paused_reason === 'string' ? existingSess.paused_reason : null,
         targetPauseIso: humanPause.pauseUntilIso,
+        clearPending: pendingCleared,
       });
       await markLogsProcessed(supabase, logIdsToMarkWhilePaused(unprocLogs, handBack));
       skippedHumanOwned++;
@@ -283,6 +286,7 @@ export async function scanTransferredInquiries(
         latestCustomerText,
         attachmentUrl,
         pendingShopOrderSummary,
+        pendingHandoff: activePending,
       });
       generated.draftReply = maybeAppendSignedShopLink(generated.draftReply, {
         settings,
@@ -304,6 +308,7 @@ export async function scanTransferredInquiries(
         assigned_agent_name: cls.assignedAgentName,
         buyer_needs_json: generated.buyerNeeds,
         order_draft_json: generated.orderDraft,
+        ...(pendingCleared ? { pending_handoff_json: null } : {}),
         last_customer_msg_at: cls.latestCustomerMessageAt,
         last_bot_draft_at: nowIso,
         updated_at: nowIso,
@@ -319,115 +324,25 @@ export async function scanTransferredInquiries(
         logsChron.find((l) => l.customer_name && !l.customer_name.startsWith('Customer-'))?.customer_name ||
         null;
 
-      const { data: insertedReply, error: insErr } = await supabase
-        .from('chatbot_replies')
-        .insert({
-          psid,
-          customer_id: ctx.customer?.id ?? null,
-          customer_name: custName,
-          source_log_ids: unprocIds,
-          meta_transfer_reason: cls.transferReason,
-          assigned_agent_name: cls.assignedAgentName,
-          customer_message_excerpt: latestCustomerText.slice(0, 600),
-          attachment_url: attachmentUrl,
-          topic: generated.topic,
-          confidence: generated.confidence,
-          should_escalate: generated.shouldEscalate,
-          escalation_reason: generated.escalationReason,
-          ai_reasoning: generated.aiReasoning,
-          draft_reply: generated.draftReply,
-          matched_products_json: ctx.matchedProducts.slice(0, 8),
-          matched_faqs_json: ctx.matchedFaqs,
-          recommended_picks_json: generated.recommendedPicks,
-          buyer_needs_snapshot: generated.buyerNeeds,
-          order_draft_json: generated.orderDraft,
-          status: generated.shouldEscalate ? 'escalated' : 'draft',
-        })
-        .select('*')
-        .single();
-      if (insErr) throw insErr;
-
-      draftsCreated++;
-      await markLogsProcessed(supabase, unprocIds);
-      const handoffResult: Awaited<ReturnType<typeof handleChatbotCopilotHandoff>> = await handleChatbotCopilotHandoff(supabase, {
+      const dispatchRes = await dispatchBurstReplyAndHandoff(supabase, {
         psid,
         customerId: ctx.customer?.id ?? null,
         customerName: custName,
-        customerMessages: customerLines.map((l) => {
-          const rawImg = l.metadata?.image_url ? String(l.metadata.image_url) : null;
-          return {
-            id: l.id,
-            text: String(l.message_text || ''),
-            createdAt: l.created_at,
-            imageUrl: rawImg && !isStickerImageUrl(rawImg) ? rawImg : null,
-          };
-        }),
-        chatExcerpt: latestCustomerText,
+        unprocIds,
+        customerLines,
+        logsChron,
+        latestCustomerText,
         attachmentUrl,
+        cls,
+        settings,
+        ruleMap,
+        isManualPaused,
         generated,
-        transferReason: cls.transferReason,
-      }).catch((handoffErr) => {
-        console.warn('[ChatbotHandoff] skipped:', handoffErr);
-        return { outcome: 'none' as const };
+        activePending,
+        ctx,
       });
-
-      const rule = ruleMap.get(generated.topic);
-      const ruleMode = rule?.mode ?? 'draft_only';
-      const ruleMinConf = rule?.minConfidence ?? 0.85;
-      const canNormalAutoReply =
-        settings.autoSendEnabled &&
-        ruleMode === 'auto_send' &&
-        !generated.shouldEscalate &&
-        generated.confidence >= ruleMinConf &&
-        !isManualPaused;
-
-      if (canNormalAutoReply) {
-        await maybeDispatchAutoReply(supabase, {
-          settings,
-          ruleMode,
-          ruleMinConfidence: ruleMinConf,
-          confidence: generated.confidence,
-          shouldEscalate: generated.shouldEscalate,
-          sessionPaused: isManualPaused,
-          lastCustomerMsgAt: cls.latestCustomerMessageAt,
-          checkHumanSinceAt: logsChron[logsChron.length - 1]?.created_at ?? cls.latestCustomerMessageAt,
-          classifiedLogIds: logsChron.map((l) => l.id),
-          psid,
-          customerName: custName,
-          replyId: String(insertedReply.id),
-          text: generated.draftReply,
-        });
-      } else if (
-        shouldTriggerEscalationHandoff({
-          settings,
-          ruleMode,
-          ruleMinConfidence: ruleMinConf,
-          confidence: generated.confidence,
-          shouldEscalate: generated.shouldEscalate,
-          sessionPaused: isManualPaused,
-        })
-      ) {
-        await dispatchEscalationHandoff(supabase, {
-          settings,
-          psid,
-          customerId: ctx.customer?.id ?? null,
-          customerName: custName,
-          replyId: String(insertedReply.id),
-          topic: generated.topic,
-          confidence: generated.confidence,
-          escalationReason: generated.escalationReason,
-          draftReply: generated.draftReply,
-          photoGuarded: generated.photoGuarded,
-          photoDraftReplaced: generated.photoDraftReplaced,
-          chatExcerpt: latestCustomerText,
-          attachmentUrl,
-          sourceLogIds: unprocIds,
-          lastCustomerMsgAt: cls.latestCustomerMessageAt,
-          checkHumanSinceAt: logsChron[logsChron.length - 1]?.created_at ?? cls.latestCustomerMessageAt,
-          classifiedLogIds: logsChron.map((l) => l.id),
-          copilotAlreadyStaged: hasHighVisibilityCopilotCard(handoffResult),
-        });
-      }
+      if (dispatchRes.createdDraft) draftsCreated++;
+      await markLogsProcessed(supabase, unprocIds);
     } catch (err) {
       if (err instanceof ChatbotError && err.status === 402) {
         creditError = err.message;

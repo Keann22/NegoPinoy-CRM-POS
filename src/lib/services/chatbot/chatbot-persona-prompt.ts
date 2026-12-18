@@ -4,9 +4,11 @@ import type {
   ChatbotTopic,
   MetaTransferReason,
   OrderIntakeDraft,
+  PendingHandoff,
 } from '@/types';
 import { phtToday } from '@/lib/shipping/ship-hold-rules';
 import { filterActiveLifeClues, formatLifeClueForPrompt } from './chatbot-life-notes';
+import { formatPendingBlockForPrompt } from './chatbot-pending-handoff';
 import type { RetrievedChatbotContext } from './chatbot-retrieval-service';
 
 export interface PromptInput {
@@ -20,6 +22,7 @@ export interface PromptInput {
   latestCustomerText: string;
   hasImage: boolean;
   pendingShopOrderSummary?: string | null;
+  pendingHandoff?: PendingHandoff | null;
 }
 
 export function buildChatbotPrompt(input: PromptInput): string {
@@ -135,6 +138,17 @@ ${sessionLifeNotesText ? `- Session Life Notes: ${noHonorific(sessionLifeNotesTe
 - If customer asks about a SPECIFIC item/price: answer the price/range FIRST, then ask 1 helpful probing question to help pick the best size/variant (skip what is already known!).
 - If customer asks an OPEN/VAGUE need ("ano magandang kaldero?", "ano pwede sa carinderya?"): if key clues (use case, household size, stove type, or budget) are still missing, ask 1-${settings.maxQuestionsPerTurn} short probing questions FIRST; once enough clues are known, give 2-3 curated picks labeled Best Fit / Wais Budget / Upgrade with honest pros & cons!`;
 
+  const pendingBlockText = formatPendingBlockForPrompt(input.pendingHandoff ?? null);
+  const pendingSection = pendingBlockText
+    ? `\n\n=== PENDING WITH THE SALES TEAM ===
+These question(s) from this customer were already passed to our sales team and are still waiting for an agent reply:
+${pendingBlockText}
+RULES WHILE PENDING:
+- DO NOT try to answer or guess those pending question(s) yourself, and DO NOT ask the customer about them again.
+- Answer any OTHER new questions the customer asks as usual (our code will remind them about the pending item if needed).
+- Set "about_pending": true ONLY if NEW CUSTOMER MESSAGES only nudge/follow up about the pending item(s) (e.g. "update po?", "nandyan na ba si sales?", "may sagot na ba?", "hello??") without asking a new answerable question; otherwise set "about_pending": false.`
+    : '';
+
   return `You are "${settings.personaName}"'s Buying Assistant on Facebook Messenger (default honorific: "${settings.defaultHonorific}"; see rule 6 before using Ma'am, Sir, Ate or Kuya).
 Today (PHT): ${todayPht}
 Meta Transfer Context: ${transferReason ? `Meta AI transferred this chat (${transferReason}). Read EARLIER CONVERSATION carefully so you NEVER re-ask details the customer already gave!` : 'Direct inquiry'}
@@ -242,7 +256,7 @@ ${
 ${pastAnswersBlock}
 
 === RETRIEVED CATALOG PRODUCTS (VARIANTS) ===
-${productsBlock}
+${productsBlock}${pendingSection}
 
 === EARLIER CONVERSATION (already handled; oldest -> newest) ===
 ${input.transcriptText || '(none)'}
@@ -259,6 +273,7 @@ Return ONLY valid JSON:
   "photo_match_verified": true/false/null,
   "ai_reasoning": "1-2 sentences explaining why you chose this topic, tone, and recommendation",
   "customer_questions": ["every question, request or worry in NEW CUSTOMER MESSAGES, in order"],
+  "about_pending": false,
   "draft_reply": "Warm, concise Taglish Messenger reply (2-5 lines, easy to read on mobile)",
   "buyer_needs_update": {
     "useCase": "home|negosyo|gift|null",

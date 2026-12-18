@@ -144,7 +144,8 @@ export function ChatbotShadowQueuePanel({
                     <div>
                       <div className="font-bold text-sm">{r.customerName || `PSID-${r.psid.slice(-4)}`}</div>
                       <div className="text-[10px] text-muted-foreground">
-                        {new Date(r.createdAt).toLocaleString()} {r.assignedAgentName ? `• Assigned: ${r.assignedAgentName}` : ''}
+                        {new Date(r.createdAt).toLocaleString('en-PH', { timeZone: 'Asia/Manila' })} PHT{' '}
+                        {r.assignedAgentName ? `• Assigned: ${r.assignedAgentName}` : ''}
                       </div>
                     </div>
                     <div className="flex flex-wrap gap-1">
@@ -158,6 +159,21 @@ export function ChatbotShadowQueuePanel({
                       {r.shouldEscalate && (
                         <Badge variant="destructive" className="text-[10px] gap-1">
                           <AlertTriangle className="w-3 h-3" /> Escalate
+                        </Badge>
+                      )}
+                      {r.handoffMeta?.escalationKind === 'soft' && (
+                        <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-700 dark:text-amber-300">
+                          Soft handoff
+                        </Badge>
+                      )}
+                      {r.handoffMeta?.escalationKind === 'hard' && (
+                        <Badge variant="destructive" className="text-[10px]">
+                          Hard handoff
+                        </Badge>
+                      )}
+                      {r.handoffMeta?.silentNudge && (
+                        <Badge variant="outline" className="text-[10px] text-muted-foreground">
+                          Silent nudge
                         </Badge>
                       )}
                       {r.handoffSentAt && (

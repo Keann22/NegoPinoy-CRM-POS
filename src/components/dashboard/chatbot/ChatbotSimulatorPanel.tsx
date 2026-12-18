@@ -23,6 +23,7 @@ import type {
   ChatbotSimulationResult,
   MetaTransferReason,
   OrderIntakeDraft,
+  PendingHandoff,
 } from '@/types';
 
 interface CustomerSearchOption {
@@ -56,6 +57,7 @@ export function ChatbotSimulatorPanel({ onSaveFaq }: Props) {
 
   const [sessionNeeds, setSessionNeeds] = useState<BuyerNeedsMemory>({});
   const [sessionOrderDraft, setSessionOrderDraft] = useState<OrderIntakeDraft | null>(null);
+  const [sessionPendingHandoff, setSessionPendingHandoff] = useState<PendingHandoff | null>(null);
   const [latestResult, setLatestResult] = useState<ChatbotSimulationResult | null>(null);
 
   const [customerQuery, setCustomerQuery] = useState('');
@@ -90,6 +92,7 @@ export function ChatbotSimulatorPanel({ onSaveFaq }: Props) {
     setTurns([]);
     setSessionNeeds({});
     setSessionOrderDraft(null);
+    setSessionPendingHandoff(null);
     setLatestResult(null);
     setImageDataUri(null);
   };
@@ -117,6 +120,7 @@ export function ChatbotSimulatorPanel({ onSaveFaq }: Props) {
           history: nextHistory,
           sessionNeeds,
           sessionOrderDraft,
+          sessionPendingHandoff,
           customerId: selectedCustomer?.id || null,
           simulateTransferReason: transferReason || null,
         }),
@@ -127,6 +131,7 @@ export function ChatbotSimulatorPanel({ onSaveFaq }: Props) {
       setLatestResult(sim);
       setSessionNeeds(sim.buyerNeeds || {});
       setSessionOrderDraft(sim.orderDraft ?? null);
+      setSessionPendingHandoff(sim.pendingHandoff ?? null);
       setTurns((prev) => [...prev, { role: 'bot', text: sim.draftReply, meta: sim }]);
     } catch (err) {
       toast({
@@ -256,13 +261,34 @@ export function ChatbotSimulatorPanel({ onSaveFaq }: Props) {
                       : 'bg-muted/70 border border-border text-foreground rounded-tl-none'
                   }`}
                 >
-                  {t.text}
+                  {t.meta?.silentNudge ? (
+                    <span className="italic text-muted-foreground">
+                      [No message sent — already reassured about pending question]
+                    </span>
+                  ) : (
+                    t.text
+                  )}
                 </div>
                 {t.role === 'bot' && t.meta && (
                   <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
                     <Badge variant="outline">{t.meta.topic}</Badge>
                     <Badge variant="secondary">{Math.round(t.meta.confidence * 100)}% conf</Badge>
-                    {t.meta.shouldEscalate && (
+                    {t.meta.escalationKind === 'soft' && (
+                      <Badge variant="outline" className="border-amber-500/40 text-amber-700 dark:text-amber-300">
+                        Soft handoff
+                      </Badge>
+                    )}
+                    {t.meta.escalationKind === 'hard' && (
+                      <Badge variant="destructive" className="gap-1">
+                        <AlertTriangle className="w-3 h-3" /> Hard handoff
+                      </Badge>
+                    )}
+                    {t.meta.silentNudge && (
+                      <Badge variant="outline" className="text-muted-foreground">
+                        Silent nudge
+                      </Badge>
+                    )}
+                    {!t.meta.escalationKind && t.meta.shouldEscalate && (
                       <Badge variant="destructive" className="gap-1">
                         <AlertTriangle className="w-3 h-3" /> Escalate
                       </Badge>
@@ -324,7 +350,12 @@ export function ChatbotSimulatorPanel({ onSaveFaq }: Props) {
         </div>
       </Card>
 
-      <ChatbotBrainInspector latestResult={latestResult} sessionNeeds={sessionNeeds} sessionOrderDraft={sessionOrderDraft} />
+      <ChatbotBrainInspector
+        latestResult={latestResult}
+        sessionNeeds={sessionNeeds}
+        sessionOrderDraft={sessionOrderDraft}
+        sessionPendingHandoff={sessionPendingHandoff}
+      />
     </div>
   );
 }

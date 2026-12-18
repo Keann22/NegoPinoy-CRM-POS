@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { CopilotHandoffIntent, EscalationKind, MetaTransferReason } from '@/types';
 import type { MetaThreadClassification } from './meta-thread-state';
 
 /**
@@ -11,9 +12,12 @@ export const HANDBACK_FALLBACK_MINUTES = 30;
 const AGENT_KEEPS_PREFIX = 'Agent keeps chat';
 
 /** Copilot cards about money, damage or cancelling: an agent must finish these, never a timer. */
-const SENSITIVE_CARD_TYPES = ['damage_or_complaint', 'order_cancel', 'payment_proof'];
+export const SENSITIVE_CARD_TYPES = ['damage_or_complaint', 'order_cancel', 'payment_proof'] as const;
+const SENSITIVE_CARD_TYPE_SET = new Set<string>(SENSITIVE_CARD_TYPES);
 const SENSITIVE_REASON_RE =
-  /complain|damage|broken|sira|basag|refund|dispute|angry|galit|frustrat|community standards|payment (?:proof|verification|dispute|completed)|gcash|receipt|resibo|cancel/i;
+  /complain|reklamo|damage|broken|defective|leaking|cracked|sira|basag|refund|dispute|angry|galit|bwisit|frustrat|irate|scam|budol|dti|community standards|payment (?:proof|verification|dispute|completed|screenshot)|gcash|receipt|resibo|cancel/i;
+const HARD_CUSTOMER_FOLLOWUP_RE =
+  /\b(bwisit|peste|scam|budol|walang kwenta|irereport|ire-report|dti|pa-?cancel|i-?cancel ko na|cancel ko na|cancel my order|refund ko|ibabalik ko|basag (?:yung|ang) dumating|sira (?:yung|ang) dumating|galit na ako)\b/i;
 
 export function formatHandBackReason(kind: 'agent' | 'fallback', nowIso: string, callerName?: string): string {
   if (kind === 'agent') return `Handed back to bot at ${nowIso} by ${callerName || 'staff'}`.slice(0, 200);
@@ -28,8 +32,42 @@ export function isAgentKeepsReason(reason: string | null | undefined): boolean {
   return Boolean(reason && reason.startsWith(AGENT_KEEPS_PREFIX));
 }
 
+export function isSensitiveCardType(actionType: string | null | undefined): boolean {
+  return Boolean(actionType && SENSITIVE_CARD_TYPE_SET.has(actionType));
+}
+
 export function isSensitiveEscalationReason(reason: string | null | undefined): boolean {
   return Boolean(reason && SENSITIVE_REASON_RE.test(reason));
+}
+
+const HARD_HANDOFF_INTENT_MAP: Partial<Record<CopilotHandoffIntent, string>> = {
+  damage_complaint: 'damage_or_complaint',
+  order_cancel: 'order_cancel',
+  payment_proof: 'payment_proof',
+};
+
+/**
+ * Deterministic hard vs soft escalation classifier (no AI).
+ * Hard: complaints, damage, refunds, payment disputes/receipts, cancellations, angry customers,
+ * Community Standards transfers, or sensitive Copilot cards staged in the same scan.
+ * Soft: everything else (unknown spec, product not found, unclear photo, draft-only topic).
+ */
+export function classifyEscalationKind(params: {
+  escalationReason?: string | null;
+  transferReason?: MetaTransferReason | null;
+  stagedActionType?: string | null;
+  copilotHandoffIntent?: CopilotHandoffIntent | null;
+  customerText?: string | null;
+}): EscalationKind {
+  if (params.transferReason === 'community_standards' || params.transferReason === 'payment_completed') {
+    return 'hard';
+  }
+  if (isSensitiveCardType(params.stagedActionType)) return 'hard';
+  const mappedIntent = params.copilotHandoffIntent ? HARD_HANDOFF_INTENT_MAP[params.copilotHandoffIntent] : undefined;
+  if (isSensitiveCardType(mappedIntent)) return 'hard';
+  if (isSensitiveEscalationReason(params.escalationReason)) return 'hard';
+  if (params.customerText && HARD_CUSTOMER_FOLLOWUP_RE.test(params.customerText)) return 'hard';
+  return 'soft';
 }
 
 /** The first customer message after the agent's last message: how long the customer has waited. */
@@ -142,7 +180,7 @@ export async function hasSensitiveOpenCard(supabase: SupabaseClient, psid: strin
     .limit(20);
   return (data ?? []).some((row) => {
     const type = String(row.action_type || '');
-    if (SENSITIVE_CARD_TYPES.includes(type)) return true;
+    if (isSensitiveCardType(type)) return true;
     return type === 'chatbot_escalation' && isSensitiveEscalationReason(String(row.ai_reasoning || ''));
   });
 }
@@ -174,6 +212,7 @@ export async function takeChatBackForBot(supabase: SupabaseClient, psid: string)
     psid,
     paused_until: null,
     paused_reason: formatHandBackReason('fallback', nowIso),
+    pending_handoff_json: null,
     updated_at: nowIso,
   });
   await closeOpenEscalationCards(
@@ -200,6 +239,7 @@ export async function applyAgentHandBackChoice(
       bot_paused: false,
       paused_until: null,
       paused_reason: formatHandBackReason('agent', nowIso, params.caller.name),
+      pending_handoff_json: null,
       updated_at: nowIso,
     });
     await closeOpenEscalationCards(supabase, params.psid, 'Handled outside Copilot: Bot can continue', params.caller);
@@ -209,6 +249,7 @@ export async function applyAgentHandBackChoice(
     psid: params.psid,
     paused_until: new Date(nowMs + Math.max(1, params.humanPauseHours) * 3_600_000).toISOString(),
     paused_reason: formatAgentKeepsReason(params.caller.name),
+    pending_handoff_json: null,
     updated_at: nowIso,
   });
   await closeOpenEscalationCards(supabase, params.psid, 'Handled outside Copilot: Agent keeps the chat', params.caller);

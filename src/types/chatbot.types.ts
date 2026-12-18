@@ -8,6 +8,21 @@ export type ChatbotTopic =
   | 'order_intake'
   | 'general_greeting';
 
+export type EscalationKind = 'hard' | 'soft';
+
+export interface PendingHandoffItem {
+  question: string;
+  reason: string;
+  passedAt: string;
+}
+
+export interface PendingHandoff {
+  items: PendingHandoffItem[];
+  cardId: string | null;
+  holdingSentAt: string | null;
+  reassuredAt: string | null;
+}
+
 export type ChatbotMode = 'draft_only' | 'auto_send';
 export type ProbingStyle = 'smart_hybrid' | 'probe_first' | 'direct_recommend';
 
@@ -210,6 +225,7 @@ export interface ChatbotSession {
   pausedReason: string | null;
   buyerNeeds: BuyerNeedsMemory;
   orderDraft: OrderIntakeDraft | null;
+  pendingHandoff?: PendingHandoff | null;
   lastCustomerMsgAt: string | null;
   lastBotDraftAt: string | null;
   updatedAt: string;
@@ -223,6 +239,11 @@ export interface ChatbotHandoffMeta {
   handoverWatchRecorded?: boolean;
   telegramSent?: boolean;
   pausedUntil?: string | null;
+  escalationKind?: EscalationKind | null;
+  assuranceLines?: string[];
+  pendingItemsCount?: number;
+  silentNudge?: boolean;
+  sentDraft?: boolean;
   error?: string | null;
 }
 
@@ -327,4 +348,10 @@ export interface ChatbotSimulationResult {
   customerSummary: string | null;
   hasOverdueLayaway: boolean;
   detectedLifeNotes?: CustomerLifeClue[];
+  customerQuestions?: string[];
+  aboutPending?: boolean;
+  escalationKind?: EscalationKind | null;
+  pendingHandoff?: PendingHandoff | null;
+  assuranceLines?: string[];
+  silentNudge?: boolean;
 }

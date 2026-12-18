@@ -17,6 +17,7 @@ export async function persistHumanTakeoverPause(
     existingPausedUntil: unknown;
     existingPausedReason?: string | null;
     targetPauseIso: string;
+    clearPending?: boolean;
   }
 ): Promise<void> {
   const existingPauseMs = params.existingPausedUntil ? Date.parse(String(params.existingPausedUntil)) : NaN;
@@ -33,6 +34,7 @@ export async function persistHumanTakeoverPause(
     assigned_agent_name: params.assignedAgentName,
     paused_until: effectivePauseIso,
     paused_reason: keepsChat ? params.existingPausedReason : 'Human agent replied',
+    ...(params.clearPending ? { pending_handoff_json: null } : {}),
     updated_at: new Date().toISOString(),
   });
 }

@@ -549,6 +549,12 @@ Courier returns in practice (owner, 2026-11-03):
   customer, waiting for reply"**; the question comes back **after 4 hours**,
   and the case shows how long it has waited. After **3 days** with no answer,
   the **owners decide** resend or cancel.
+- **Send back to SA on escalated RTS pop-ups (2026-12-14):** On 3+ day
+  escalated RTS pop-up cards, owners can tap **Send back to SA** to assign a
+  tracked follow-up task (due today) to the order's agent. While that SA task is
+  open (up to 3 days), the card clears from the owner's RTS pop-up while Sales
+  continues to see both the task and the RTS pop-up; if marked as a problem or
+  left open past 3 days, it re-escalates to the owners.
 - Sales can answer from the pop-up **or from the Returns page** (same buttons).
 - **Log returned parcel asks "Who sent it back?"** (owner, 2026-11-05). Found on
   return #7: a leaking jar the **customer** sent back was logged as a courier
@@ -677,6 +683,7 @@ Owner decisions:
   - **BPI:** `3905842246`
   - **BDO:** `012900000463`
   Masked last-4 digits (`•••• 9554`, `•••• 2128`, `•••• 2246`, `•••• 0463`) count as valid when consistent with the channel, and cross-channel transfers (e.g. GCash → BPI/BDO) match the bank account. Screenshots showing another number/account, no receiver digits, or a digital receipt logged under `Cash` are flagged in the Payments Log, Owner To-Do, and Owner bell.
+- **Payment method follows the receiving account (updated 2026-12-17):** `payment_method` and Payments Log buckets follow **where the money landed**, not the sender's app/bank — e.g. a BDO/BPI InstaPay receipt sent **TO** `G-Xchange, Inc. / GCash` (`0917 186 9554` / `0923 290 2128`) is `GCash` (and lands in `GCash w/ Ref` even with a `BN-2026…` ref), while GCash sent **TO** `BDO ·0463` or `BPI ·2246` is `Bank Transfer` (`Bank / Maya / Other`). Preview OCR in Log Payment, background `checkReceiver()` on `Pending` rows, and Messenger AI Copilot auto-align `payment_method` when an official account number/last-4 matches (`methodForMatchedAccount`), and owners can change any editable payment's method via `⋯ → Change method to…` on Payments Log.
 - **Hidden or partial numbers, and owners accepting a proof (owner, 2026-12-04).** Proofs often hide
   our number or show only part of it (an HKD remittance with "Receiving account 917*****54",
   which Tesseract read as "7**kkk 54"), or none at all (an RIA cash-pickup slip with just a PIN).
@@ -1798,9 +1805,18 @@ How it works (built 2026-12-01):
   back once a customer message has waited **30 minutes** after the agent's last reply with no answer
   (owner: 12 hours was too long for a bot-first setup), and closes the card. Not on chats with an
   open complaint, refund, cancel or payment card, or a chat Meta never handed to us. A card the agent
-  replied on but never answered closes after 12 hours. Still not built: while a question waits for
-  the agent, the bot doesn't yet answer the customer's other questions (it stays quiet in that chat
-  until the agent replies, or up to 12 hours), and it doesn't yet tell the customer what it passed on.
+  replied on but never answered closes after 12 hours.
+- **Soft handover while a question waits (built 2026-12-18; Shadow Mode active).** Unknown
+  specs, unfound items, unclear photos, and draft-only topics are **soft** escalations: the bot
+  does **not** pause the session, keeps answering other questions it knows, sends its draft +
+  hand-off line on `auto_send` topics (or the holding message once per pending set on draft-only),
+  tracks pending questions on `chatbot_sessions.pending_handoff_json` (cleared on real agent reply,
+  hand-back, or 24h), gives one reassurance per nudge set then stays silent, and appends
+  code-built assurance lines for soft escalations and Copilot staged actions (never "done /
+  confirmed / payment received"). Complaints, damage, refunds, payment proofs/disputes,
+  cancellations, angry customers, and Community Standards transfers stay **hard** escalations
+  (pause + holding reply + card). Still open for the owner: which topics may switch from
+  `draft_only` to `auto_send`, and final approval of the Taglish assurance/reassurance wording.
 - **Copilot Queue Is Not Graded:** `/dashboard/approval-queue` and AI Checks are strictly time-savers and AI training tools — sales are **never** graded on clicking `✓ Tama / ✎ Edit / ✗ Mali` so they never rubber-stamp live orders or corrupt AI accuracy. Owners can use **Clear Stale (> 24h)** to clear untouched dry-run cards cleanly without affecting accuracy or mistake lessons.
 - **Owner-Only Silent Baseline (Reports → Sales Scorecard, `GET /api/reports/sales-performance`):** Hidden from Sales & Inventory (`403`) during the 2–4 week calibration baseline before exposing self-service metrics or adjusting incentives. Tracks:
   1. **Volume & Current Incentive Reference:** shipped sales (`salesAmount()` excl. SF), AOV, Big Items (`₱1,600+` excl. Gold/Jewelry category — never excluding `"Gold"` color variants), Perfume Kits (`₱100/kit`), and current ladderized estimate (`0.4% ≥ ₱310k` + Big Items `₱130k / +₱65k @ 2%/3%/3.5%`). Incentive rules stay unchanged until AI auto-send and Copilot pop-ups actively reduce workload.
@@ -1954,6 +1970,17 @@ How it works (built 2026-12-01):
 - **Customer Store Credit Cash-Out:**
   - On `/dashboard/customers/[id]` (`CustomerDetailHeader`), `Refund Store Credit` (`RefundStoreCreditDialog`) atomically locks the customer row, verifies `store_credit >= amount` (no zero-clamping), deducts the refunded amount in `store_credit_entries` (`reason = 'store_credit_refund'`), and logs an expense under `Customer Refund (store credit cash-out)` plus `audit_logs` in one transaction.
   - Excluded from P&L and Owner Dashboard `Net Profit` operating expenses (to avoid double-counting when the customer's prior overpayment/return was already booked) and **included** in Cash Flow (by `expense_date`) as cash out. (Distinct from `Customer Refund (store credit)` on returns, which is P&L-only / non-cash.)
+
+## CRM Two-Way SMS Hub via SMSGate (2026-12-13)
+
+- **Why:** Meta enforces a 7-day human-agent messaging window, while 174+ open installment orders and 271+ lay-away orders have valid Philippine mobile numbers. Routing SMS through **SMSGate** (`api.sms-gate.app/3rdparty/v1`) on a single dedicated Android phone with an All-Net Unli Text SIM enables two-way replies and promo broadcasts without NTC Sender ID delays.
+- **Role scoping (`app_metadata`):**
+  - **Owner/Admin:** full access to all customers/threads, Installment Follow-Up Queue, 2-Way SMS Inbox, Promo Broadcasts, and **SMSGate Settings** (including Live vs Dry-Run toggle, SIM 1/2, daily send cap, pacing delay, cooldown days, quiet hours, `sales_can_send_promo`, Test Connection, Sync Webhooks, and Send Test SMS).
+  - **Sales agents:** strictly scoped server-side to customers assigned to them (`customers.assigned_agent_id`) or customers with active orders assigned to them (`orders.sales_person_id`). Cannot access Settings or another agent's threads.
+- **Safety & carrier rules:**
+  - Defaults to **Dry-Run (`live_sending_enabled = false`)** until the Owner links the Android phone and turns Live Sending ON.
+  - Inbound replies hit `POST /api/webhooks/sms` (verified via HMAC-SHA256 `X-Signature` + `X-Timestamp` or `?secret=`), ignore non-mobile shortcodes/alpha senders (`GCash`, `8080`, `Globe`), match the customer by mobile, create a bell notification for the assigned agent, and automatically mark `customers.sms_opted_out = true` on `STOP` / `UNSUBSCRIBE` / `TIGIL`.
+  - Promo blasts hard-skip opted-out customers, pause during Manila quiet hours (default 21:00–08:00), enforce `daily_send_limit` + `pacing_ms` between sends, and warn on URLs (blocked by PH telcos) and emojis (70-char Unicode split).
 
 ## Messenger Product-Link Ordering & Hybrid Verification (Option A, 2026-12-13)
 

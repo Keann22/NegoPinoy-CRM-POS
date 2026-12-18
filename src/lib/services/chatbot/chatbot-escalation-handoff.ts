@@ -1,14 +1,13 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
-  ChatbotEscalationPayload,
   ChatbotHandoffMeta,
   ChatbotSettings,
   ChatbotTopic,
+  EscalationKind,
 } from '@/types';
 import { sendTelegramMessage } from '@/lib/services/inventory/inventory-guardian-telegram-service';
-import { loadCustomerOpenOrdersForCopilot } from '@/lib/services/messenger-ai/messenger-card-helpers';
-import { people } from '@/lib/services/staff-tasks/task-people';
 import { hasHumanInterventionDuringGeneration, saveBotSentLogRow } from './chatbot-auto-dispatch';
+import { createOrExtendEscalationCard } from './chatbot-escalation-card';
 import { recordChatbotEscalationWatch } from './handover-watch-service';
 import { sendMessengerReply } from './messenger-send-service';
 
@@ -69,115 +68,12 @@ function escapeHtml(raw: string): string {
   return raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-async function createEscalationCopilotCard(
-  supabase: SupabaseClient,
-  params: {
-    psid: string;
-    customerId: string | null;
-    customerName: string | null;
-    replyId: string | null;
-    topic: ChatbotTopic;
-    confidence: number;
-    escalationReason: string;
-    draftReply: string;
-    chatExcerpt: string;
-    attachmentUrl: string | null;
-    sourceLogIds: string[];
-    holdingReplySent: boolean;
-    /** Owner test: the card goes only to the owner who ran it (never to the whole Sales team). */
-    assigneeOverride?: { ids: string[]; name: string | null };
-  }
-): Promise<string | null> {
-  const cutoffIso = new Date(Date.now() - 12 * 3_600_000).toISOString();
-  const { data: existingCard } = await supabase
-    .from('messenger_ai_actions')
-    .select('id')
-    .eq('psid', params.psid)
-    .eq('action_type', 'chatbot_escalation')
-    .eq('status', 'pending_confirm')
-    .gte('created_at', cutoffIso)
-    .limit(1)
-    .maybeSingle();
-
-  if (existingCard?.id) {
-    return String(existingCard.id);
-  }
-
-  const custQuery = params.customerId
-    ? supabase.from('customers').select('id, assigned_agent_id, assigned_agent_name').eq('id', params.customerId).maybeSingle()
-    : supabase.from('customers').select('id, assigned_agent_id, assigned_agent_name').eq('psid', params.psid).maybeSingle();
-  const { data: cust } = await custQuery;
-
-  const resolvedCustomerId = params.customerId ?? (cust?.id ? String(cust.id) : null);
-  const assigneeId = cust?.assigned_agent_id ? String(cust.assigned_agent_id) : null;
-  const assigneeName = cust?.assigned_agent_name ? String(cust.assigned_agent_name) : null;
-
-  const [staffPeople, ordersRes] = await Promise.all([
-    assigneeId ? people(supabase).catch(() => []) : Promise.resolve([]),
-    resolvedCustomerId
-      ? loadCustomerOpenOrdersForCopilot(supabase, resolvedCustomerId).catch(() => ({ openOrders: [], salesNames: [] }))
-      : Promise.resolve({ openOrders: [], salesNames: [] }),
-  ]);
-  const person = assigneeId ? staffPeople.find((p) => p.ids.includes(assigneeId)) : undefined;
-  const assigneeIds = params.assigneeOverride?.ids.length
-    ? params.assigneeOverride.ids
-    : assigneeId
-      ? (person?.ids?.length ? person.ids : [assigneeId])
-      : [];
-  const resolvedAssigneeName = params.assigneeOverride?.ids.length
-    ? params.assigneeOverride.name
-    : person?.name || assigneeName;
-
-  const payload: ChatbotEscalationPayload = {
-    kind: 'chatbot_escalation',
-    orderId: null,
-    chatbotReplyId: params.replyId,
-    topic: params.topic,
-    escalationReason: params.escalationReason,
-    holdingReplySent: params.holdingReplySent,
-    suggestedReply: params.draftReply.trim() || null,
-  };
-
-  const { data: inserted, error } = await supabase
-    .from('messenger_ai_actions')
-    .insert({
-      psid: params.psid,
-      customer_id: resolvedCustomerId,
-      customer_name: params.customerName,
-      order_id: null,
-      source_log_ids: params.sourceLogIds,
-      chat_excerpt: params.chatExcerpt.slice(0, 1200) || '[Customer message]',
-      attachment_url: params.attachmentUrl,
-      action_type: 'chatbot_escalation',
-      execution_mode: 'stage_confirm',
-      confidence: params.confidence,
-      ambiguous_order: false,
-      ai_reasoning: params.escalationReason.slice(0, 500),
-      summary_taglish: `Needs Sales Reply: ${params.escalationReason}`.slice(0, 160),
-      draft_reply: params.draftReply.trim() || null,
-      before_snapshot: {},
-      proposed_payload: payload,
-      open_orders_snapshot: ordersRes.openOrders,
-      status: 'pending_confirm',
-      assignee_ids: assigneeIds,
-      assignee_name: resolvedAssigneeName,
-    })
-    .select('id')
-    .single();
-
-  if (error) {
-    console.warn('[EscalationHandoff] Copilot card insert failed:', error.message);
-    return null;
-  }
-  return inserted?.id ? String(inserted.id) : null;
-}
-
 /**
  * Handles Chatbot -> Sales escalation handoff when Auto-Send is ON:
  * 1. Re-checks for human intervention during generation
- * 2. Auto-pauses the bot on this thread so follow-ups don't repeat holding replies
- * 3. Sends a polite holding reply via Pancake/Meta (if enabled & within 23.5h window)
- * 4. Stages a `chatbot_escalation` card in AI Copilot (unless a specific Copilot card was already staged)
+ * 2. On hard escalation, auto-pauses the bot; on soft escalation, keeps the session active
+ * 3. Sends the chosen reply/holding message via Pancake/Meta (if enabled & within 23.5h window)
+ * 4. Stages/extends a `chatbot_escalation` card in AI Copilot (unless a specific Copilot card was already staged)
  * 5. Records the thread in `chat_handover_watch` and optionally pings Telegram
  */
 export async function dispatchEscalationHandoff(
@@ -201,6 +97,11 @@ export async function dispatchEscalationHandoff(
     checkHumanSinceAt?: string | null;
     classifiedLogIds?: string[];
     copilotAlreadyStaged: boolean;
+    escalationKind?: EscalationKind;
+    overrideMessage?: string | null;
+    assuranceLines?: string[];
+    sentDraft?: boolean;
+    pendingItemsCount?: number;
     bypassAutoSendGate?: boolean;
     skipPause?: boolean;
     /** Owner test: no handover-watch row (it would raise a real "no reply" alert later). */
@@ -211,6 +112,8 @@ export async function dispatchEscalationHandoff(
   }
 ): Promise<ChatbotHandoffMeta & { abortedReason?: string }> {
   const reason = (params.escalationReason || '').trim() || `Topic "${params.topic}" needs sales review`;
+  const escalationKind: EscalationKind = params.escalationKind ?? 'hard';
+  const isSoft = escalationKind === 'soft';
 
   if (!params.bypassAutoSendGate) {
     if (!params.settings.autoSendEnabled) {
@@ -229,11 +132,12 @@ export async function dispatchEscalationHandoff(
 
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
-  const pausedUntil = params.skipPause
-    ? null
-    : new Date(nowMs + Math.max(1, params.settings.humanPauseHours) * 3_600_000).toISOString();
+  const shouldPause = !params.skipPause && !isSoft;
+  const pausedUntil = shouldPause
+    ? new Date(nowMs + Math.max(1, params.settings.humanPauseHours) * 3_600_000).toISOString()
+    : null;
 
-  if (!params.skipPause && pausedUntil) {
+  if (shouldPause && pausedUntil) {
     const { error: sessErr } = await supabase.from('chatbot_sessions').upsert({
       psid: params.psid,
       ...(params.customerId ? { customer_id: params.customerId } : {}),
@@ -252,12 +156,14 @@ export async function dispatchEscalationHandoff(
   let holdingReplySent = false;
 
   if (params.settings.escalationHandoffSendEnabled) {
-    const holdingText = pickEscalationMessage({
-      settings: params.settings,
-      draftReply: params.draftReply,
-      photoGuarded: params.photoGuarded,
-      photoDraftReplaced: params.photoDraftReplaced,
-    });
+    const holdingText =
+      params.overrideMessage?.trim() ||
+      pickEscalationMessage({
+        settings: params.settings,
+        draftReply: params.draftReply,
+        photoGuarded: params.photoGuarded,
+        photoDraftReplaced: params.photoDraftReplaced,
+      });
     const sendStartedMs = Date.now();
     const sender = params.sendReplyFn ?? sendMessengerReply;
     const sendRes = await sender(supabase, {
@@ -278,7 +184,7 @@ export async function dispatchEscalationHandoff(
         fbMid: sendRes.messageId,
         sendStartedMs,
         replyId: params.replyId,
-        extraMeta: { is_escalation_handoff: true },
+        extraMeta: { is_escalation_handoff: true, escalation_kind: escalationKind },
       });
     } else {
       sendError = sendRes.error || 'Holding reply delivery failed';
@@ -287,7 +193,7 @@ export async function dispatchEscalationHandoff(
 
   let copilotActionId: string | null = null;
   if (!params.copilotAlreadyStaged) {
-    copilotActionId = await createEscalationCopilotCard(supabase, {
+    copilotActionId = await createOrExtendEscalationCard(supabase, {
       psid: params.psid,
       customerId: params.customerId,
       customerName: params.customerName,
@@ -336,6 +242,10 @@ export async function dispatchEscalationHandoff(
     handoverWatchRecorded,
     telegramSent,
     pausedUntil,
+    escalationKind,
+    ...(params.assuranceLines?.length ? { assuranceLines: params.assuranceLines } : {}),
+    ...(typeof params.sentDraft === 'boolean' ? { sentDraft: params.sentDraft } : {}),
+    ...(typeof params.pendingItemsCount === 'number' ? { pendingItemsCount: params.pendingItemsCount } : {}),
     ...(sendError ? { error: sendError } : {}),
   };
 

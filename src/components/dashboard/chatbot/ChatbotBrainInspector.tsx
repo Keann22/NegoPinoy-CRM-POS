@@ -1,19 +1,20 @@
 'use client';
 
 import React from 'react';
-import { ShoppingBag, HeartHandshake } from 'lucide-react';
+import { ShoppingBag, HeartHandshake, Clock } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import type { BuyerNeedsMemory, ChatbotSimulationResult, OrderIntakeDraft } from '@/types';
+import type { BuyerNeedsMemory, ChatbotSimulationResult, OrderIntakeDraft, PendingHandoff } from '@/types';
 
 interface Props {
   latestResult: ChatbotSimulationResult | null;
   sessionNeeds: BuyerNeedsMemory;
   sessionOrderDraft: OrderIntakeDraft | null;
+  sessionPendingHandoff?: PendingHandoff | null;
 }
 
 /** Right side of the Live Simulator: what the bot knew and decided on the last turn. */
-export function ChatbotBrainInspector({ latestResult, sessionNeeds, sessionOrderDraft }: Props) {
+export function ChatbotBrainInspector({ latestResult, sessionNeeds, sessionOrderDraft, sessionPendingHandoff }: Props) {
   return (
     <Card className="p-4 space-y-4 max-h-[700px] overflow-y-auto">
       <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
@@ -129,6 +130,39 @@ export function ChatbotBrainInspector({ latestResult, sessionNeeds, sessionOrder
           ))}
         </div>
       </div>
+
+      {/* Pending with Sales Team */}
+      {sessionPendingHandoff && sessionPendingHandoff.items.length > 0 && (
+        <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/5 space-y-1.5 text-xs">
+          <div className="font-semibold flex items-center gap-1.5 text-amber-700 dark:text-amber-300">
+            <Clock className="w-3.5 h-3.5" />
+            Pending with Sales Team ({sessionPendingHandoff.items.length})
+          </div>
+          {sessionPendingHandoff.items.map((item, idx) => (
+            <div key={idx} className="text-[11px] leading-snug">
+              <span className="font-medium">&ldquo;{item.question}&rdquo;</span>{' '}
+              <span className="text-muted-foreground">
+                ({new Date(item.passedAt).toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Asia/Manila' })} PHT)
+              </span>
+            </div>
+          ))}
+          <div className="text-[10px] text-muted-foreground">
+            {sessionPendingHandoff.reassuredAt ? 'Reassured once' : 'Not yet reassured'}
+          </div>
+        </div>
+      )}
+
+      {/* Assurance Lines Added (Code) */}
+      {latestResult?.assuranceLines && latestResult.assuranceLines.length > 0 && (
+        <div className="p-2.5 rounded-xl border border-emerald-500/25 bg-emerald-500/5 space-y-1 text-xs">
+          <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+            Assurance Lines Added (Code)
+          </div>
+          {latestResult.assuranceLines.map((line, i) => (
+            <div key={i} className="text-[11px] text-foreground">{line}</div>
+          ))}
+        </div>
+      )}
 
       {/* AI Reasoning */}
       {latestResult?.aiReasoning && (

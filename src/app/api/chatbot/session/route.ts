@@ -36,6 +36,7 @@ export async function POST(req: Request) {
     if (body.resetMemory) {
       patch.buyer_needs_json = {};
       patch.order_draft_json = null;
+      patch.pending_handoff_json = null;
     }
 
     const { error } = await supabase.from('chatbot_sessions').upsert(patch);

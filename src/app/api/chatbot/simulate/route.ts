@@ -4,13 +4,36 @@ import type {
   BuyerNeedsMemory,
   ChatbotSimulateTurn,
   ChatbotSimulationResult,
+  EscalationKind,
   MetaTransferReason,
   OrderIntakeDraft,
+  PendingHandoff,
 } from '@/types';
+import {
+  appendUniqueLine,
+  assuranceLineForCopilotAction,
+  buildPendingReassuranceLine,
+  buildPendingReminderLine,
+  buildSoftEscalationAssuranceLine,
+  hasSalesTeamHandoffLine,
+  pickHardEscalationMessage,
+} from '@/lib/services/chatbot/chatbot-assurance-lines';
+import { classifyEscalationKind } from '@/lib/services/chatbot/chatbot-handback';
 import { ChatbotError } from '@/lib/services/chatbot/chatbot-knowledge-service';
+import {
+  canReassureNudge,
+  extractPendingQuestionLabels,
+  isNudgeAboutPending,
+  markPendingReassured,
+  parsePendingHandoff,
+  prunePendingHandoff,
+  shouldMentionPendingOnOtherAnswer,
+  upsertPendingHandoff,
+} from '@/lib/services/chatbot/chatbot-pending-handoff';
 import { generateChatbotReply } from '@/lib/services/chatbot/chatbot-reply-engine';
 import { retrieveChatbotContext } from '@/lib/services/chatbot/chatbot-retrieval-service';
 import { loadChatbotSettingsAndRules } from '@/lib/services/chatbot/chatbot-settings-service';
+import { sanitizeCustomerFacingText } from '@/lib/services/chatbot/chatbot-text-guards';
 import { getTaskCaller } from '@/lib/services/staff-tasks/task-caller';
 
 export const dynamic = 'force-dynamic';
@@ -60,6 +83,7 @@ export async function POST(req: Request) {
       history?: ChatbotSimulateTurn[];
       sessionNeeds?: BuyerNeedsMemory;
       sessionOrderDraft?: OrderIntakeDraft | null;
+      sessionPendingHandoff?: PendingHandoff | null;
       customerId?: string | null;
       simulateTransferReason?: MetaTransferReason | null;
     };
@@ -91,6 +115,8 @@ export async function POST(req: Request) {
       imageDataUri: body.imageDataUri || null,
     });
 
+    const activePending = prunePendingHandoff(parsePendingHandoff(body.sessionPendingHandoff));
+
     const generated = await generateChatbotReply({
       settings,
       enabledTopics,
@@ -101,7 +127,104 @@ export async function POST(req: Request) {
       transcriptText,
       latestCustomerText: message || '[Sent a photo]',
       imageDataUri: body.imageDataUri || null,
+      pendingHandoff: activePending,
     });
+
+    const nowIso = new Date().toISOString();
+    const customerText = message || '[Sent a photo]';
+    const copilotActionMap: Record<string, string> = {
+      new_order: 'order_create',
+      edit_order: 'order_edit_items',
+      payment_proof: 'payment_proof',
+      order_hold: 'order_hold_or_reschedule',
+      order_cancel: 'order_cancel',
+      damage_complaint: 'damage_or_complaint',
+    };
+    const simulatedAction = generated.copilotHandoff.needed
+      ? copilotActionMap[generated.copilotHandoff.intent] ?? null
+      : null;
+    const rawKind = classifyEscalationKind({
+      escalationReason: generated.escalationReason,
+      transferReason: body.simulateTransferReason || null,
+      stagedActionType: simulatedAction,
+      copilotHandoffIntent: generated.copilotHandoff.intent,
+      customerText,
+    });
+
+    let finalDraft = generated.draftReply;
+    let nextPending: PendingHandoff | null = activePending;
+    let escalationKind: EscalationKind | null = null;
+    const assuranceLines: string[] = [];
+    let silentNudge = false;
+
+    const isNudge =
+      rawKind !== 'hard' &&
+      Boolean(activePending) &&
+      isNudgeAboutPending({
+        aboutPending: generated.aboutPending,
+        latestCustomerText: customerText,
+        pending: activePending,
+        hasImage: Boolean(body.imageDataUri),
+      });
+
+    if (isNudge && activePending) {
+      if (canReassureNudge(activePending)) {
+        finalDraft = sanitizeCustomerFacingText(buildPendingReassuranceLine(activePending));
+        assuranceLines.push(finalDraft);
+        nextPending = markPendingReassured(activePending, nowIso);
+      } else {
+        finalDraft = '';
+        silentNudge = true;
+      }
+    } else if (generated.shouldEscalate || rawKind === 'hard') {
+      escalationKind = rawKind;
+      if (rawKind === 'hard') {
+        const hardMsg = pickHardEscalationMessage({
+          settings,
+          draftReply: generated.draftReply,
+          photoGuarded: generated.photoGuarded,
+          photoDraftReplaced: generated.photoDraftReplaced,
+          stagedActionType: simulatedAction,
+        });
+        finalDraft = simulatedAction === 'payment_proof' ? hardMsg.text : generated.draftReply;
+        assuranceLines.push(...hardMsg.assuranceLines);
+      } else {
+        const pendingQuestions = extractPendingQuestionLabels({
+          customerQuestions: generated.customerQuestions,
+          escalationReason: generated.escalationReason,
+          customerText,
+        });
+        const itemLabel = pendingQuestions[0] || 'unang tanong ninyo';
+        const handoffLine = !hasSalesTeamHandoffLine(finalDraft)
+          ? buildSoftEscalationAssuranceLine(itemLabel, { isFollowupUnknown: Boolean(activePending?.holdingSentAt) })
+          : null;
+        const copilotLine = assuranceLineForCopilotAction(simulatedAction);
+        finalDraft = sanitizeCustomerFacingText(
+          appendUniqueLine(appendUniqueLine(finalDraft, handoffLine), copilotLine)
+        );
+        if (handoffLine) assuranceLines.push(handoffLine);
+        if (copilotLine) assuranceLines.push(copilotLine);
+        nextPending = upsertPendingHandoff(activePending, {
+          questions: pendingQuestions,
+          reason: generated.escalationReason || `Topic "${generated.topic}" needs sales review`,
+          nowIso,
+          holdingSent: true,
+        }).pending;
+      }
+    } else {
+      const copilotLine = assuranceLineForCopilotAction(simulatedAction);
+      if (copilotLine) {
+        finalDraft = appendUniqueLine(finalDraft, copilotLine);
+        assuranceLines.push(copilotLine);
+      }
+      if (activePending && shouldMentionPendingOnOtherAnswer(activePending)) {
+        const rem = buildPendingReminderLine(activePending);
+        finalDraft = appendUniqueLine(finalDraft, rem);
+        assuranceLines.push(rem);
+        nextPending = markPendingReassured(activePending, nowIso);
+      }
+      finalDraft = sanitizeCustomerFacingText(finalDraft);
+    }
 
     const customerSummary = context.customer
       ? `${context.customer.fullName || 'Customer'} (${context.customer.sukiTier || 'Regular'}${context.customer.stoveType ? ` • ${context.customer.stoveType}` : ''}${context.customer.familySize ? ` • ${context.customer.familySize}` : ''} • ${context.customer.orders.length} orders)`
@@ -113,7 +236,7 @@ export async function POST(req: Request) {
       shouldEscalate: generated.shouldEscalate,
       escalationReason: generated.escalationReason,
       aiReasoning: generated.aiReasoning,
-      draftReply: generated.draftReply,
+      draftReply: finalDraft,
       buyerNeeds: generated.buyerNeeds,
       recommendedPicks: generated.recommendedPicks,
       orderDraft: generated.orderDraft,
@@ -122,6 +245,12 @@ export async function POST(req: Request) {
       customerSummary,
       hasOverdueLayaway: Boolean(context.customer?.hasOverdueLayaway),
       detectedLifeNotes: generated.detectedLifeNotes,
+      customerQuestions: generated.customerQuestions,
+      aboutPending: generated.aboutPending,
+      escalationKind,
+      pendingHandoff: nextPending,
+      assuranceLines,
+      silentNudge,
     };
 
     return NextResponse.json(result);
