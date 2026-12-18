@@ -1,16 +1,13 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { NewReturnPiece, ParcelOrderMatch, RtsDecisionPrompt, ShippingPayer } from '@/types/customer-returns.types';
+import type { NewReturnPiece, ParcelOrderMatch, ShippingPayer } from '@/types/customer-returns.types';
 import {
   createCustomerReturn,
   CustomerReturnError,
   getReturnableLines,
-  isEscalated,
-  isHoldActive,
   logEvent,
   setOrderStatus,
   shortOrder,
 } from './customer-return-service';
-import { pieceLabel } from './customer-return-parts';
 
 /*
  * Courier returns (RTS) as the team works them (owner, 2026-11-03;
@@ -24,7 +21,6 @@ import { pieceLabel } from './customer-return-parts';
 
 const HOUR_MS = 3600 * 1000;
 const ASK_AGAIN_HOURS = 4;
-const ALL_SALES_AFTER_HOURS = 2;
 const PHT_OFFSET_MS = 8 * HOUR_MS;
 const WORK_START_HOUR = 9;
 const WORK_END_HOUR = 18;
@@ -354,44 +350,7 @@ export async function closeDeliveredCourierRtsCases(
   return closed;
 }
 
-export async function listRtsPrompts(
-  supabase: SupabaseClient,
-  caller: { name: string; isManagement: boolean; isSales: boolean }
-): Promise<RtsDecisionPrompt[]> {
-  const { data, error } = await supabase
-    .from('customer_returns')
-    .select('*, customer_return_items(product_name, qty), orders!customer_returns_order_id_fkey(status, sales_person_name, customers(full_name, assigned_agent_name))')
-    .eq('status', 'open').eq('source', 'rts').is('decided_at', null);
-  if (error) throw error;
-  const now = Date.now();
-  const me = caller.name.trim().toLowerCase();
-  return (data || [])
-    .filter((r: any) => !isHoldActive(r, now))
-    .filter((r: any) => !isSupersededWholeOrderRts(r, r.orders?.status))
-    .filter((r: any) => !r.ask_again_at || new Date(r.ask_again_at).getTime() <= now)
-    .filter((r: any) => {
-      const agent = String(r.orders?.customers?.assigned_agent_name || r.orders?.sales_person_name || '').trim().toLowerCase();
-      // Clock runs from when sales was first asked (the case opening), not from a later "parcel here".
-      const askedAt = new Date(r.created_at).getTime();
-      if (agent && agent === me) return true;
-      if (caller.isSales && now - askedAt >= ALL_SALES_AFTER_HOURS * HOUR_MS) return true;
-      return caller.isManagement && isEscalated(r, now);
-    })
-    .map((r: any) => ({
-      id: r.id,
-      caseNo: Number(r.case_no),
-      orderId: r.order_id,
-      customerName: r.orders?.customers?.full_name || 'Customer',
-      salesPersonName: r.orders?.customers?.assigned_agent_name || r.orders?.sales_person_name || null,
-      items: (r.customer_return_items || []).map((i: any) => `${i.qty}× ${pieceLabel(i)}`).join(', '),
-      loggedAt: r.arrived_at || r.created_at,
-      arrived: !!r.arrived_at,
-      waitingCustomerAt: r.waiting_customer_at,
-      escalated: isEscalated(r, now),
-      partial: !!r.partial,
-      boxNames: r.box_names || null,
-    }));
-}
+export { listRtsPrompts } from './customer-return-rts-prompts';
 
 /**
  * Strips failed courier tracking numbers and stale remittance metadata from

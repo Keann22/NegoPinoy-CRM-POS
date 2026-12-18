@@ -17,6 +17,7 @@ export async function getReturnsCaller() {
   const roles = staffRolesOf(user);
   const isManagement = isManagementUser(user);
   return {
+    id: user.id,
     name: `${meta.first_name || ''} ${meta.last_name || ''}`.trim() || user.email || 'Staff',
     isManagement,
     /** Sales agents decide resend / cancel on courier returns. */

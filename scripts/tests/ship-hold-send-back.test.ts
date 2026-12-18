@@ -11,6 +11,10 @@ import {
   type DelegatedTaskCheckRow,
 } from '../../src/lib/shipping/ship-hold-rules';
 import { answerTask } from '../../src/lib/services/staff-tasks/task-answer-service';
+import {
+  filterDelegatedRtsPrompts,
+  type RtsPromptCandidate,
+} from '../../src/lib/services/customer-returns/customer-return-rts-prompts';
 
 const now = Date.parse('2026-12-12T06:30:00Z');
 const hoursAgo = (h: number) => new Date(now - h * 3600000).toISOString();
@@ -143,6 +147,97 @@ assert.equal(firstSalesAgentName(null), null);
     }),
     null,
   );
+
+  const rtsWholeDraft = buildSendBackTaskDraft({
+    kind: 'rts_return',
+    orderId: 'c372a0d-0000',
+    shortId: '#C372A0D',
+    customerName: 'Rogelio Baja',
+    salesPersonName: 'Jan Marie Sabado',
+  });
+  assert.ok(rtsWholeDraft);
+  assert.deepEqual(rtsWholeDraft.order, { id: 'c372a0d-0000', label: '#C372A0D · Rogelio Baja' });
+  assert.equal(rtsWholeDraft.assigneeName, 'Jan Marie Sabado');
+  assert.deepEqual(rtsWholeDraft.assigneeNames, ['Jan Marie Sabado']);
+  assert.match(rtsWholeDraft.defaultMessage, /Returned parcel \(RTS\)/);
+  assert.equal(TASK_SHIP_WORDS.test(rtsWholeDraft.defaultMessage), false, 'rts_return whole draft must not trigger TASK_SHIP_WORDS warning');
+
+  const rtsPartialDraft = buildSendBackTaskDraft({
+    kind: 'rts_return',
+    orderId: '9659516-0000',
+    shortId: '#9659516',
+    customerName: 'Santina lim',
+    salesPersonName: 'Jan Marie Sabado',
+    partial: true,
+    boxNames: 'Box 2',
+  });
+  assert.ok(rtsPartialDraft);
+  assert.match(rtsPartialDraft.defaultMessage, /Returned box \(Box 2\)/);
+  assert.equal(TASK_SHIP_WORDS.test(rtsPartialDraft.defaultMessage), false, 'rts_return partial draft must not trigger TASK_SHIP_WORDS warning');
+}
+
+// 4b. filterDelegatedRtsPrompts
+{
+  const candidate: RtsPromptCandidate = {
+    mine: false,
+    prompt: {
+      id: 'ret-1',
+      caseNo: 101,
+      orderId: 'ord-rts-1',
+      customerName: 'Rogelio Baja',
+      salesPersonName: 'Jan Marie Sabado',
+      items: '1× Stainless rice barrel',
+      loggedAt: daysAgo(4),
+      arrived: true,
+      waitingCustomerAt: hoursAgo(72),
+      escalated: true,
+      partial: false,
+      boxNames: null,
+    },
+  };
+  const freshTask: DelegatedTaskCheckRow[] = [
+    { order_id: 'ord-rts-1', assignee_ids: [saId], assigned_by_id: ownerId, created_at: hoursAgo(2), progress: null },
+  ];
+  assert.equal(
+    filterDelegatedRtsPrompts([candidate], { id: ownerId, isManagement: true }, freshTask, now, salesIds).length,
+    0,
+    'fresh SA task clears escalated RTS card for owner',
+  );
+  assert.equal(
+    filterDelegatedRtsPrompts([candidate], { id: saId, isManagement: false }, freshTask, now, salesIds).length,
+    1,
+    'SA keeps seeing the RTS pop-up even when a task is assigned to them',
+  );
+  assert.equal(
+    filterDelegatedRtsPrompts([{ ...candidate, mine: true }], { id: ownerId, isManagement: true }, freshTask, now, salesIds).length,
+    1,
+    'caller assigned directly to the order still sees their own RTS card',
+  );
+
+  const staleTask: DelegatedTaskCheckRow[] = [
+    { order_id: 'ord-rts-1', assignee_ids: [saId], assigned_by_id: ownerId, created_at: daysAgo(OWNER_AFTER_DAYS + 0.1), progress: null },
+  ];
+  const problemTask: DelegatedTaskCheckRow[] = [
+    { order_id: 'ord-rts-1', assignee_ids: [saId], assigned_by_id: ownerId, created_at: hoursAgo(1), progress: 'problem' },
+  ];
+  const selfReminder: DelegatedTaskCheckRow[] = [
+    { order_id: 'ord-rts-1', assignee_ids: [ownerId], assigned_by_id: ownerId, created_at: hoursAgo(1), progress: null },
+  ];
+  const warehouseTask: DelegatedTaskCheckRow[] = [
+    { order_id: 'ord-rts-1', assignee_ids: [invId], assigned_by_id: ownerId, created_at: hoursAgo(1), progress: null },
+  ];
+  for (const [label, tasks] of [
+    ['stale (>3d) task', staleTask],
+    ['problem task', problemTask],
+    ['self-reminder', selfReminder],
+    ['non-SA task', warehouseTask],
+  ] as const) {
+    assert.equal(
+      filterDelegatedRtsPrompts([candidate], { id: ownerId, isManagement: true }, tasks, now, salesIds).length,
+      1,
+      `${label} does not clear owner escalated RTS card`,
+    );
+  }
 }
 
 // 5. answerTask('ok_to_ship') resolves pick skips on all released ship-together siblings and logs Pick It Now

@@ -2,12 +2,16 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
-import { Loader2, PackageOpen } from 'lucide-react';
+import { ClipboardCheck, Loader2, PackageOpen } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useToast } from '@/hooks/use-toast';
 import { usePopupSnooze } from '@/hooks/usePopupSnooze';
+import { useUserProfile } from '@/hooks/useUserProfile';
+import { TASKS_CHANGED_EVENT } from '@/hooks/useStaffTasks';
 import { fetchRtsPrompts, patchCustomerReturn } from '@/hooks/useCustomerReturns';
+import { buildSendBackTaskDraft, type SendBackTaskDraft } from '@/lib/shipping/ship-hold-rules';
+import { AssignTaskDialog } from '@/components/dashboard/tasks/assign-task-dialog';
 import type { RtsDecisionPrompt, ShippingPayer } from '@/types/customer-returns.types';
 
 const REFRESH_MS = 5 * 60 * 1000;
@@ -24,23 +28,40 @@ const phTime = (iso: string) =>
  */
 export function RtsDecisionPopup() {
   const { toast } = useToast();
+  const { userProfile } = useUserProfile();
+  const isManagement = !!userProfile?.roles.some((r) => r === 'Owner' || r === 'Admin');
   const [prompts, setPrompts] = useState<RtsDecisionPrompt[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [assignTarget, setAssignTarget] = useState<SendBackTaskDraft | null>(null);
 
   const load = useCallback(async () => setPrompts(await fetchRtsPrompts()), []);
 
   useEffect(() => {
     const initial = setTimeout(load, 1500);
     const t = setInterval(load, REFRESH_MS);
+    window.addEventListener(TASKS_CHANGED_EVENT, load);
     return () => {
       clearTimeout(initial);
       clearInterval(t);
+      window.removeEventListener(TASKS_CHANGED_EVENT, load);
     };
   }, [load]);
 
   const { minimized, setMinimized } = usePopupSnooze('rts-decision', load);
 
-  if (prompts.length === 0) return null;
+  const assignDialog = (
+    <AssignTaskDialog
+      open={!!assignTarget}
+      onOpenChange={(o) => { if (!o) setAssignTarget(null); }}
+      order={assignTarget?.order || null}
+      defaultAssigneeNames={assignTarget?.assigneeNames || null}
+      defaultMessage={assignTarget?.defaultMessage || ''}
+      defaultDue="today"
+      onCreated={() => load()}
+    />
+  );
+
+  if (prompts.length === 0) return assignDialog;
 
   const answer = async (p: RtsDecisionPrompt, kind: 'resend' | 'cancel' | 'wait', shippingPayer?: ShippingPayer) => {
     const cancelMsg = p.partial
@@ -66,18 +87,22 @@ export function RtsDecisionPopup() {
 
   if (minimized) {
     return (
-      <button
-        type="button"
-        onClick={() => setMinimized(false)}
-        className="fixed bottom-16 left-4 z-50 inline-flex items-center gap-2 rounded-full bg-orange-600 px-4 py-2 text-sm font-semibold text-white shadow-lg hover:bg-orange-700"
-      >
-        <PackageOpen className="h-4 w-4" /> {prompts.length} returned parcel{prompts.length === 1 ? '' : 's'}: resend or cancel?
-      </button>
+      <>
+        <button
+          type="button"
+          onClick={() => setMinimized(false)}
+          className="fixed bottom-16 left-4 z-50 inline-flex items-center gap-2 rounded-full bg-orange-600 px-4 py-2 text-sm font-semibold text-white shadow-lg hover:bg-orange-700"
+        >
+          <PackageOpen className="h-4 w-4" /> {prompts.length} returned parcel{prompts.length === 1 ? '' : 's'}: resend or cancel?
+        </button>
+        {assignDialog}
+      </>
     );
   }
 
   return (
-    <Dialog open onOpenChange={(o) => { if (!o) setMinimized(true); }}>
+    <>
+      <Dialog open={!assignTarget} onOpenChange={(o) => { if (!o) setMinimized(true); }}>
       <DialogContent
         className="max-w-lg max-h-[90vh] overflow-y-auto"
         onPointerDownOutside={(e) => e.preventDefault()}
@@ -127,6 +152,28 @@ export function RtsDecisionPopup() {
                   {p.partial ? "Doesn't want this box" : 'Cancel order'}
                 </Button>
                 <Button size="sm" variant="ghost" disabled={busyId === p.id} onClick={() => answer(p, 'wait')}>Asked customer, waiting for reply</Button>
+                {isManagement && (p.escalated || !p.salesPersonName) && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busyId === p.id}
+                    onClick={() => {
+                      const draft = buildSendBackTaskDraft({
+                        kind: 'rts_return',
+                        orderId: p.orderId,
+                        shortId: `#${p.orderId.slice(0, 7).toUpperCase()}`,
+                        customerName: p.customerName,
+                        salesPersonName: p.salesPersonName,
+                        partial: p.partial,
+                        boxNames: p.boxNames,
+                      });
+                      if (draft) setAssignTarget(draft);
+                    }}
+                    className="border-primary/40 text-primary hover:bg-primary/10"
+                  >
+                    <ClipboardCheck className="mr-1 h-3.5 w-3.5" />Send back to SA
+                  </Button>
+                )}
               </div>
             </li>
           ))}
@@ -135,5 +182,7 @@ export function RtsDecisionPopup() {
         <Button variant="ghost" className="w-full" onClick={() => setMinimized(true)}>Later (comes back in 30 minutes)</Button>
       </DialogContent>
     </Dialog>
+      {assignDialog}
+    </>
   );
 }

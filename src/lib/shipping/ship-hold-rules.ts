@@ -195,6 +195,15 @@ export type SendBackTaskDraftInput =
     customerName: string;
     salesPersonName: string | null;
     orders: { id: string; shortId: string }[];
+  }
+  | {
+    kind: 'rts_return';
+    orderId: string;
+    shortId: string;
+    customerName: string;
+    salesPersonName: string | null;
+    partial?: boolean;
+    boxNames?: string | null;
   };
 
 export interface SendBackTaskDraft {
@@ -205,9 +214,10 @@ export interface SendBackTaskDraft {
 }
 
 /**
- * Builds the pre-filled task draft when an owner sends an "Orders on hold" card back to the SA.
- * Messages intentionally avoid words like "ship" / "ipadala" / "i-book" so AssignTaskDialog does
- * not show a false-positive ready-to-ship warning.
+ * Builds the pre-filled task draft when an owner sends an "Orders on hold" or
+ * escalated RTS card back to the SA. Messages intentionally avoid words like
+ * "ship" / "ipadala" / "i-book" so AssignTaskDialog does not show a
+ * false-positive ready-to-ship warning.
  */
 export function buildSendBackTaskDraft(input: SendBackTaskDraftInput): SendBackTaskDraft | null {
   const assigneeNames = parseSalesAgentNames(input.salesPersonName);
@@ -217,6 +227,17 @@ export function buildSendBackTaskDraft(input: SendBackTaskDraftInput): SendBackT
       assigneeName: assigneeNames[0] ?? null,
       assigneeNames,
       defaultMessage: 'Not picked yet — please set a new date or tell us what to do with this order.',
+    };
+  }
+  if (input.kind === 'rts_return') {
+    const defaultMessage = input.partial
+      ? `Returned box (${input.boxNames || 'partial return'}) — please follow up with the customer and answer Resend or Cancel on Returns.`
+      : 'Returned parcel (RTS) — please follow up with the customer and answer Resend or Cancel on Returns.';
+    return {
+      order: { id: input.orderId, label: `${input.shortId} · ${input.customerName}` },
+      assigneeName: assigneeNames[0] ?? null,
+      assigneeNames,
+      defaultMessage,
     };
   }
   const primary = input.orders[0];
