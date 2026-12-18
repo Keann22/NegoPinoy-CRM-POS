@@ -7,9 +7,16 @@ import { Card } from '@/components/ui/card';
 import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/badge';
 import { useToast } from '@/hooks/use-toast';
-import type { ChatbotSettings, ChatbotTopic, ChatbotTopicRule, MessengerDeliveryStatus } from '@/types';
+import type {
+  ChatbotCheckerStats7d,
+  ChatbotSettings,
+  ChatbotTopic,
+  ChatbotTopicRule,
+  MessengerDeliveryStatus,
+} from '@/types';
 import { HandoverWatchSettingsCard } from './handover-watch-settings-card';
 import { EscalationHandoffSettingsCard, draftOnlyHandoffWarning } from './escalation-handoff-settings-card';
+import { AnswerCheckerSettingsCard } from './answer-checker-settings-card';
 import { CommentAiSettingsCard } from './comment-ai-settings-card';
 import { FollowupSettingsCard } from './followup-settings-card';
 import { ShopLinkSettingsCard } from './shop-link-settings-card';
@@ -18,6 +25,7 @@ interface Props {
   settings: ChatbotSettings;
   rules: ChatbotTopicRule[];
   todayAiCallCount: number;
+  checkerStats7d?: ChatbotCheckerStats7d;
   deliveryStatus?: MessengerDeliveryStatus;
   busyId: string | null;
   onSaveSettings: (patch: Partial<ChatbotSettings>) => Promise<void>;
@@ -31,6 +39,7 @@ export function ChatbotSettingsPanel({
   settings,
   rules,
   todayAiCallCount,
+  checkerStats7d,
   deliveryStatus,
   busyId,
   onSaveSettings,
@@ -291,6 +300,13 @@ export function ChatbotSettingsPanel({
         rules={rules}
         busyId={busyId}
         testPsid={testPsid}
+        onSaveSettings={onSaveSettings}
+      />
+
+      <AnswerCheckerSettingsCard
+        settings={settings}
+        checkerStats7d={checkerStats7d}
+        busyId={busyId}
         onSaveSettings={onSaveSettings}
       />
 

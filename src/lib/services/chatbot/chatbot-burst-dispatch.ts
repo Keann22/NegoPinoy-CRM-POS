@@ -6,6 +6,7 @@ import type {
 } from '@/types';
 import { handleChatbotCopilotHandoff } from '@/lib/services/messenger-ai/messenger-chatbot-bridge';
 import { maybeDispatchAutoReply } from './chatbot-auto-dispatch';
+import { formatCheckerEscalationReason } from './chatbot-answer-checker';
 import {
   appendUniqueLine,
   assuranceLineForCopilotAction,
@@ -180,6 +181,12 @@ export async function dispatchBurstReplyAndHandoff(
 
   // 2. Escalation path (Hard vs Soft)
   // Draft-only topics hand off only with Auto-Send ON (see decideEscalationPath).
+  const checkerBlocked = Boolean(generated.checkerBlocked);
+  const effectiveShouldEscalate = generated.shouldEscalate || checkerBlocked;
+  const effectiveEscalationReason = checkerBlocked
+    ? formatCheckerEscalationReason(generated.answerCheck)
+    : generated.escalationReason;
+
   const { needsEscalation, draftOnlyOnly } = decideEscalationPath({
     shouldEscalate: generated.shouldEscalate,
     aiFailed: generated.aiFailed,
@@ -190,6 +197,7 @@ export async function dispatchBurstReplyAndHandoff(
     autoSendEnabled: settings.autoSendEnabled,
     sensitiveStaged,
     escalationKind,
+    checkerBlocked,
   });
 
   if (needsEscalation && escalationKind === 'hard') {
@@ -271,6 +279,7 @@ export async function dispatchBurstReplyAndHandoff(
       itemLabel,
       stagedActionType,
       draftOnlyOnly,
+      checkerBlocked,
     });
 
     const copilotLine = assuranceLineForCopilotAction(stagedActionType);
@@ -296,8 +305,8 @@ export async function dispatchBurstReplyAndHandoff(
       ...baseRow,
       draftReply: shadowDraft,
       status: 'escalated',
-      shouldEscalate: generated.shouldEscalate,
-      escalationReason: generated.escalationReason,
+      shouldEscalate: effectiveShouldEscalate,
+      escalationReason: effectiveEscalationReason,
       aiReasoning: generated.aiReasoning,
       handoffMeta: {
         escalationKind: 'soft',
@@ -314,7 +323,7 @@ export async function dispatchBurstReplyAndHandoff(
         ruleMode,
         ruleMinConfidence: ruleMinConf,
         confidence: generated.confidence,
-        shouldEscalate: generated.shouldEscalate,
+        shouldEscalate: effectiveShouldEscalate,
         sessionPaused: isManualPaused,
       })
     ) {
@@ -326,7 +335,7 @@ export async function dispatchBurstReplyAndHandoff(
         replyId,
         topic: generated.topic,
         confidence: generated.confidence,
-        escalationReason: generated.escalationReason,
+        escalationReason: effectiveEscalationReason,
         draftReply: generated.draftReply,
         photoGuarded: generated.photoGuarded,
         photoDraftReplaced: generated.photoDraftReplaced,
@@ -351,7 +360,7 @@ export async function dispatchBurstReplyAndHandoff(
 
     const { pending: nextPending } = upsertPendingHandoff(activePending, {
       questions: pendingQuestions,
-      reason: generated.escalationReason || `Topic "${generated.topic}" needs sales review`,
+      reason: effectiveEscalationReason || `Topic "${generated.topic}" needs sales review`,
       cardId: handoffMeta?.copilotActionId ?? null,
       nowIso,
       holdingSent: Boolean(handoffMeta?.holdingReplySent || !settings.autoSendEnabled),
@@ -389,7 +398,13 @@ export async function dispatchBurstReplyAndHandoff(
         : null,
   });
 
-  if (settings.autoSendEnabled && ruleMode === 'auto_send' && generated.confidence >= ruleMinConf && !isManualPaused) {
+  if (
+    !checkerBlocked &&
+    settings.autoSendEnabled &&
+    ruleMode === 'auto_send' &&
+    generated.confidence >= ruleMinConf &&
+    !isManualPaused
+  ) {
     await maybeDispatchAutoReply(supabase, {
       settings,
       ruleMode,

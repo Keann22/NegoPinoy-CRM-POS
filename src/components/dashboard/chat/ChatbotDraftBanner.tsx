@@ -16,6 +16,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
 import { createOrderFromDraft } from '@/lib/chatbot/create-order-from-draft';
+import { CheckerVerdictBadge } from '@/components/dashboard/chatbot/CheckerVerdictBadge';
 import type { BuyerNeedsMemory, ChatbotReply } from '@/types';
 
 interface Props {
@@ -120,6 +121,12 @@ export function ChatbotDraftBanner({
                   <AlertTriangle className="w-3 h-3" /> Escalate
                 </Badge>
               )}
+              <CheckerVerdictBadge
+                verdict={draft.checkerVerdict}
+                problems={draft.checkerProblems}
+                source={draft.checkerSource}
+                blocked={draft.checkerBlocked}
+              />
             </>
           )}
           {buyerChips.slice(0, 4).map((c) => (

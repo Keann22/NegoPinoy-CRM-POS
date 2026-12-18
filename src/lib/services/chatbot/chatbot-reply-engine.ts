@@ -1,5 +1,6 @@
 import type {
   BuyerNeedsMemory,
+  ChatbotAnswerCheckResult,
   ChatbotSettings,
   ChatbotTopic,
   CopilotHandoffInstruction,
@@ -50,6 +51,8 @@ export interface GeneratedChatbotReply {
   photoDraftReplaced: boolean;
   /** Validated catalog productId when the bot wants to attach a signed /shop link. */
   attachShopProductId?: string | null;
+  answerCheck?: ChatbotAnswerCheckResult | null;
+  checkerBlocked?: boolean;
 }
 
 const VALID_HANDOFF_INTENTS = new Set<CopilotHandoffIntent>([

@@ -49,6 +49,38 @@ export type ChatbotReplyStatus =
 
 export type ChatbotVerdict = 'good' | 'edited' | 'wrong';
 
+export type AnswerCheckerMode = 'off' | 'shadow' | 'enforce';
+export type AnswerCheckerVerdict = 'ok' | 'fix' | 'hold';
+export type AnswerCheckerSource = 'rules_only' | 'rules+ai' | 'ai_error' | 'skipped';
+export type AnswerProblemSeverity = 'hold' | 'warn';
+export type AnswerProblemLayer = 'rules' | 'ai';
+
+export interface AnswerProblem {
+  code: string;
+  detail: string;
+  severity: AnswerProblemSeverity;
+  layer: AnswerProblemLayer;
+}
+
+export interface ChatbotAnswerCheckResult {
+  verdict: AnswerCheckerVerdict | null;
+  problems: AnswerProblem[];
+  source: AnswerCheckerSource;
+  tokensIn: number | null;
+  tokensOut: number | null;
+}
+
+export interface ChatbotCheckerStats7d {
+  checkedCount: number;
+  heldCount: number;
+  fixCount: number;
+  okCount: number;
+  aiCallsCount: number;
+  tokensIn: number;
+  tokensOut: number;
+  estimatedCostPhp: number;
+}
+
 export type CopilotHandoffIntent =
   | 'new_order'
   | 'edit_order'
@@ -120,6 +152,8 @@ export interface ChatbotSettings {
   shopLinksEnabled: boolean;
   shopAutoCreateSukiCod: boolean;
   shopBaseUrl: string | null;
+  answerCheckerMode: AnswerCheckerMode;
+  answerCheckerDailyCap: number;
   updatedAt: string;
   updatedByName: string | null;
 }
@@ -281,6 +315,12 @@ export interface ChatbotReply {
   fbMid: string | null;
   handoffSentAt?: string | null;
   handoffMeta?: ChatbotHandoffMeta | null;
+  checkerVerdict?: AnswerCheckerVerdict | null;
+  checkerProblems?: AnswerProblem[] | null;
+  checkerSource?: AnswerCheckerSource | null;
+  checkerBlocked?: boolean;
+  checkerTokensIn?: number | null;
+  checkerTokensOut?: number | null;
   createdAt: string;
 }
 
@@ -325,6 +365,7 @@ export interface ChatbotDashboardData {
   accuracyByTopic: ChatbotTopicAccuracy[];
   todayAiCallCount: number;
   deliveryStatus?: MessengerDeliveryStatus;
+  checkerStats7d?: ChatbotCheckerStats7d;
 }
 
 export interface ChatbotSimulateTurn {

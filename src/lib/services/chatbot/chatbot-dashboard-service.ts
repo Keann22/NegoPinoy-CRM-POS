@@ -1,11 +1,13 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
   BuyerNeedsMemory,
+  ChatbotCheckerStats7d,
   ChatbotDashboardData,
   ChatbotReply,
   ChatbotTopicAccuracy,
   ChatbotVerdict,
 } from '@/types';
+import { estimateCheckerCostPhp } from './chatbot-answer-checker';
 import { ChatbotError, saveVerifiedFaq } from './chatbot-knowledge-service';
 import { loadChatbotSettingsAndRules, mapReplyRow } from './chatbot-settings-service';
 import { getMessengerDeliveryStatus } from './messenger-send-service';
@@ -35,13 +37,41 @@ export async function countTodayAiCalls(supabase: SupabaseClient): Promise<numbe
 }
 
 export async function getChatbotDashboardData(supabase: SupabaseClient): Promise<ChatbotDashboardData> {
-  const [{ settings, rules }, repliesRes, statsRes, todayAiCallCount] = await Promise.all([
+  const sevenDaysAgoIso = new Date(Date.now() - 7 * 24 * 3600_000).toISOString();
+  const [{ settings, rules }, repliesRes, statsRes, todayAiCallCount, checker7dRes] = await Promise.all([
     loadChatbotSettingsAndRules(supabase),
     supabase.from('chatbot_replies').select('*').order('created_at', { ascending: false }).limit(80),
     supabase.from('chatbot_replies').select('topic, verdict').not('verdict', 'is', null).limit(2000),
     countTodayAiCalls(supabase),
+    supabase
+      .from('chatbot_replies')
+      .select('checker_verdict, checker_source, checker_tokens_in, checker_tokens_out')
+      .gte('created_at', sevenDaysAgoIso)
+      .not('checker_source', 'is', null)
+      .limit(5000),
   ]);
   if (repliesRes.error) throw repliesRes.error;
+
+  const checkerStats7d: ChatbotCheckerStats7d = {
+    checkedCount: 0,
+    heldCount: 0,
+    fixCount: 0,
+    okCount: 0,
+    aiCallsCount: 0,
+    tokensIn: 0,
+    tokensOut: 0,
+    estimatedCostPhp: 0,
+  };
+  for (const row of checker7dRes.data || []) {
+    if (row.checker_source !== 'skipped') checkerStats7d.checkedCount++;
+    if (row.checker_verdict === 'hold') checkerStats7d.heldCount++;
+    else if (row.checker_verdict === 'fix') checkerStats7d.fixCount++;
+    else if (row.checker_verdict === 'ok') checkerStats7d.okCount++;
+    if (row.checker_source === 'rules+ai') checkerStats7d.aiCallsCount++;
+    checkerStats7d.tokensIn += Number(row.checker_tokens_in || 0);
+    checkerStats7d.tokensOut += Number(row.checker_tokens_out || 0);
+  }
+  checkerStats7d.estimatedCostPhp = estimateCheckerCostPhp(checkerStats7d.tokensIn, checkerStats7d.tokensOut);
 
   const counts = new Map<string, { total: number; good: number; edited: number; wrong: number }>();
   for (const r of statsRes.data || []) {
@@ -75,6 +105,7 @@ export async function getChatbotDashboardData(supabase: SupabaseClient): Promise
     accuracyByTopic,
     todayAiCallCount,
     deliveryStatus: getMessengerDeliveryStatus(),
+    checkerStats7d,
   };
 }
 

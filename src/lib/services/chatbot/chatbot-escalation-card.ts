@@ -70,6 +70,12 @@ export async function insertBurstReplyRow(
       order_draft_json: generated.orderDraft,
       status: params.status,
       ...(params.handoffMeta ? { handoff_meta: params.handoffMeta } : {}),
+      checker_verdict: generated.answerCheck?.verdict ?? null,
+      checker_problems: generated.answerCheck?.problems ?? null,
+      checker_source: generated.answerCheck?.source ?? null,
+      checker_blocked: Boolean(generated.checkerBlocked),
+      checker_tokens_in: generated.answerCheck?.tokensIn ?? null,
+      checker_tokens_out: generated.answerCheck?.tokensOut ?? null,
     })
     .select('id')
     .single();

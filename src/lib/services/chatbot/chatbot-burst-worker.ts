@@ -11,6 +11,7 @@ import {
   persistHumanTakeoverPause,
 } from './chatbot-auto-dispatch';
 import { dispatchBurstReplyAndHandoff } from './chatbot-burst-dispatch';
+import { checkChatbotAnswer, countTodayCheckerAiCalls } from './chatbot-answer-checker';
 import { parsePendingHandoff, prunePendingHandoff, shouldClearPendingHandoff } from './chatbot-pending-handoff';
 import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
 import { botMayAnswerThread, logIdsToMarkWhilePaused, runHandBackStep } from './chatbot-handback';
@@ -93,6 +94,8 @@ export async function scanTransferredInquiries(
     .select('id', { count: 'exact', head: true })
     .gte('created_at', startOfTodayPhtIso());
   let remainingBudget = Math.max(0, settings.maxDailyAiCalls - Number(todayCount || 0));
+  let todayCheckerAiCalls =
+    settings.answerCheckerMode === 'off' ? 0 : await countTodayCheckerAiCalls(supabase).catch(() => 0);
 
   let scannedThreads = 0;
   let draftsCreated = 0;
@@ -297,6 +300,32 @@ export async function scanTransferredInquiries(
         hasOverdueInstallment: ctx.customer?.hasOverdueLayaway,
         shouldEscalate: generated.shouldEscalate,
       });
+
+      const checkerThreadLines = earlierTranscriptText(
+        cls.cleanTranscript,
+        customerLines[0]?.created_at ?? null,
+        { maxLines: 10, maxChars: 1800 }
+      );
+      const checkRes = await checkChatbotAnswer({
+        supabase,
+        mode: settings.answerCheckerMode,
+        dailyCap: settings.answerCheckerDailyCap,
+        skipFixedText: generated.aiFailed || generated.photoDraftReplaced,
+        todayAiCallsUsed: todayCheckerAiCalls,
+        draftReply: generated.draftReply,
+        latestCustomerText,
+        recentThreadLines: checkerThreadLines,
+        matchedProducts: ctx.matchedProducts,
+        matchedFaqs: ctx.matchedFaqs,
+        recommendedPicks: generated.recommendedPicks,
+        customer: ctx.customer,
+        customerQuestions: generated.customerQuestions,
+      });
+      if (checkRes.answerCheck.source === 'rules+ai') {
+        todayCheckerAiCalls++;
+      }
+      generated.answerCheck = checkRes.answerCheck;
+      generated.checkerBlocked = checkRes.checkerBlocked;
 
       const nowIso = new Date().toISOString();
       await supabase.from('chatbot_sessions').upsert({

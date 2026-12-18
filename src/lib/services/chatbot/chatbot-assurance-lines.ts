@@ -72,6 +72,8 @@ export function pickSoftEscalationMessage(params: {
   stagedActionType?: string | null;
   /** The bot could answer, but the topic is Draft & Copy Only (Auto-Send ON): the agent sends the draft. */
   draftOnlyOnly?: boolean;
+  /** Held by Answer Checker in enforce mode: never send the raw draft. */
+  checkerBlocked?: boolean;
 }): {
   text: string;
   sentDraft: boolean;
@@ -84,7 +86,7 @@ export function pickSoftEscalationMessage(params: {
   const copilotLine = assuranceLineForCopilotAction(params.stagedActionType);
   const assuranceLines: string[] = [];
 
-  if (params.photoGuarded && params.photoDraftReplaced && params.draftReply.trim()) {
+  if (!params.checkerBlocked && params.photoGuarded && params.photoDraftReplaced && params.draftReply.trim()) {
     let text = params.draftReply.trim();
     if (copilotLine) {
       text = appendUniqueLine(text, copilotLine);
@@ -100,6 +102,7 @@ export function pickSoftEscalationMessage(params: {
   }
 
   const canSendDraft =
+    !params.checkerBlocked &&
     params.ruleMode === 'auto_send' &&
     params.confidence >= params.ruleMinConfidence &&
     !params.aiFailed &&

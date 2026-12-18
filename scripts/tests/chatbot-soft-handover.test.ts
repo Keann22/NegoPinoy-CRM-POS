@@ -71,6 +71,8 @@ function makeSettings(overrides: Partial<ChatbotSettings> = {}): ChatbotSettings
     shopLinksEnabled: true,
     shopAutoCreateSukiCod: false,
     shopBaseUrl: null,
+    answerCheckerMode: 'shadow',
+    answerCheckerDailyCap: 300,
     updatedAt: new Date().toISOString(),
     updatedByName: null,
     ...overrides,

@@ -1,5 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
+  AnswerCheckerMode,
+  AnswerCheckerSource,
+  AnswerCheckerVerdict,
+  AnswerProblem,
   BuyerNeedsMemory,
   ChatbotHandoffMeta,
   ChatbotReply,
@@ -58,6 +62,10 @@ export function mapSettingsRow(r: Record<string, unknown>): ChatbotSettings {
     shopLinksEnabled: r.shop_links_enabled !== false,
     shopAutoCreateSukiCod: Boolean(r.shop_auto_create_suki_cod),
     shopBaseUrl: r.shop_base_url ? String(r.shop_base_url) : null,
+    answerCheckerMode: (['off', 'shadow', 'enforce'].includes(String(r.answer_checker_mode))
+      ? String(r.answer_checker_mode)
+      : 'shadow') as AnswerCheckerMode,
+    answerCheckerDailyCap: Math.max(10, Math.min(2000, Number(r.answer_checker_daily_cap ?? 300))),
     updatedAt: String(r.updated_at || new Date().toISOString()),
     updatedByName: r.updated_by_name ? String(r.updated_by_name) : null,
   };
@@ -115,6 +123,16 @@ export function mapReplyRow(r: Record<string, unknown>): ChatbotReply {
     fbMid: r.fb_mid ? String(r.fb_mid) : null,
     handoffSentAt: r.handoff_sent_at ? String(r.handoff_sent_at) : null,
     handoffMeta: (r.handoff_meta as ChatbotHandoffMeta | null) ?? null,
+    checkerVerdict: (['ok', 'fix', 'hold'].includes(String(r.checker_verdict))
+      ? String(r.checker_verdict)
+      : null) as AnswerCheckerVerdict | null,
+    checkerProblems: Array.isArray(r.checker_problems) ? (r.checker_problems as AnswerProblem[]) : null,
+    checkerSource: (['rules_only', 'rules+ai', 'ai_error', 'skipped'].includes(String(r.checker_source))
+      ? String(r.checker_source)
+      : null) as AnswerCheckerSource | null,
+    checkerBlocked: Boolean(r.checker_blocked),
+    checkerTokensIn: r.checker_tokens_in != null ? Number(r.checker_tokens_in) : null,
+    checkerTokensOut: r.checker_tokens_out != null ? Number(r.checker_tokens_out) : null,
     createdAt: String(r.created_at),
   };
 }
@@ -201,6 +219,12 @@ export async function updateChatbotSettings(
   }
   if (patch.shopBaseUrl !== undefined) {
     dbPatch.shop_base_url = patch.shopBaseUrl ? patch.shopBaseUrl.trim() : null;
+  }
+  if (patch.answerCheckerMode === 'off' || patch.answerCheckerMode === 'shadow' || patch.answerCheckerMode === 'enforce') {
+    dbPatch.answer_checker_mode = patch.answerCheckerMode;
+  }
+  if (typeof patch.answerCheckerDailyCap === 'number') {
+    dbPatch.answer_checker_daily_cap = Math.max(10, Math.min(2000, Math.round(patch.answerCheckerDailyCap)));
   }
 
   const { data, error } = await supabase

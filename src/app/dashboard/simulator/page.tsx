@@ -140,6 +140,7 @@ export default function SimulatorPage() {
         <ChatbotShadowQueuePanel
           replies={data.replies}
           accuracyByTopic={data.accuracyByTopic}
+          checkerStats7d={data.checkerStats7d}
           busyId={busyId}
           onCopy={handleCopy}
           onCreateOrder={handleCreateOrder}
@@ -172,6 +173,7 @@ export default function SimulatorPage() {
           settings={data.settings}
           rules={data.rules}
           todayAiCallCount={data.todayAiCallCount}
+          checkerStats7d={data.checkerStats7d}
           deliveryStatus={data.deliveryStatus}
           busyId={busyId}
           onSaveSettings={saveSettings}

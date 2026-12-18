@@ -89,8 +89,13 @@ export function decideEscalationPath(params: {
   autoSendEnabled: boolean;
   sensitiveStaged: boolean;
   escalationKind: EscalationKind;
+  checkerBlocked?: boolean;
 }): { needsEscalation: boolean; cannotAnswer: boolean; draftOnlyOnly: boolean } {
-  const cannotAnswer = params.shouldEscalate || params.aiFailed || params.confidence < params.ruleMinConfidence;
+  const cannotAnswer =
+    params.shouldEscalate ||
+    params.aiFailed ||
+    params.confidence < params.ruleMinConfidence ||
+    Boolean(params.checkerBlocked);
   const draftOnlyBlocked = params.escalateDraftOnlyTopics && params.ruleMode === 'draft_only';
   const needsEscalation =
     cannotAnswer ||
@@ -199,16 +204,21 @@ export function logIdsToMarkWhilePaused(
 }
 
 /** An open card in this chat that an agent must finish (complaint, cancel, payment, or a sensitive escalation). */
-export async function hasSensitiveOpenCard(supabase: SupabaseClient, psid: string): Promise<boolean> {
+export async function hasSensitiveOpenCard(
+  supabase: SupabaseClient,
+  psid: string,
+  excludeId?: string
+): Promise<boolean> {
   const since = new Date(Date.now() - 72 * 3_600_000).toISOString();
   const { data } = await supabase
     .from('messenger_ai_actions')
-    .select('action_type, ai_reasoning')
+    .select('id, action_type, ai_reasoning')
     .eq('psid', psid)
     .eq('status', 'pending_confirm')
     .gte('created_at', since)
     .limit(20);
   return (data ?? []).some((row) => {
+    if (excludeId && String(row.id) === excludeId) return false;
     const type = String(row.action_type || '');
     if (isSensitiveCardType(type)) return true;
     return type === 'chatbot_escalation' && isSensitiveEscalationReason(String(row.ai_reasoning || ''));

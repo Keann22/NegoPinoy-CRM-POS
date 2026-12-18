@@ -44,6 +44,8 @@ function makeSettings(overrides: Partial<ChatbotSettings> = {}): ChatbotSettings
     escalationHandoffMessage: DEFAULT_ESCALATION_HANDOFF_MESSAGE,
     escalationTelegramEnabled: false,
     escalateDraftOnlyTopics: true,
+    answerCheckerMode: 'shadow',
+    answerCheckerDailyCap: 300,
     updatedAt: new Date().toISOString(),
     updatedByName: null,
     ...overrides,

@@ -15,11 +15,13 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { useToast } from '@/hooks/use-toast';
-import type { ChatbotReply, ChatbotTopicAccuracy, ChatbotVerdict } from '@/types';
+import type { ChatbotCheckerStats7d, ChatbotReply, ChatbotTopicAccuracy, ChatbotVerdict } from '@/types';
+import { CheckerVerdictBadge } from './CheckerVerdictBadge';
 
 interface Props {
   replies: ChatbotReply[];
   accuracyByTopic: ChatbotTopicAccuracy[];
+  checkerStats7d?: ChatbotCheckerStats7d;
   busyId: string | null;
   onCopy: (reply: ChatbotReply) => Promise<void>;
   onCreateOrder: (replyId: string) => Promise<void>;
@@ -44,6 +46,7 @@ const TRANSFER_LABELS: Record<string, string> = {
 export function ChatbotShadowQueuePanel({
   replies,
   accuracyByTopic,
+  checkerStats7d,
   busyId,
   onCopy,
   onCreateOrder,
@@ -105,6 +108,16 @@ export function ChatbotShadowQueuePanel({
           </Card>
         ))}
       </div>
+
+      {/* 7-Day Answer Checker Summary */}
+      {checkerStats7d && (
+        <div className="rounded-xl border border-border/70 bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
+          <b>Answer Checker (7d):</b> {checkerStats7d.checkedCount} checked · {checkerStats7d.heldCount} held ·{' '}
+          {checkerStats7d.fixCount} fix · {checkerStats7d.aiCallsCount} AI calls ·{' '}
+          {checkerStats7d.tokensIn.toLocaleString('en-PH')} in / {checkerStats7d.tokensOut.toLocaleString('en-PH')} out
+          tokens · est. ₱{checkerStats7d.estimatedCostPhp.toFixed(2)}
+        </div>
+      )}
 
       {/* Filter Bar */}
       <div className="flex items-center gap-2">
@@ -181,6 +194,12 @@ export function ChatbotShadowQueuePanel({
                           Handoff sent
                         </Badge>
                       )}
+                      <CheckerVerdictBadge
+                        verdict={r.checkerVerdict}
+                        problems={r.checkerProblems}
+                        source={r.checkerSource}
+                        blocked={r.checkerBlocked}
+                      />
                     </div>
                   </div>
 
