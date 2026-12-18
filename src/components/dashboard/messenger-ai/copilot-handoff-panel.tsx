@@ -59,6 +59,7 @@ export function CopilotHandoffPanel({
   const [replyOpen, setReplyOpen] = useState(false);
   const [repliedHere, setRepliedHere] = useState(false);
   const sensitiveHost = isSensitiveCopilotCardType(hostActionType);
+  const otherSensitive = !sensitiveHost && Boolean(foldedHandoff.botContinueBlocked);
 
   return (
     <div className="min-w-0 border border-indigo-500/30 bg-indigo-500/5 rounded-xl p-2.5 space-y-2">
@@ -105,8 +106,14 @@ export function CopilotHandoffPanel({
         busy={busy}
         agentRepliedAt={foldedHandoff.agentRepliedAt}
         repliedHere={repliedHere}
-        botContinueDisabled={sensitiveHost}
-        botContinueDisabledHint={sensitiveHost ? 'Finish this card first' : undefined}
+        botContinueDisabled={sensitiveHost || otherSensitive}
+        botContinueDisabledHint={
+          sensitiveHost
+            ? 'Finish this card first'
+            : otherSensitive
+              ? 'Finish the open payment, cancel or damage card in this chat first'
+              : undefined
+        }
         onChoose={(reason) => onChooseHandBack(foldedHandoff.cardId, reason)}
       />
     </div>

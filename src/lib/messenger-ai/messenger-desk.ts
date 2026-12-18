@@ -6,6 +6,8 @@ export type MessengerDeskTab = 'reply' | 'followups' | 'checks';
 export interface MessengerDeskCounts {
   urgent: number;
   needReply: number;
+  /** Handoffs the agent already replied on: waiting for "Bot can continue / I'll keep this chat". */
+  giveBack: number;
   followups: number;
   totalBadge: number;
 }
@@ -34,8 +36,15 @@ export function isDeskSuppressedPath(pathname: string | null, tabParam: string |
   );
 }
 
+/** A chatbot handoff waits on this card (its own, or one folded onto it): reply, then hand back. */
 export function cardNeedsReply(action: MessengerAiAction): boolean {
   return action.actionType === 'chatbot_escalation' || Boolean(action.foldedHandoff);
+}
+
+/** The agent already replied in that chat; only "Bot can continue / I'll keep this chat" is left. */
+export function handoffAlreadyReplied(action: MessengerAiAction): boolean {
+  if (action.actionType === 'chatbot_escalation') return Boolean(action.agentRepliedAt);
+  return Boolean(action.foldedHandoff?.agentRepliedAt);
 }
 
 export function splitDeskTabs(cards: MessengerAiAction[]): {
@@ -54,13 +63,16 @@ export function deskCounts(
   followups: ReadonlyArray<unknown>
 ): MessengerDeskCounts {
   const urgent = cards.filter((a) => Boolean(a.urgentPopup)).length;
-  const needReply = cards.filter((a) => cardNeedsReply(a)).length;
+  const handoffCards = cards.filter((a) => cardNeedsReply(a));
+  const giveBack = handoffCards.filter((a) => handoffAlreadyReplied(a)).length;
+  const needReply = handoffCards.length - giveBack;
   const followupCount = followups.length;
   return {
     urgent,
     needReply,
+    giveBack,
     followups: followupCount,
-    totalBadge: urgent + needReply + followupCount,
+    totalBadge: urgent + needReply + giveBack + followupCount,
   };
 }
 
@@ -70,6 +82,7 @@ export function deskLabel(counts: MessengerDeskCounts): string {
   if (counts.needReply > 0) {
     parts.push(`${counts.needReply} ${counts.needReply === 1 ? 'needs' : 'need'} reply`);
   }
+  if (counts.giveBack > 0) parts.push(`${counts.giveBack} to give back to bot`);
   if (counts.followups > 0) {
     parts.push(`${counts.followups} follow-up${counts.followups === 1 ? '' : 's'}`);
   }
@@ -80,6 +93,7 @@ export function defaultDeskTab(counts: MessengerDeskCounts): MessengerDeskTab {
   if (counts.urgent > 0) return 'checks';
   if (counts.needReply > 0) return 'reply';
   if (counts.followups > 0) return 'followups';
+  if (counts.giveBack > 0) return 'reply';
   return 'checks';
 }
 

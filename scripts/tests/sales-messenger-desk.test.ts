@@ -106,6 +106,32 @@ function makeAction(overrides: Partial<MessengerAiAction> = {}): MessengerAiActi
   assert.equal(defaultDeskTab(followupsOnly), 'followups');
 }
 
+// 2b. Handoffs the agent already replied on are "to give back to bot", not "need reply".
+{
+  const replied = new Date(Date.now() - 10 * 60_000).toISOString();
+  const counts = deskCounts(
+    [
+      makeAction({ id: 'e1', actionType: 'chatbot_escalation', urgentPopup: false, agentRepliedAt: replied }),
+      makeAction({
+        id: 'f1',
+        actionType: 'payment_proof',
+        urgentPopup: false,
+        foldedHandoff: { cardId: 'e2', reason: null, agentRepliedAt: replied, pendingItems: [] },
+      }),
+      makeAction({ id: 'e3', actionType: 'chatbot_escalation', urgentPopup: false, agentRepliedAt: null }),
+    ],
+    []
+  );
+  assert.equal(counts.needReply, 1);
+  assert.equal(counts.giveBack, 2);
+  assert.equal(counts.totalBadge, 3);
+  assert.equal(deskLabel(counts), '1 needs reply · 2 to give back to bot');
+
+  const giveBackCard = makeAction({ id: 'e1', actionType: 'chatbot_escalation', urgentPopup: false, agentRepliedAt: replied });
+  assert.equal(defaultDeskTab(deskCounts([giveBackCard], [{ id: 'fu-1' }])), 'followups', 'follow-ups before give-backs');
+  assert.equal(defaultDeskTab(deskCounts([giveBackCard], [])), 'reply');
+}
+
 // 3. Tab split: Needs reply vs Checks (urgent first).
 {
   const nonUrgentEdit = makeAction({

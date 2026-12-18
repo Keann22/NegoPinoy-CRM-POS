@@ -7,7 +7,23 @@ import type {
   PendingHandoff,
   PendingHandoffItem,
 } from '@/types';
+import { isSensitiveCardType, isSensitiveEscalationReason } from '@/lib/services/chatbot/chatbot-handback';
 import { isRealAgentReply } from './escalation-card-state';
+
+/** Same window as `hasSensitiveOpenCard` (server refuses "Bot can continue" within it). */
+const SENSITIVE_WINDOW_MS = 72 * 3_600_000;
+
+/**
+ * True when another open card in this chat blocks "Bot can continue" — mirrors
+ * `hasSensitiveOpenCard` so the button is disabled instead of failing with a 409.
+ */
+function blocksBotContinue(card: MessengerAiAction, handoffId: string, nowMs: number): boolean {
+  if (card.id === handoffId) return false;
+  const createdMs = Date.parse(card.createdAt);
+  if (Number.isFinite(createdMs) && nowMs - createdMs > SENSITIVE_WINDOW_MS) return false;
+  if (isSensitiveCardType(card.actionType)) return true;
+  return card.actionType === 'chatbot_escalation' && isSensitiveEscalationReason(card.aiReasoning);
+}
 
 /**
  * Folds each chat's open `chatbot_escalation` card into its most urgent other open
@@ -16,7 +32,8 @@ import { isRealAgentReply } from './escalation-card-state';
  */
 export function foldHandoffCards(
   cards: MessengerAiAction[],
-  pendingByPsid: Map<string, PendingHandoffItem[]>
+  pendingByPsid: Map<string, PendingHandoffItem[]>,
+  nowMs = Date.now()
 ): MessengerAiAction[] {
   const ordered = sortByCopilotUrgency(cards);
   const hostIdByPsid = new Map<string, string>();
@@ -46,6 +63,7 @@ export function foldHandoffCards(
       pendingItems: pendingByPsid.get(psid) ?? [],
       chatbotReplyId: payload?.chatbotReplyId ?? null,
       suggestedReply: payload?.suggestedReply ?? handoff.draftReply ?? null,
+      botContinueBlocked: ordered.some((c) => c.psid === psid && blocksBotContinue(c, handoff.id, nowMs)),
     });
     foldedHandoffIds.add(handoff.id);
   }

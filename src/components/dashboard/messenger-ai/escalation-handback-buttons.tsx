@@ -65,7 +65,7 @@ export function EscalationHandBackButtons({
       </div>
       {botContinueDisabled && botContinueDisabledHint ? (
         <p className="text-[10px] font-medium text-amber-700 dark:text-amber-300">
-          {botContinueDisabledHint} — &ldquo;Bot can continue&rdquo; unlocks after you finish this card.
+          {botContinueDisabledHint} — &ldquo;Bot can continue&rdquo; unlocks after that.
         </p>
       ) : (
         <p className="text-[10px] text-muted-foreground">

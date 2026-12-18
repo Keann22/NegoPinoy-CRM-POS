@@ -134,6 +134,51 @@ async function main() {
   assert.equal(alone[0].pendingHandoffItems?.length, 1);
 }
 
+// 3b. botContinueBlocked mirrors hasSensitiveOpenCard: any other sensitive card in the chat
+//     within 72h blocks "Bot can continue", even when it isn't the host; the handoff itself never does.
+{
+  const note = (id: string, psid: string) =>
+    makeAction({
+      id,
+      psid,
+      actionType: 'delivery_or_order_note',
+      proposedPayload: { kind: 'delivery_or_order_note', orderId: 'ord-1', deliveryNote: 'Call first' },
+    });
+  const cancel = (id: string, psid: string, hoursAgo: number) =>
+    makeAction({
+      id,
+      psid,
+      actionType: 'order_cancel',
+      createdAt: minsAgoIso(hoursAgo * 60),
+      proposedPayload: { kind: 'order_cancel', orderId: 'ord-1', reason: 'Changed mind' },
+    });
+  const hostOf = (list: MessengerAiAction[]) => list.find((c) => c.foldedHandoff)?.foldedHandoff;
+
+  const plain = foldHandoffCards([note('n1', 'psid-d'), makeHandoff('esc-d', 'psid-d')], new Map(), nowMs);
+  assert.equal(hostOf(plain)?.botContinueBlocked, false, 'note only: hand-back allowed');
+
+  const withCancel = foldHandoffCards(
+    [note('n2', 'psid-e'), cancel('c2', 'psid-e', 1), makeHandoff('esc-e', 'psid-e')],
+    new Map(),
+    nowMs
+  );
+  assert.equal(hostOf(withCancel)?.botContinueBlocked, true, 'open cancel in the chat blocks it');
+
+  const oldCancel = foldHandoffCards(
+    [note('n3', 'psid-f'), cancel('c3', 'psid-f', 100), makeHandoff('esc-f', 'psid-f')],
+    new Map(),
+    nowMs
+  );
+  assert.equal(hostOf(oldCancel)?.botContinueBlocked, false, 'cancel older than 72h: server allows it too');
+
+  const otherChat = foldHandoffCards(
+    [note('n4', 'psid-g'), cancel('c4', 'psid-h', 1), makeHandoff('esc-g', 'psid-g')],
+    new Map(),
+    nowMs
+  );
+  assert.equal(hostOf(otherChat)?.botContinueBlocked, false, "another customer's cancel doesn't count");
+}
+
 // 4. Pending questions: dropped after 12h, dropped when real Business Suite agent replied after passedAt,
 //    kept when agent replied before passedAt; bot / failed / Meta notice rows don't count.
 {

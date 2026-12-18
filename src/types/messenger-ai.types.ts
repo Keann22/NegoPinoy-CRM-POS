@@ -226,6 +226,8 @@ export interface CopilotFoldedHandoff {
   pendingItems: PendingHandoffItem[];
   chatbotReplyId?: string | null;
   suggestedReply?: string | null;
+  /** Another open payment / cancel / damage card (or hard escalation) in this chat blocks "Bot can continue". */
+  botContinueBlocked?: boolean;
 }
 
 export interface MessengerAiAction {

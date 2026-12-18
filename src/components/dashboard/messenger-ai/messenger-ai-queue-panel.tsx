@@ -62,7 +62,11 @@ export function MessengerAiQueuePanel({
   );
   const counts = useMemo(() => {
     const c = { all: actions.length, urgent: urgentIds.size, escalations: 0, payments: 0, new_orders: 0, edits: 0, holds: 0, cancels: 0, promises: 0, other: 0 };
-    for (const a of actions) c[queueFilterKeyOf(ruleTypeForAction(a))]++;
+    for (const a of actions) {
+      c[queueFilterKeyOf(ruleTypeForAction(a))]++;
+      // A chatbot handoff folded onto this card still waits on a reply: count it under Needs Reply too.
+      if (a.foldedHandoff) c.escalations++;
+    }
     return c;
   }, [actions, urgentIds]);
 
@@ -82,7 +86,11 @@ export function MessengerAiQueuePanel({
         ? sorted
         : filter === 'urgent'
           ? sorted.filter((a) => urgentIds.has(a.id))
-          : sorted.filter((a) => queueFilterKeyOf(ruleTypeForAction(a)) === filter),
+          : sorted.filter(
+              (a) =>
+                queueFilterKeyOf(ruleTypeForAction(a)) === filter ||
+                (filter === 'escalations' && Boolean(a.foldedHandoff))
+            ),
     [sorted, filter, urgentIds]
   );
 
