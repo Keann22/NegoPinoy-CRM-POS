@@ -10,18 +10,19 @@ import type { ChatbotSettings, ChatbotTopicRule } from '@/types';
 
 /**
  * With "Hand Off Draft-Only Topics" ON, every topic left in Draft & Copy Only gets the holding reply
- * once Master Auto-Send is ON. If no topic is on Auto-Send, the bot never answers a chat itself.
+ * (once per chat) once Master Auto-Send is ON. If no topic is on Auto-Send, the bot never answers a chat itself.
  */
 export function draftOnlyHandoffWarning(settings: ChatbotSettings, rules: ChatbotTopicRule[]): string | null {
   if (!settings.escalateDraftOnlyTopics) return null;
   const enabled = rules.filter((r) => r.enabled);
   const draftOnly = enabled.filter((r) => r.mode === 'draft_only');
   if (enabled.length === 0 || draftOnly.length === 0) return null;
-  const pause = `pauses itself for ${settings.humanPauseHours} h`;
+  // Soft handover (2026-12-18): no pause; one holding reply, then quiet on those topics until an agent replies.
+  const pause = 'stays quiet on those topics until an agent replies (it still answers Auto-Send topics)';
   if (draftOnly.length === enabled.length) {
-    return `All ${enabled.length} topics are Draft & Copy Only. With Master Auto-Send ON, the chatbot will not answer any chat itself: every chat Meta hands over gets the holding reply and the bot ${pause}. Set some topics to Auto-Send first, or turn off "Hand Off Draft-Only Topics".`;
+    return `All ${enabled.length} topics are Draft & Copy Only. With Master Auto-Send ON, the chatbot will not answer any chat itself: every chat Meta hands over gets the holding reply once, then the bot stays quiet until an agent replies. Set some topics to Auto-Send first, or turn off "Hand Off Draft-Only Topics".`;
   }
-  return `${draftOnly.length} of ${enabled.length} topics are Draft & Copy Only (${draftOnly.map((r) => r.label).join(', ')}). With Master Auto-Send ON, chats on those topics get the holding reply instead of an answer, and the bot ${pause}.`;
+  return `${draftOnly.length} of ${enabled.length} topics are Draft & Copy Only (${draftOnly.map((r) => r.label).join(', ')}). With Master Auto-Send ON, chats on those topics get the holding reply (once) instead of an answer, and the bot ${pause}.`;
 }
 
 interface Props {

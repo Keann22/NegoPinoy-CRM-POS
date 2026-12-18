@@ -9,6 +9,7 @@ import {
   SENSITIVE_CARD_TYPES,
   applyAgentHandBackChoice,
   classifyEscalationKind,
+  decideEscalationPath,
   isSensitiveCardType,
   isSensitiveEscalationReason,
 } from '@/lib/services/chatbot/chatbot-handback';
@@ -161,7 +162,18 @@ async function run() {
   assert.equal(classifyEscalationKind({ escalationReason: 'Payment dispute on GCash' }), 'hard');
   assert.equal(classifyEscalationKind({ escalationReason: 'Customer angry at delay' }), 'hard');
   assert.equal(classifyEscalationKind({ transferReason: 'community_standards' }), 'hard');
-  assert.equal(classifyEscalationKind({ transferReason: 'payment_completed' }), 'hard');
+  // "Payment completed" is the chat's last transfer, so it stays on later messages: hard only for the photo
+  assert.equal(classifyEscalationKind({ transferReason: 'payment_completed', hasImage: true }), 'hard');
+  assert.equal(
+    classifyEscalationKind({ transferReason: 'payment_completed', customerText: 'Magkano po yung 30kg rice barrel?' }),
+    'soft'
+  );
+  // A trust question before buying is not an accusation
+  assert.equal(classifyEscalationKind({ customerText: 'Legit po ba kayo? baka scam' }), 'soft');
+  assert.equal(classifyEscalationKind({ escalationReason: 'Customer asks if the store is legit or a scam' }), 'soft');
+  assert.equal(classifyEscalationKind({ customerText: 'Na-scam ako sa inyo, walang dumating' }), 'hard');
+  assert.equal(classifyEscalationKind({ customerText: 'Scammer kayo!' }), 'hard');
+  assert.equal(classifyEscalationKind({ escalationReason: 'Customer says they were scammed' }), 'hard');
   assert.equal(classifyEscalationKind({ stagedActionType: 'damage_or_complaint' }), 'hard');
   assert.equal(classifyEscalationKind({ stagedActionType: 'order_cancel' }), 'hard');
   assert.equal(classifyEscalationKind({ stagedActionType: 'payment_proof' }), 'hard');
@@ -426,6 +438,158 @@ async function run() {
   ];
   const FORBIDDEN_RE = /\b(done|confirmed|processed|cancelled|payment received|copilot|inventory|crm|ai agent|chatbot)\b/i;
   for (const line of allCustomerLines) {
+    assert.equal(FORBIDDEN_RE.test(line), false, `Forbidden wording found in: ${line}`);
+  }
+
+  // 6. Review fixes (2026-12-18)
+  // 6a. Draft-only topic in Shadow Mode is a normal draft; with Auto-Send ON it hands off.
+  const pathBase = {
+    shouldEscalate: false,
+    aiFailed: false,
+    confidence: 0.9,
+    ruleMode: 'draft_only' as const,
+    ruleMinConfidence: 0.85,
+    escalateDraftOnlyTopics: true,
+    sensitiveStaged: false,
+    escalationKind: 'soft' as const,
+  };
+  assert.deepEqual(decideEscalationPath({ ...pathBase, autoSendEnabled: false }), {
+    needsEscalation: false,
+    cannotAnswer: false,
+    draftOnlyOnly: false,
+  });
+  assert.deepEqual(decideEscalationPath({ ...pathBase, autoSendEnabled: true }), {
+    needsEscalation: true,
+    cannotAnswer: false,
+    draftOnlyOnly: true,
+  });
+  // Can't answer still hands off in Shadow Mode (that question really is pending)
+  assert.equal(decideEscalationPath({ ...pathBase, autoSendEnabled: false, shouldEscalate: true }).needsEscalation, true);
+  assert.equal(decideEscalationPath({ ...pathBase, autoSendEnabled: false, confidence: 0.5 }).needsEscalation, true);
+  assert.equal(decideEscalationPath({ ...pathBase, autoSendEnabled: false, aiFailed: true }).needsEscalation, true);
+  assert.equal(decideEscalationPath({ ...pathBase, autoSendEnabled: true, shouldEscalate: true }).draftOnlyOnly, false);
+  // Auto-send topic answering fine: no hand-off
+  assert.equal(
+    decideEscalationPath({ ...pathBase, ruleMode: 'auto_send', autoSendEnabled: true }).needsEscalation,
+    false
+  );
+
+  // 6b. Draft-only after the holding reply: stay quiet (no "Ipapasa ko rin po ito" on every message)
+  const draftOnlyQuiet = pickSoftEscalationMessage({
+    settings,
+    ruleMode: 'draft_only',
+    ruleMinConfidence: 0.8,
+    confidence: 0.9,
+    draftReply: 'Salamat din po!',
+    photoGuarded: false,
+    existingPending: firstSet.pending,
+    itemLabel: 'salamat po',
+    draftOnlyOnly: true,
+  });
+  assert.equal(draftOnlyQuiet.silent, true);
+  assert.equal(draftOnlyQuiet.text, '');
+  const draftOnlyWithCopilot = pickSoftEscalationMessage({
+    settings,
+    ruleMode: 'draft_only',
+    ruleMinConfidence: 0.8,
+    confidence: 0.9,
+    draftReply: 'Sige po',
+    photoGuarded: false,
+    existingPending: firstSet.pending,
+    itemLabel: 'order',
+    stagedActionType: 'order_create',
+    draftOnlyOnly: true,
+  });
+  assert.equal(draftOnlyWithCopilot.silent, false);
+  assert.equal(draftOnlyWithCopilot.text, orderLine);
+  // First draft-only message still gets the holding reply
+  const draftOnlyFirst = pickSoftEscalationMessage({
+    settings,
+    ruleMode: 'draft_only',
+    ruleMinConfidence: 0.8,
+    confidence: 0.9,
+    draftReply: 'Ang 25kg po ay ₱1,640.',
+    photoGuarded: false,
+    existingPending: null,
+    itemLabel: 'presyo',
+    draftOnlyOnly: true,
+  });
+  assert.equal(draftOnlyFirst.usedHoldingMessage, true);
+  assert.equal(draftOnlyFirst.silent, false);
+
+  // Silent dispatch: nothing sent, no Telegram ping, card still extended
+  const quietSb = makeFakeSupabase();
+  let quietSends = 0;
+  let quietPings = 0;
+  const quietMeta = await dispatchEscalationHandoff(quietSb.client, {
+    settings: makeSettings({ escalationTelegramEnabled: true }),
+    psid: 'psid-quiet',
+    customerId: null,
+    customerName: 'Maria',
+    replyId: 'rep-quiet',
+    topic: 'general_greeting',
+    confidence: 0.9,
+    escalationReason: null,
+    draftReply: 'Salamat din po!',
+    photoGuarded: false,
+    chatExcerpt: 'salamat po',
+    attachmentUrl: null,
+    sourceLogIds: ['q1'],
+    lastCustomerMsgAt: t0,
+    copilotAlreadyStaged: false,
+    escalationKind: 'soft',
+    overrideMessage: draftOnlyQuiet.text,
+    skipCustomerMessage: draftOnlyQuiet.silent,
+    skipTelegram: true,
+    skipHandoverWatch: true,
+    sendReplyFn: async () => {
+      quietSends++;
+      return { ok: true, channel: 'pancake', messageId: 'm-q' };
+    },
+    sendTelegramFn: async () => {
+      quietPings++;
+      return { success: true };
+    },
+  });
+  assert.equal(quietSends, 0);
+  assert.equal(quietPings, 0);
+  assert.equal(quietMeta.holdingReplySent, false);
+  assert.equal(quietMeta.pausedUntil, null);
+  assert.equal(quietSb.cards.length, 1);
+
+  // 6c. A nudge that also asks something new is not a nudge (even if the model says about_pending)
+  const steelPending = upsertPendingHandoff(null, {
+    questions: ['gaano po kakapal yung stainless steel niya'],
+    reason: 'Thickness not in specs',
+    nowIso: t0,
+    holdingSent: true,
+  }).pending;
+  const nudge = (text: string, aboutPending = true) =>
+    isNudgeAboutPending({ aboutPending, latestCustomerText: text, pending: steelPending });
+  assert.equal(nudge('update po? and magkano po yung 30kg?'), false);
+  assert.equal(nudge('hello?? may 30kg po ba kayo'), false);
+  assert.equal(nudge('update po magkano yung 30kg'), false);
+  assert.equal(nudge('any update?'), true);
+  assert.equal(nudge('May update na po ba sa kapal ng steel?'), true);
+  assert.equal(nudge('nandyan na po ba yung sagot ni sales?'), true);
+  assert.equal(nudge('hello??', false), true);
+
+  // 6d. The staff-facing escalation reason never becomes the customer-facing label
+  const reasonOnly = extractPendingQuestionLabels({
+    customerQuestions: [],
+    escalationReason: 'Customer wants exact wall thickness; spec missing from description',
+    customerText: 'Gaano po kakapal yung 50L?',
+  });
+  assert.deepEqual(reasonOnly, ['Gaano po kakapal yung 50L']);
+  const noQuestion = extractPendingQuestionLabels({
+    customerQuestions: [],
+    escalationReason: 'Customer wants exact wall thickness; spec missing from description',
+    customerText: 'Juan Dela Cruz 09171234567 Brgy San Roque, Antipolo City, Rizal. Paki ship na po.',
+  });
+  assert.deepEqual(noQuestion, ['unang tanong ninyo']);
+  const reasonPending = upsertPendingHandoff(null, { questions: noQuestion, reason: 'x', nowIso: t0 }).pending;
+  assert.equal(/wall thickness|description/i.test(buildPendingReassuranceLine(reasonPending)), false);
+  for (const line of [draftOnlyWithCopilot.text, buildPendingReassuranceLine(reasonPending)]) {
     assert.equal(FORBIDDEN_RE.test(line), false, `Forbidden wording found in: ${line}`);
   }
 

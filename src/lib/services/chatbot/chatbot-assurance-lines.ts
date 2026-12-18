@@ -70,10 +70,14 @@ export function pickSoftEscalationMessage(params: {
   existingPending: PendingHandoff | null;
   itemLabel: string;
   stagedActionType?: string | null;
+  /** The bot could answer, but the topic is Draft & Copy Only (Auto-Send ON): the agent sends the draft. */
+  draftOnlyOnly?: boolean;
 }): {
   text: string;
   sentDraft: boolean;
   usedHoldingMessage: boolean;
+  /** Send nothing to the customer this time. */
+  silent: boolean;
   assuranceLines: string[];
 } {
   const alreadySentHolding = Boolean(params.existingPending?.holdingSentAt);
@@ -90,6 +94,7 @@ export function pickSoftEscalationMessage(params: {
       text: sanitizeCustomerFacingText(text),
       sentDraft: true,
       usedHoldingMessage: false,
+      silent: false,
       assuranceLines,
     };
   }
@@ -119,7 +124,21 @@ export function pickSoftEscalationMessage(params: {
       text: sanitizeCustomerFacingText(text),
       sentDraft: true,
       usedHoldingMessage: false,
+      silent: false,
       assuranceLines,
+    };
+  }
+
+  // Draft-only topic after the holding reply: the customer was already told the team will answer.
+  // Repeating "Ipapasa ko rin po ito..." on every message (even "salamat po") would be spam, so the
+  // bot stays quiet (only a Copilot assurance line, when one applies) and the card is extended.
+  if (alreadySentHolding && params.draftOnlyOnly) {
+    return {
+      text: copilotLine ? sanitizeCustomerFacingText(copilotLine) : '',
+      sentDraft: false,
+      usedHoldingMessage: false,
+      silent: !copilotLine,
+      assuranceLines: copilotLine ? [copilotLine] : [],
     };
   }
 
@@ -135,6 +154,7 @@ export function pickSoftEscalationMessage(params: {
       text: sanitizeCustomerFacingText(text),
       sentDraft: false,
       usedHoldingMessage: false,
+      silent: false,
       assuranceLines,
     };
   }
@@ -148,6 +168,7 @@ export function pickSoftEscalationMessage(params: {
     text: sanitizeCustomerFacingText(text),
     sentDraft: false,
     usedHoldingMessage: true,
+    silent: false,
     assuranceLines,
   };
 }

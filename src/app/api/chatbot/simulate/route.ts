@@ -149,6 +149,7 @@ export async function POST(req: Request) {
       stagedActionType: simulatedAction,
       copilotHandoffIntent: generated.copilotHandoff.intent,
       customerText,
+      hasImage: Boolean(body.imageDataUri),
     });
 
     let finalDraft = generated.draftReply;

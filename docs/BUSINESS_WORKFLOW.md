@@ -1818,6 +1818,24 @@ How it works (built 2026-12-01):
   (pause + holding reply + card). Owner approved (2026-12-18): Taglish assurance/reassurance
   wording, ~2h reminder cadence, and 12h expiry (re-asking after 12h starts a fresh handoff). Still
   open for the owner: which topics may switch from `draft_only` to `auto_send`.
+  **Review fixes (Claude, same day, before Auto-Send is on):**
+  - **Draft & Copy Only means "not allowed to send yet", not "can't answer".** All 6 topics are
+    draft-only, so every shadow draft had become a hand-off: "Naipasa ko na po sa sales team…" was
+    added even to a fully answered price question, the question was saved as pending, and the next
+    message told the AI not to answer it. Now in Shadow Mode a draft-only topic is a normal draft;
+    only questions the bot really can't answer (it escalates, low confidence, AI failed) are pending.
+    With Auto-Send ON a draft-only topic gets the holding reply once, then the bot stays quiet on
+    those topics until an agent replies (it used to add "Ipapasa ko rin po ito…" to every message,
+    "salamat po" included); the card is extended and Telegram pings once per pending set.
+  - **A nudge that also asks something new isn't a nudge** ("update po? magkano yung 30kg?"): the new
+    question is answered. Decided from the customer's own words, not only the AI's `about_pending`.
+  - **The AI's escalation reason never reaches the customer.** It is written for staff in English
+    ("Customer wants exact wall thickness…"); "tungkol sa …" lines use the customer's own question or
+    "unang tanong ninyo".
+  - **"Payment completed" hand-off is hard only for the photo.** It is the chat's last Meta transfer,
+    so it stayed on every later message: a price question after paying paused the bot 12 hours.
+  - **"Legit po ba kayo? baka scam" is a question, not a complaint** (soft). Only accusations ("na-scam
+    ako", "scammer kayo", "nabudol") are hard.
 - **Copilot Queue Is Not Graded:** `/dashboard/approval-queue` and AI Checks are strictly time-savers and AI training tools — sales are **never** graded on clicking `✓ Tama / ✎ Edit / ✗ Mali` so they never rubber-stamp live orders or corrupt AI accuracy. Owners can use **Clear Stale (> 24h)** to clear untouched dry-run cards cleanly without affecting accuracy or mistake lessons.
 - **Owner-Only Silent Baseline (Reports → Sales Scorecard, `GET /api/reports/sales-performance`):** Hidden from Sales & Inventory (`403`) during the 2–4 week calibration baseline before exposing self-service metrics or adjusting incentives. Tracks:
   1. **Volume & Current Incentive Reference:** shipped sales (`salesAmount()` excl. SF), AOV, Big Items (`₱1,600+` excl. Gold/Jewelry category — never excluding `"Gold"` color variants), Perfume Kits (`₱100/kit`), and current ladderized estimate (`0.4% ≥ ₱310k` + Big Items `₱130k / +₱65k @ 2%/3%/3.5%`). Incentive rules stay unchanged until AI auto-send and Copilot pop-ups actively reduce workload.

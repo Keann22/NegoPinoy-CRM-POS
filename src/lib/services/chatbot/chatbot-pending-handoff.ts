@@ -140,8 +140,24 @@ export function extractPendingQuestionLabels(params: {
     return unique.slice(0, 2);
   }
 
-  const fallback = sanitizePendingItemLabel(params.escalationReason || params.customerText || 'unang tanong ninyo');
-  return [fallback];
+  // Never the escalation reason: it is written for staff (English, internal) and would reach the
+  // customer in "tungkol sa …" lines. Use the customer's own question, else a generic label.
+  return [customerTextLabel(params.customerText)];
+}
+
+/** The customer's own question as a label: the first short question-like part, never a phone/address dump. */
+function customerTextLabel(text: string | null | undefined): string {
+  const segments = splitSegments(text || '');
+  const pick = segments.find((seg) => seg.endsWith('?')) ?? (segments.length === 1 ? segments[0] : '');
+  if (!pick || pick.length > 90 || /\d{7,}/.test(pick.replace(/[\s-]/g, ''))) return 'unang tanong ninyo';
+  return sanitizePendingItemLabel(pick);
+}
+
+function splitSegments(text: string): string[] {
+  return text
+    .split(/(?<=[?!.])\s+|\n+/)
+    .map((seg) => seg.trim())
+    .filter(Boolean);
 }
 
 export function upsertPendingHandoff(
@@ -199,11 +215,38 @@ export function isNudgeAboutPending(params: {
   hasImage?: boolean;
 }): boolean {
   if (!params.pending || params.pending.items.length === 0) return false;
-  if (params.aboutPending) return true;
   if (params.hasImage) return false;
   const trimmed = params.latestCustomerText.trim();
-  if (!trimmed || trimmed.length > 80) return false;
+  if (!trimmed) return false;
+  // The model's about_pending alone isn't trusted: "update po? magkano yung 30kg?" is a nudge plus a
+  // new question, and treating it as a nudge would drop the price question (reassure, then silence).
+  if (asksSomethingNew(trimmed, params.pending)) return false;
+  if (params.aboutPending) return true;
+  if (trimmed.length > 80) return false;
   return PENDING_NUDGE_RE.test(trimmed);
+}
+
+const NUDGE_FILLER = new Set([
+  'update', 'updates', 'hello', 'helo', 'hii', 'sales', 'team', 'agent', 'sagot', 'waiting', 'wait', 'still',
+  'balita', 'kamusta', 'kumusta', 'follow', 'nandyan', 'andyan', 'tao', 'anyone', 'hinihintay', 'naghihintay',
+  'pa', 'pala', 'naman', 'ate', 'kuya', 'maam', 'sir', 'miss', 'boss', 'salamat', 'thanks', 'thank', 'okay',
+  'sige', 'reply', 'nyo', 'niyo', 'kayo', 'check', 'nacheck', 'tanong', 'question', 'any', 'yet', 'already',
+  'now', 'ready', 'done', 'response', 'responded', 'replied', 'there', 'news', 'din', 'rin', 'lang', 'nga',
+]);
+
+/**
+ * True when a part of the customer's message isn't a nudge and isn't about a pending item.
+ * Reads the customer's own words, not `customer_questions` (the model often paraphrases in English).
+ */
+function asksSomethingNew(text: string, pending: PendingHandoff): boolean {
+  const pendingTokens = new Set(pending.items.flatMap((i) => meaningfulTokens(i.question)));
+  return splitSegments(text).some((part) => {
+    const seg = part.trim();
+    if (!seg || PENDING_NUDGE_RE.test(seg)) return false;
+    const tokens = meaningfulTokens(seg).filter((t) => !NUDGE_FILLER.has(t));
+    if (tokens.length === 0) return false;
+    return !tokens.some((t) => pendingTokens.has(t));
+  });
 }
 
 /** First nudge for a pending item set gets one reassurance; subsequent nudges stay silent. */

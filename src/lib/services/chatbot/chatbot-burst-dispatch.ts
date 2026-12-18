@@ -22,7 +22,7 @@ import {
   hasHighVisibilityCopilotCard,
   shouldTriggerEscalationHandoff,
 } from './chatbot-escalation-handoff';
-import { classifyEscalationKind, isSensitiveCardType } from './chatbot-handback';
+import { classifyEscalationKind, decideEscalationPath, isSensitiveCardType } from './chatbot-handback';
 import {
   canReassureNudge,
   extractPendingQuestionLabels,
@@ -109,6 +109,7 @@ export async function dispatchBurstReplyAndHandoff(
     stagedActionType,
     copilotHandoffIntent: generated.copilotHandoff.intent,
     customerText: latestCustomerText,
+    hasImage: Boolean(attachmentUrl),
   });
 
   const rule = ruleMap.get(generated.topic);
@@ -178,12 +179,18 @@ export async function dispatchBurstReplyAndHandoff(
   }
 
   // 2. Escalation path (Hard vs Soft)
-  const needsEscalation =
-    generated.shouldEscalate ||
-    sensitiveStaged ||
-    escalationKind === 'hard' ||
-    generated.confidence < ruleMinConf ||
-    (settings.escalateDraftOnlyTopics && ruleMode === 'draft_only');
+  // Draft-only topics hand off only with Auto-Send ON (see decideEscalationPath).
+  const { needsEscalation, draftOnlyOnly } = decideEscalationPath({
+    shouldEscalate: generated.shouldEscalate,
+    aiFailed: generated.aiFailed,
+    confidence: generated.confidence,
+    ruleMode,
+    ruleMinConfidence: ruleMinConf,
+    escalateDraftOnlyTopics: settings.escalateDraftOnlyTopics,
+    autoSendEnabled: settings.autoSendEnabled,
+    sensitiveStaged,
+    escalationKind,
+  });
 
   if (needsEscalation && escalationKind === 'hard') {
     const hardMsg = pickHardEscalationMessage({
@@ -244,6 +251,7 @@ export async function dispatchBurstReplyAndHandoff(
   }
 
   if (needsEscalation) {
+    // draftOnlyOnly: answerable, but the topic may not be sent by the bot; the agent sends the draft.
     const pendingQuestions = extractPendingQuestionLabels({
       customerQuestions: generated.customerQuestions,
       escalationReason: generated.escalationReason,
@@ -262,10 +270,11 @@ export async function dispatchBurstReplyAndHandoff(
       existingPending: activePending,
       itemLabel,
       stagedActionType,
+      draftOnlyOnly,
     });
 
     const copilotLine = assuranceLineForCopilotAction(stagedActionType);
-    const shadowHandoffLine = !hasSalesTeamHandoffLine(generated.draftReply)
+    const shadowHandoffLine = !draftOnlyOnly && !hasSalesTeamHandoffLine(generated.draftReply)
       ? buildSoftEscalationAssuranceLine(itemLabel, {
           isFollowupUnknown: Boolean(activePending?.holdingSentAt),
         })
@@ -334,6 +343,9 @@ export async function dispatchBurstReplyAndHandoff(
         sentDraft: softMsg.sentDraft,
         pendingItemsCount: (activePending?.items.length ?? 0) + pendingQuestions.length,
         skipHandoverWatch: Boolean(activePending && activePending.items.length > 0),
+        // The open card already pinged the team; later questions only extend it.
+        skipTelegram: Boolean(activePending && activePending.items.length > 0),
+        skipCustomerMessage: softMsg.silent,
       });
     }
 

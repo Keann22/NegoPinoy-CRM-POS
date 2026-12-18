@@ -15,9 +15,9 @@ const AGENT_KEEPS_PREFIX = 'Agent keeps chat';
 export const SENSITIVE_CARD_TYPES = ['damage_or_complaint', 'order_cancel', 'payment_proof'] as const;
 const SENSITIVE_CARD_TYPE_SET = new Set<string>(SENSITIVE_CARD_TYPES);
 const SENSITIVE_REASON_RE =
-  /complain|reklamo|damage|broken|defective|leaking|cracked|sira|basag|refund|dispute|angry|galit|bwisit|frustrat|irate|scam|budol|dti|community standards|payment (?:proof|verification|dispute|completed|screenshot)|gcash|receipt|resibo|cancel/i;
+  /complain|reklamo|damage|broken|defective|leaking|cracked|sira|basag|refund|dispute|angry|galit|bwisit|frustrat|irate|scammed|na-?scam|nabudol|fraud|accus|dti|community standards|payment (?:proof|verification|dispute|completed|screenshot)|gcash|receipt|resibo|cancel/i;
 const HARD_CUSTOMER_FOLLOWUP_RE =
-  /\b(bwisit|peste|scam|budol|walang kwenta|irereport|ire-report|dti|pa-?cancel|i-?cancel ko na|cancel ko na|cancel my order|refund ko|ibabalik ko|basag (?:yung|ang) dumating|sira (?:yung|ang) dumating|galit na ako)\b/i;
+  /\b(bwisit|peste|na-?scam|nascam|scam kayo|scammer|manloloko|nabudol|budol kayo|walang kwenta|irereport|ire-report|dti|pa-?cancel|i-?cancel ko na|cancel ko na|cancel my order|refund ko|ibabalik ko|basag (?:yung|ang) dumating|sira (?:yung|ang) dumating|galit na ako)\b/i;
 
 export function formatHandBackReason(kind: 'agent' | 'fallback', nowIso: string, callerName?: string): string {
   if (kind === 'agent') return `Handed back to bot at ${nowIso} by ${callerName || 'staff'}`.slice(0, 200);
@@ -58,16 +58,46 @@ export function classifyEscalationKind(params: {
   stagedActionType?: string | null;
   copilotHandoffIntent?: CopilotHandoffIntent | null;
   customerText?: string | null;
+  /** The current messages include a photo (a payment screenshot after a "payment completed" transfer). */
+  hasImage?: boolean;
 }): EscalationKind {
-  if (params.transferReason === 'community_standards' || params.transferReason === 'payment_completed') {
-    return 'hard';
-  }
+  if (params.transferReason === 'community_standards') return 'hard';
+  // transferReason is the chat's last Meta transfer, so it stays on every later message. "Payment
+  // completed" is hard only for the photo itself; a later "magkano po yung 30kg?" stays soft. A
+  // payment screenshot is also caught by the Copilot payment_proof card and by the reason check.
+  if (params.transferReason === 'payment_completed' && params.hasImage) return 'hard';
   if (isSensitiveCardType(params.stagedActionType)) return 'hard';
   const mappedIntent = params.copilotHandoffIntent ? HARD_HANDOFF_INTENT_MAP[params.copilotHandoffIntent] : undefined;
   if (isSensitiveCardType(mappedIntent)) return 'hard';
   if (isSensitiveEscalationReason(params.escalationReason)) return 'hard';
   if (params.customerText && HARD_CUSTOMER_FOLLOWUP_RE.test(params.customerText)) return 'hard';
   return 'soft';
+}
+
+/**
+ * Which path a bot reply takes. "Can't answer" (escalate, AI failed, low confidence) is not the same
+ * as "not allowed to send yet" (a Draft & Copy Only topic): the second hands off only when Auto-Send
+ * is ON. In Shadow Mode it stays a normal draft (no hand-off line, nothing marked pending).
+ */
+export function decideEscalationPath(params: {
+  shouldEscalate: boolean;
+  aiFailed: boolean;
+  confidence: number;
+  ruleMode: 'draft_only' | 'auto_send';
+  ruleMinConfidence: number;
+  escalateDraftOnlyTopics: boolean;
+  autoSendEnabled: boolean;
+  sensitiveStaged: boolean;
+  escalationKind: EscalationKind;
+}): { needsEscalation: boolean; cannotAnswer: boolean; draftOnlyOnly: boolean } {
+  const cannotAnswer = params.shouldEscalate || params.aiFailed || params.confidence < params.ruleMinConfidence;
+  const draftOnlyBlocked = params.escalateDraftOnlyTopics && params.ruleMode === 'draft_only';
+  const needsEscalation =
+    cannotAnswer ||
+    params.sensitiveStaged ||
+    params.escalationKind === 'hard' ||
+    (draftOnlyBlocked && params.autoSendEnabled);
+  return { needsEscalation, cannotAnswer, draftOnlyOnly: needsEscalation && !cannotAnswer && !params.sensitiveStaged };
 }
 
 /** The first customer message after the agent's last message: how long the customer has waited. */

@@ -106,6 +106,10 @@ export async function dispatchEscalationHandoff(
     skipPause?: boolean;
     /** Owner test: no handover-watch row (it would raise a real "no reply" alert later). */
     skipHandoverWatch?: boolean;
+    /** A team ping was already sent for this pending set. */
+    skipTelegram?: boolean;
+    /** Nothing goes to the customer (the holding reply was already sent for this pending set). */
+    skipCustomerMessage?: boolean;
     assigneeOverride?: { ids: string[]; name: string | null };
     sendReplyFn?: typeof sendMessengerReply;
     sendTelegramFn?: typeof sendTelegramMessage;
@@ -155,7 +159,7 @@ export async function dispatchEscalationHandoff(
   let sendError: string | null = null;
   let holdingReplySent = false;
 
-  if (params.settings.escalationHandoffSendEnabled) {
+  if (params.settings.escalationHandoffSendEnabled && !params.skipCustomerMessage) {
     const holdingText =
       params.overrideMessage?.trim() ||
       pickEscalationMessage({
@@ -221,7 +225,7 @@ export async function dispatchEscalationHandoff(
       });
 
   let telegramSent = false;
-  if (params.settings.escalationTelegramEnabled) {
+  if (params.settings.escalationTelegramEnabled && !params.skipTelegram) {
     const tg = params.sendTelegramFn ?? sendTelegramMessage;
     const msg = [
       `💬 <b>Chatbot Escalation — Needs Sales Reply</b>`,
