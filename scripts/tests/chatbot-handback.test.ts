@@ -10,8 +10,10 @@ import {
   formatHandBackReason,
   handBackTiming,
   isAgentKeepsReason,
+  isBotEscalationPauseReason,
   isSensitiveEscalationReason,
   logIdsToMarkWhilePaused,
+  shouldAutoResumeAfterSensitiveCard,
 } from '@/lib/services/chatbot/chatbot-handback';
 import { classifyMetaThread, computeActiveHumanPause, parseManualResumeAtMs } from '@/lib/services/chatbot/meta-thread-state';
 
@@ -111,5 +113,64 @@ assert.equal(isSensitiveEscalationReason('Payment completed transfer — route t
 assert.equal(isSensitiveEscalationReason('Customer wants to cancel the order'), true);
 assert.equal(isSensitiveEscalationReason('Exact height of the 50L kaldero is not in the catalog'), false);
 assert.equal(isSensitiveEscalationReason('Customer asked about installment payment terms'), false);
+
+// Post-Copilot-card auto-resume rules
+assert.equal(isBotEscalationPauseReason('Bot escalated to sales: Payment proof'), true);
+assert.equal(isBotEscalationPauseReason('Human agent replied at ...'), false);
+assert.equal(
+  shouldAutoResumeAfterSensitiveCard({
+    botPaused: false,
+    pausedReason: 'Bot escalated to sales: Payment proof',
+    pausedUntil: at(720),
+    hasOtherSensitiveCard: false,
+    hasOpenEscalationCard: false,
+    nowMs: base,
+  }),
+  true
+);
+assert.equal(
+  shouldAutoResumeAfterSensitiveCard({
+    botPaused: true,
+    pausedReason: 'Bot escalated to sales: Payment proof',
+    pausedUntil: at(720),
+    hasOtherSensitiveCard: false,
+    hasOpenEscalationCard: false,
+    nowMs: base,
+  }),
+  false
+);
+assert.equal(
+  shouldAutoResumeAfterSensitiveCard({
+    botPaused: false,
+    pausedReason: formatAgentKeepsReason('Czary'),
+    pausedUntil: at(720),
+    hasOtherSensitiveCard: false,
+    hasOpenEscalationCard: false,
+    nowMs: base,
+  }),
+  false
+);
+assert.equal(
+  shouldAutoResumeAfterSensitiveCard({
+    botPaused: false,
+    pausedReason: 'Bot escalated to sales: Payment proof',
+    pausedUntil: at(720),
+    hasOtherSensitiveCard: true,
+    hasOpenEscalationCard: false,
+    nowMs: base,
+  }),
+  false
+);
+assert.equal(
+  shouldAutoResumeAfterSensitiveCard({
+    botPaused: false,
+    pausedReason: 'Bot escalated to sales: Payment proof',
+    pausedUntil: at(720),
+    hasOtherSensitiveCard: false,
+    hasOpenEscalationCard: true,
+    nowMs: base,
+  }),
+  false
+);
 
 console.log('CHATBOT_HANDBACK_TESTS_PASSED');

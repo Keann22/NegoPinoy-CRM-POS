@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { OPEN_ORDER_STATUSES, shortOrderId } from '@/lib/shipping/ship-hold-rules';
+import { maybeResumeBotAfterSensitiveCardClosed } from '@/lib/services/chatbot/chatbot-handback';
 import { getHoldDetails } from '@/lib/services/shipping/ship-hold-service';
 import { listActiveFlags } from '@/lib/services/supplier-stock/supplier-flag-service';
 import { checkOrderAgainstFlags } from '@/lib/supplier-stock/order-flag-check';
@@ -94,9 +95,18 @@ export async function closeCardAsHandled(
     })
     .eq('id', actionId)
     .eq('status', 'pending_confirm')
-    .select('id');
+    .select('id, psid, action_type');
   if (error) throw error;
   if (!data || data.length === 0) throw new CopilotError('This check was already handled.', 409);
+  if (reason !== 'handed_back_to_bot' && reason !== 'agent_keeps_chat') {
+    const row = data[0];
+    await maybeResumeBotAfterSensitiveCardClosed(supabase, {
+      psid: row.psid ? String(row.psid) : null,
+      closedActionId: String(row.id),
+      closedActionType: String(row.action_type || ''),
+      callerName: caller.name,
+    }).catch(() => undefined);
+  }
 }
 
 /**

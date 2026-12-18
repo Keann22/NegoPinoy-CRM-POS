@@ -41,8 +41,8 @@ export function isSensitiveEscalationReason(reason: string | null | undefined): 
 }
 
 /** Strips "Answer checker: ..." notes so soft checker holds on GCash/refund/cancel wording don't block 30-min hand-back. */
-export function isSensitiveEscalationCardReasoning(reasoning: string | null | undefined): boolean {
-  if (!reasoning) return false;
+export function isSensitiveEscalationCardReasoning(reasoning: unknown): boolean {
+  if (typeof reasoning !== 'string' || !reasoning) return false;
   const withoutChecker = reasoning.replace(/(?:^|;\s*)Answer checker:[^;]*/gi, '').trim();
   return Boolean(withoutChecker && SENSITIVE_REASON_RE.test(withoutChecker));
 }
@@ -334,4 +334,67 @@ export async function runHandBackStep(
     humanPause: { active: false, pauseUntilIso: null, lastHumanAtIso: params.humanPause.lastHumanAtIso },
     sessionPausedUntil: null,
   };
+}
+
+export function isBotEscalationPauseReason(reason: string | null | undefined): boolean {
+  return Boolean(reason && reason.startsWith('Bot escalated to sales:'));
+}
+
+export function shouldAutoResumeAfterSensitiveCard(params: {
+  botPaused?: boolean | null;
+  pausedReason?: string | null;
+  pausedUntil?: string | null;
+  hasOtherSensitiveCard: boolean;
+  hasOpenEscalationCard: boolean;
+  nowMs?: number;
+}): boolean {
+  if (params.botPaused || params.hasOtherSensitiveCard || params.hasOpenEscalationCard) return false;
+  if (isAgentKeepsReason(params.pausedReason) || !isBotEscalationPauseReason(params.pausedReason)) return false;
+  const pausedMs = params.pausedUntil ? Date.parse(params.pausedUntil) : NaN;
+  return Number.isFinite(pausedMs) && pausedMs > (params.nowMs ?? Date.now());
+}
+
+/**
+ * When Sales finishes a payment/cancel/damage Copilot card, lift the bot's escalation pause
+ * if no other sensitive or handoff card remains open (and the agent didn't manually pause/keep).
+ */
+export async function maybeResumeBotAfterSensitiveCardClosed(
+  supabase: SupabaseClient,
+  params: { psid: string | null | undefined; closedActionId: string; closedActionType: string; callerName: string }
+): Promise<boolean> {
+  if (!params.psid || !isSensitiveCardType(params.closedActionType)) return false;
+  const [hasOtherSensitiveCard, escRes, sessRes] = await Promise.all([
+    hasSensitiveOpenCard(supabase, params.psid, params.closedActionId),
+    supabase
+      .from('messenger_ai_actions')
+      .select('id')
+      .eq('psid', params.psid)
+      .eq('action_type', 'chatbot_escalation')
+      .eq('status', 'pending_confirm')
+      .limit(1),
+    supabase
+      .from('chatbot_sessions')
+      .select('bot_paused, paused_until, paused_reason')
+      .eq('psid', params.psid)
+      .maybeSingle(),
+  ]);
+  const hasOpenEscalationCard = Boolean(escRes.data && escRes.data.length > 0);
+  const sess = sessRes.data;
+  if (
+    !shouldAutoResumeAfterSensitiveCard({
+      botPaused: Boolean(sess?.bot_paused),
+      pausedReason: typeof sess?.paused_reason === 'string' ? sess.paused_reason : null,
+      pausedUntil: typeof sess?.paused_until === 'string' ? sess.paused_until : null,
+      hasOtherSensitiveCard,
+      hasOpenEscalationCard,
+    })
+  ) {
+    return false;
+  }
+  const nowIso = new Date().toISOString();
+  await supabase
+    .from('chatbot_sessions')
+    .update({ paused_until: null, paused_reason: formatHandBackReason('agent', nowIso, params.callerName), updated_at: nowIso })
+    .eq('psid', params.psid);
+  return true;
 }

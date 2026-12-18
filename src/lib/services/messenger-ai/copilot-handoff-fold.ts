@@ -7,7 +7,7 @@ import type {
   PendingHandoff,
   PendingHandoffItem,
 } from '@/types';
-import { isSensitiveCardType, isSensitiveEscalationReason } from '@/lib/services/chatbot/chatbot-handback';
+import { isSensitiveCardType, isSensitiveEscalationCardReasoning } from '@/lib/services/chatbot/chatbot-handback';
 import { isRealAgentReply } from './escalation-card-state';
 
 /** Same window as `hasSensitiveOpenCard` (server refuses "Bot can continue" within it). */
@@ -22,7 +22,7 @@ function blocksBotContinue(card: MessengerAiAction, handoffId: string, nowMs: nu
   const createdMs = Date.parse(card.createdAt);
   if (Number.isFinite(createdMs) && nowMs - createdMs > SENSITIVE_WINDOW_MS) return false;
   if (isSensitiveCardType(card.actionType)) return true;
-  return card.actionType === 'chatbot_escalation' && isSensitiveEscalationReason(card.aiReasoning);
+  return card.actionType === 'chatbot_escalation' && isSensitiveEscalationCardReasoning(card.aiReasoning);
 }
 
 /**

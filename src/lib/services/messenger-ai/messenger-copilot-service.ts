@@ -15,6 +15,7 @@ import { analyzeMessengerBurst } from './messenger-ai-analyzer';
 import { formatThreadForChecker, guardColumnsForNewCard } from './copilot-card-checker';
 import { tryMergePendingNewOrderCard } from './copilot-new-order-merge';
 import { linkChatToCustomer } from '@/lib/services/chat-link-service';
+import { maybeResumeBotAfterSensitiveCardClosed } from '@/lib/services/chatbot/chatbot-handback';
 import {
   buildBurstContext,
   CopilotError,
@@ -430,5 +431,6 @@ export async function reviewCopilotAction(
   }
 
   const saved = toAction(updated as Record<string, unknown>);
+  await maybeResumeBotAfterSensitiveCardClosed(supabase, { psid: saved.psid, closedActionId: saved.id, closedActionType: saved.actionType, callerName: input.caller.name }).catch(() => undefined);
   return { action: saved, appliedSummary, draftReply: saved.draftReply };
 }

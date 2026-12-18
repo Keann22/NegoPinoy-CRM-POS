@@ -1,9 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { GeneratedChatbotReply } from '@/lib/services/chatbot/chatbot-reply-engine';
 import { loadSharedCatalogSnapshot } from '@/lib/services/customers/customer-profile-context';
+import { HIGH_VISIBILITY_COPILOT_TYPES } from '@/lib/services/chatbot/chatbot-escalation-handoff';
 import type { MetaTransferReason, MessengerAiActionType, OrderEditItemsPayload } from '@/types';
 import { analyzeMessengerBurst } from './messenger-ai-analyzer';
 import { formatThreadForChecker, guardColumnsForNewCard } from './copilot-card-checker';
+import { tryMergePendingNewOrderCard } from './copilot-new-order-merge';
 import { buildBurstContext, type ReadyMessageBurst } from './messenger-context-builder';
 import { persistMessengerAttachment, persistMessengerProofImage } from './messenger-proof-and-autoscan';
 import { claimBurstLogs, releaseBurstLogs } from './messenger-scan-claims';
@@ -67,12 +69,29 @@ export async function handleChatbotCopilotHandoff(
     .from('messenger_ai_action_rules')
     .select('action_type, enabled')
     .eq('enabled', true);
-  const enabledTypes = (ruleRows ?? [])
+  const rawEnabledTypes = (ruleRows ?? [])
     .map((r) => String(r.action_type) as MessengerAiActionType)
     .filter((t) => t !== 'chatbot_escalation');
-  if (enabledTypes.length === 0) return { outcome: 'none' };
+  const analyzerEnabledTypes = Array.from(
+    new Set(rawEnabledTypes.map((t) => (t === 'order_create' ? 'order_edit_items' : t)))
+  );
+  if (analyzerEnabledTypes.length === 0) return { outcome: 'none' };
 
   if (!(await claimBurstLogs(supabase, customerLogIds).catch(() => false))) {
+    const recentIso = new Date(Date.now() - 10 * 60_000).toISOString();
+    const { data: recentCard } = await supabase
+      .from('messenger_ai_actions')
+      .select('action_type')
+      .eq('psid', psid)
+      .eq('status', 'pending_confirm')
+      .gte('created_at', recentIso)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const recentType = recentCard?.action_type ? String(recentCard.action_type) : null;
+    if (recentType && HIGH_VISIBILITY_COPILOT_TYPES.has(recentType)) {
+      return { outcome: 'staged_via_analyzer', stagedActionType: recentType as MessengerAiActionType };
+    }
     return { outcome: 'none' };
   }
 
@@ -85,7 +104,7 @@ export async function handleChatbotCopilotHandoff(
     const canStageDirect =
       handoff.needed &&
       handoff.intent === 'new_order' &&
-      (enabledTypes.includes('order_edit_items') || enabledTypes.includes('order_create')) &&
+      (rawEnabledTypes.includes('order_edit_items') || rawEnabledTypes.includes('order_create')) &&
       Boolean(draft && draft.items.length > 0 && draft.items.every((i) => Boolean(i.productId) && !parentIds.has(i.productId!)));
 
     const burst: ReadyMessageBurst = {
@@ -125,11 +144,26 @@ export async function handleChatbotCopilotHandoff(
         note: [draft.receiverName, draft.receiverPhone, draft.deliveryAddress, draft.note].filter(Boolean).join(' • ') || null,
       };
       const itemsSummary = proposedPayload.items.map((i) => `${i.quantity}x ${i.productName}`).join(', ');
+      const summaryTaglish = `Bagong order (from Chatbot): ${itemsSummary}`.slice(0, 160);
+      const aiReasoning = `[Sales Chatbot Handoff] ${handoff.instruction || generated.aiReasoning}`.slice(0, 500);
+      if (
+        await tryMergePendingNewOrderCard(supabase, {
+          psid,
+          logIds: customerLogIds,
+          chatExcerpt: burst.chatExcerpt,
+          confidence: generated.confidence,
+          proposedPayload,
+          summaryTaglish,
+          aiReasoning,
+        })
+      ) {
+        return { outcome: 'staged_direct', stagedActionType: 'order_create' };
+      }
       const guard = await guardColumnsForNewCard(supabase, {
         psid,
         actionType: 'order_edit_items',
         proposedPayload,
-        summaryTaglish: `Bagong order (from Chatbot): ${itemsSummary}`,
+        summaryTaglish,
         chatExcerpt: burst.chatExcerpt,
         recentThread: formatThreadForChecker(ctx.recentThread),
         openOrders: ctx.openOrders,
@@ -146,8 +180,8 @@ export async function handleChatbotCopilotHandoff(
         execution_mode: 'stage_confirm',
         confidence: generated.confidence,
         ambiguous_order: false,
-        ai_reasoning: `[Sales Chatbot Handoff] ${handoff.instruction || generated.aiReasoning}`.slice(0, 500),
-        summary_taglish: `Bagong order (from Chatbot): ${itemsSummary}`.slice(0, 160),
+        ai_reasoning: aiReasoning,
+        summary_taglish: summaryTaglish,
         draft_reply: generated.draftReply,
         before_snapshot: {},
         proposed_payload: proposedPayload,
@@ -162,7 +196,7 @@ export async function handleChatbotCopilotHandoff(
     }
 
     // Case C: Complex CRM action or ambiguous photo -> run Copilot analyzer with Chatbot's instruction in context.
-    const result = await analyzeMessengerBurst(ctx, enabledTypes);
+    const result = await analyzeMessengerBurst(ctx, analyzerEnabledTypes);
     const emptyPay =
       result.actionType === 'payment_proof' &&
       result.proposedPayload?.kind === 'payment_proof' &&
@@ -171,6 +205,23 @@ export async function handleChatbotCopilotHandoff(
 
     if (result.actionType === 'none' || !result.proposedPayload || emptyPay) {
       return { outcome: 'none' };
+    }
+
+    if (
+      result.actionType === 'order_edit_items' &&
+      result.proposedPayload.kind === 'order_edit_items' &&
+      (result.proposedPayload.createNewOrder || !result.proposedPayload.orderId) &&
+      (await tryMergePendingNewOrderCard(supabase, {
+        psid,
+        logIds: customerLogIds,
+        chatExcerpt: burst.chatExcerpt,
+        confidence: result.confidence,
+        proposedPayload: result.proposedPayload,
+        summaryTaglish: result.summaryTaglish,
+        aiReasoning: result.aiReasoning,
+      }))
+    ) {
+      return { outcome: 'staged_via_analyzer', stagedActionType: 'order_edit_items' };
     }
 
     const archivedAttachmentUrl =

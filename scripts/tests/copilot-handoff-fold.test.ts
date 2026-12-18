@@ -177,6 +177,32 @@ async function main() {
     nowMs
   );
   assert.equal(hostOf(otherChat)?.botContinueBlocked, false, "another customer's cancel doesn't count");
+
+  const checkerSoftHold = foldHandoffCards(
+    [
+      note('n5', 'psid-i'),
+      makeHandoff('esc-i1', 'psid-i', 'Answer checker: Draft promises a refund.'),
+      makeHandoff('esc-i2', 'psid-i', 'Needs confirmation'),
+    ],
+    new Map(),
+    nowMs
+  );
+  assert.equal(
+    hostOf(checkerSoftHold)?.botContinueBlocked,
+    false,
+    'Answer checker soft hold mentioning refund must not block Bot can continue'
+  );
+
+  const realRefundHold = foldHandoffCards(
+    [
+      note('n6', 'psid-j'),
+      makeHandoff('esc-j1', 'psid-j', 'Needs confirmation'),
+      makeHandoff('esc-j2', 'psid-j', 'Customer wants a refund'),
+    ],
+    new Map(),
+    nowMs
+  );
+  assert.equal(hostOf(realRefundHold)?.botContinueBlocked, true, 'real refund escalation blocks Bot can continue');
 }
 
 // 4. Pending questions: dropped after 12h, dropped when real Business Suite agent replied after passedAt,
