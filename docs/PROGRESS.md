@@ -27,8 +27,6 @@ Both must keep this file current. Dates and times are Philippine time (UTC+8).
 
 Format: `- **Task** (Agent, started YYYY-MM-DD). Files/area. Status.`
 
-- **Sales Messenger Desk** (Antigravity, started 2026-12-18). `floating-pill-stack`, `sales-messenger-desk-{pill,tabs}`, `messenger-desk.ts`, `useChatFollowups.ts`, `messenger-copilot-queries.ts`, `copilot-handoff-{fold,panel}.ts(x)`, `escalation-card-state.ts`, `chatbot-handback.ts`. Building Phase A (shared pill stack + Sales Messenger Desk) and Phase B (folded handoff cards + pending questions + hand-back guards).
-
 - **In-app CRM Help Assistant button** (Antigravity, started 2026-12-10). `src/types/help.types.ts`, `src/lib/help/`, `src/app/api/help/ask/route.ts`, `src/components/dashboard/help/`, `src/app/dashboard/layout.tsx`. Header `? Help` button opening a context- & role-aware Q&A drawer so staff/owners can ask what to do on any page.
 
 - **PDD Sync v2 review fixes** (Claude, started 2026-12-05). `src/lib/pdd-status-mapper.ts`, `src/lib/services/pdd/pdd-*`, `extensions/pdd-sync/`, PDD Prices card. Fixing stage jumps, FX overwrite, reopened reviews.
@@ -100,6 +98,8 @@ and new BUSINESS_WORKFLOW.md sections (Copilot, task actions).
 ## Done recently
 
 Newer first. Older history: `git log`. Feature rules: `docs/BUSINESS_WORKFLOW.md`.
+
+- **2026-12-18** Sales Messenger Desk (Antigravity, Phase A `f7cfc02`, Phase B `a32b28f`): built shared left pill stack (`FloatingPillStackProvider` / `FloatingPill`), unified **Sales Messenger Desk** pill & 3-tab dialog (**Needs reply / Follow-ups / Checks**, counting only urgent + needs reply + due follow-ups), shared `useDueFollowups` store, server `urgentPopup` flag, pop-ups rendering nothing after **Later**, and hand-back caller permission (`403` in `handBackFromCard`); Phase B folds `chatbot_escalation` cards into the customer's most urgent Copilot card in `listQueueActions` only (`foldHandoffCards`, `loadPendingByPsid`, `CopilotHandoffPanel`) with pending questions clearing on real agent replies and **Bot can continue** blocked (`409` + disabled UI) while an open payment/cancel/damage card exists (inert until Master Auto-Send is ON). Verified all 8 test suites, `check:lines` (0 offenders in our files), `typecheck`, `build`, and read-only Owner browser check on desktop & phone (`375px`).
 
 - **2026-12-18** Chatbot Answer Checker (Antigravity, `60ed103`): applied `scripts/migrations/2026-12-19_chatbot_answer_checker.sql` live (`answer_checker_mode = 'shadow'`, `answer_checker_daily_cap = 300`); built Layer 1 pure rules (`chatbot-answer-rules.ts`), Layer 2 Gemini 2.5 Flash checker (`chatbot-answer-checker.ts`, `thinkingBudget: 0`, 8s timeout), burst-worker wiring (`chatbot-burst-worker.ts`, `chatbot-burst-dispatch.ts` soft-escalation hold when `enforce`), and `/dashboard/simulator` + Live Chat UI badges & 7-day cost/accuracy stats. 94-row live `chatbot_replies` replay (`chatbot-checker-replay.ts`): raw fact catch rate 9/16 (56.3%; effective text-verifiable ~9/11 = 81.8%), false holds 10/77 (13.0%; ~4/77 = 5.2% excluding 8-item save-slice & outdated-price catches), `fix` on OK drafts 1/77 (1.3%), 0 AI errors, avg 1,825 in / 18 out tokens/check (est. ₱0.034/check). Verified `chatbot-answer-rules`, `chatbot-soft-handover`, `chatbot-escalation-handoff`, `chatbot-handback`, `chatbot-copilot-handoff`, `chatbot-photo-accuracy`, `npm run typecheck`, and `npm run check:lines`.
 
