@@ -1813,6 +1813,15 @@ How it works (built 2026-12-01):
   knows (mentioning that the earlier one is still with the team); and when it does something (e.g.
   passes a request on), it tells the customer what it did. Not decided yet: which topics it may
   answer on its own.
+- **Our chatbot replaces Meta's AI agent (owner, 2026-12-18).** The owner's own check rated our
+  sales chatbot the same as or better than Meta's AI agent, so our bot becomes the first to answer
+  and sales are tier 2. Not switched yet. Our bot is still built to wait for Meta's hand-over
+  ("Only after Meta transfer" is on), so if Meta's AI is turned off first, **no one answers new
+  chats**. Order: (1) "Only after Meta transfer" OFF, (2) the topics the bot may answer set to
+  Auto-Send, (3) Master Auto-Send ON, then (4) turn off Meta's AI agent in Business Suite. Also
+  check: Business Suite still assigns each chat to an agent ("assigned to X through an automation"
+  sets the customer's agent), and the Sales Scorecard's handover reply speed counts Meta transfers
+  only, so it goes empty after the switch.
 - **Handing the chat back to the bot (owner, 2026-12-17; built 2026-12-17).** An agent's reply no
   longer closes the chatbot's handoff card. The card asks **Bot can continue** (the bot answers the
   customer from now on) or **I'll keep this chat** (the bot stays quiet for the human-pause hours,
