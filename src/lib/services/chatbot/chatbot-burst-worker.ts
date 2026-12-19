@@ -231,7 +231,7 @@ export async function scanTransferredInquiries(
       continue;
     }
 
-    if (!opts.bypassPause && (await hasSensitiveOpenCard(supabase, psid))) {
+    if (!opts.bypassPause && (await hasSensitiveOpenCard(supabase, psid, { latestHumanReplyAt: cls.latestHumanReplyAt }))) {
       await markLogsProcessed(supabase, unprocIds);
       skippedHumanOwned++;
       continue;

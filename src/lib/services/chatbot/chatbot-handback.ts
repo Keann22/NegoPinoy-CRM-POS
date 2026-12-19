@@ -195,7 +195,9 @@ export async function decideHandBack(
     botMayOwnChat: !params.onlyAfterMetaTransfer || Boolean(params.cls.transferAt),
   });
   if (timing === 'not_eligible') return none;
-  if (await hasSensitiveOpenCard(supabase, params.psid)) return none;
+  if (await hasSensitiveOpenCard(supabase, params.psid, { latestHumanReplyAt: params.cls.latestHumanReplyAt })) {
+    return none;
+  }
   return { action: timing === 'due' ? 'take_back' : 'hold', waitingSinceIso };
 }
 
@@ -211,26 +213,55 @@ export function logIdsToMarkWhilePaused(
     .map((l) => l.id);
 }
 
+export interface SensitiveCardRow {
+  id: string;
+  action_type: string | null;
+  ai_reasoning: string | null;
+  created_at?: string | null;
+}
+
+export interface SensitiveOpenCardOptions {
+  excludeId?: string;
+  /** If a real human replied after an open `payment_proof` card was created, stop muting the bot for 72h. */
+  latestHumanReplyAt?: string | null;
+}
+
+/** True when a single open Copilot card should keep the bot quiet and block 30-min auto take-back. */
+export function isSensitiveCardBlockingBot(
+  row: SensitiveCardRow,
+  opts: SensitiveOpenCardOptions = {}
+): boolean {
+  if (opts.excludeId && String(row.id) === opts.excludeId) return false;
+  const type = String(row.action_type || '');
+  if (type === 'payment_proof') {
+    const replyMs = opts.latestHumanReplyAt ? Date.parse(opts.latestHumanReplyAt) : NaN;
+    const createdMs = row.created_at ? Date.parse(String(row.created_at)) : NaN;
+    if (Number.isFinite(replyMs) && Number.isFinite(createdMs) && replyMs > createdMs) {
+      return false;
+    }
+    return true;
+  }
+  if (isSensitiveCardType(type)) return true;
+  return type === 'chatbot_escalation' && isSensitiveEscalationCardReasoning(String(row.ai_reasoning || ''));
+}
+
 /** An open card in this chat that an agent must finish (complaint, cancel, payment, or a sensitive escalation). */
 export async function hasSensitiveOpenCard(
   supabase: SupabaseClient,
   psid: string,
-  excludeId?: string
+  excludeOrOpts?: string | SensitiveOpenCardOptions
 ): Promise<boolean> {
+  const opts: SensitiveOpenCardOptions =
+    typeof excludeOrOpts === 'string' ? { excludeId: excludeOrOpts } : (excludeOrOpts ?? {});
   const since = new Date(Date.now() - 72 * 3_600_000).toISOString();
   const { data } = await supabase
     .from('messenger_ai_actions')
-    .select('id, action_type, ai_reasoning')
+    .select('id, action_type, ai_reasoning, created_at')
     .eq('psid', psid)
     .eq('status', 'pending_confirm')
     .gte('created_at', since)
     .limit(20);
-  return (data ?? []).some((row) => {
-    if (excludeId && String(row.id) === excludeId) return false;
-    const type = String(row.action_type || '');
-    if (isSensitiveCardType(type)) return true;
-    return type === 'chatbot_escalation' && isSensitiveEscalationCardReasoning(String(row.ai_reasoning || ''));
-  });
+  return (data ?? []).some((row) => isSensitiveCardBlockingBot(row as SensitiveCardRow, opts));
 }
 
 async function closeOpenEscalationCards(

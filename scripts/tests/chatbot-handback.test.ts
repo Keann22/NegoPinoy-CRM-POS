@@ -11,6 +11,7 @@ import {
   handBackTiming,
   isAgentKeepsReason,
   isBotEscalationPauseReason,
+  isSensitiveCardBlockingBot,
   isSensitiveEscalationReason,
   logIdsToMarkWhilePaused,
   shouldAutoResumeAfterSensitiveCard,
@@ -172,5 +173,29 @@ assert.equal(
   }),
   false
 );
+
+// Option A: untouched payment_proof stops muting bot once a human replied after card.created_at
+const payCard = { id: 'p1', action_type: 'payment_proof', ai_reasoning: 'GCash', created_at: at(10) };
+assert.equal(isSensitiveCardBlockingBot(payCard, { latestHumanReplyAt: null }), true);
+assert.equal(isSensitiveCardBlockingBot(payCard, { latestHumanReplyAt: at(5) }), true);
+assert.equal(isSensitiveCardBlockingBot(payCard, { latestHumanReplyAt: at(10) }), true);
+assert.equal(isSensitiveCardBlockingBot(payCard, { latestHumanReplyAt: at(11) }), false);
+assert.equal(
+  isSensitiveCardBlockingBot({ id: 'c1', action_type: 'order_cancel', ai_reasoning: null, created_at: at(10) }, { latestHumanReplyAt: at(20) }),
+  true
+);
+assert.equal(
+  isSensitiveCardBlockingBot({ id: 'd1', action_type: 'damage_or_complaint', ai_reasoning: null, created_at: at(10) }, { latestHumanReplyAt: at(20) }),
+  true
+);
+assert.equal(
+  isSensitiveCardBlockingBot({ id: 'e1', action_type: 'chatbot_escalation', ai_reasoning: 'Customer wants a refund', created_at: at(10) }, { latestHumanReplyAt: at(20) }),
+  true
+);
+assert.equal(
+  isSensitiveCardBlockingBot({ id: 'e2', action_type: 'chatbot_escalation', ai_reasoning: 'Unknown spec; Answer checker: GCash note', created_at: at(10) }, { latestHumanReplyAt: at(20) }),
+  false
+);
+assert.equal(isSensitiveCardBlockingBot(payCard, { excludeId: 'p1', latestHumanReplyAt: null }), false);
 
 console.log('CHATBOT_HANDBACK_TESTS_PASSED');
