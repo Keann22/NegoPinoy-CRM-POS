@@ -72,7 +72,7 @@ export const URGENCY_RULE_HINTS: Record<MessengerAiActionType, string> = {
   waiting_prompt_reply: 'Checklist only (never a pop-up).',
   payment_promise: 'Checklist only (never a pop-up).',
   delivery_or_order_note: 'Checklist only (never a pop-up).',
-  chatbot_escalation: 'Shows in the left-side floating bar and AI Checks until Sales replies.',
+  chatbot_escalation: 'Shows in the Sales Messenger Desk; pops up for the assigned agent after 30 min with no reply.',
 };
 
 // Priority bands (D6): receiver warning / risky cancel > payment > new order > hold & edit > damage > other payments.

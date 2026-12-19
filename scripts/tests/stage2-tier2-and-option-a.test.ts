@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import {
   buildMergedCardSummary,
-  ESCALATION_FANOUT_MINUTES,
-  FANOUT_NOTE_TAG,
   OWNER_ALERT_NOTE_TAG,
   shouldAlertOwnerForStuckHardCard,
-  shouldFanOutEscalationCard,
   STUCK_HARD_CARD_HOURS,
 } from '../../src/lib/services/chatbot/chatbot-tier2-safety';
+import {
+  ESCALATION_POPUP_MINUTES,
+  isOverdueAssignedEscalationPopup,
+} from '../../src/lib/messenger-ai/messenger-desk';
 import {
   PENDING_HANDOFF_OPEN_CARD_TTL_MS,
   PENDING_HANDOFF_TTL_MS,
@@ -30,52 +31,71 @@ const NOW = Date.parse('2026-12-18T12:00:00Z');
 const minsAgo = (m: number) => new Date(NOW - m * 60_000).toISOString();
 const hoursAgo = (h: number) => new Date(NOW - h * 3_600_000).toISOString();
 
-// 1. shouldFanOutEscalationCard
-test('fan-out: false under 30 min', () => {
+// 1. isOverdueAssignedEscalationPopup (30-min pop-up ONLY for the assigned Sales agent)
+test('assigned escalation popup: false under 30 min', () => {
   assert.equal(
-    shouldFanOutEscalationCard({
-      createdAt: minsAgo(ESCALATION_FANOUT_MINUTES - 1),
-      assigneeIds: ['agent-1'],
-      hasRealHumanReplyAfter: false,
-      isOwnerOnlyAssignee: false,
-      aiReasoning: 'Needs sales reply',
-      staffNote: null,
-      nowMs: NOW,
-    }),
+    isOverdueAssignedEscalationPopup(
+      {
+        actionType: 'chatbot_escalation',
+        assigneeIds: ['agent-1'],
+        agentRepliedAt: null,
+        createdAt: minsAgo(ESCALATION_POPUP_MINUTES - 1),
+        aiReasoning: 'Needs sales reply',
+      },
+      { id: 'agent-1', isSales: true },
+      false,
+      NOW
+    ),
     false
   );
 });
 
-test('fan-out: true at >= 30 min with no human reply', () => {
+test('assigned escalation popup: true at >= 30 min for assigned Sales agent (standalone or merged)', () => {
   assert.equal(
-    shouldFanOutEscalationCard({
-      createdAt: minsAgo(ESCALATION_FANOUT_MINUTES),
-      assigneeIds: ['agent-1'],
-      hasRealHumanReplyAfter: false,
-      isOwnerOnlyAssignee: false,
-      aiReasoning: 'Needs sales reply',
-      staffNote: null,
-      nowMs: NOW,
-    }),
+    isOverdueAssignedEscalationPopup(
+      {
+        actionType: 'chatbot_escalation',
+        assigneeIds: ['agent-1'],
+        agentRepliedAt: null,
+        createdAt: minsAgo(ESCALATION_POPUP_MINUTES),
+        aiReasoning: 'Needs sales reply',
+      },
+      { id: 'agent-1', isSales: true },
+      false,
+      NOW
+    ),
+    true
+  );
+  assert.equal(
+    isOverdueAssignedEscalationPopup(
+      {
+        actionType: 'order_edit_items',
+        assigneeIds: ['agent-1'],
+        agentRepliedAt: null,
+        createdAt: minsAgo(ESCALATION_POPUP_MINUTES),
+        aiReasoning: '[Also needs sales reply: Stove compatibility]',
+      },
+      { id: 'agent-1', isSales: true },
+      true,
+      NOW
+    ),
     true
   );
 });
 
-test('fan-out: false when already replied, owner-only, owner test, or already fanned out', () => {
+test('assigned escalation popup: false for other agents, unassigned, non-sales, replied, or owner test', () => {
   const base = {
-    createdAt: minsAgo(45),
+    actionType: 'chatbot_escalation' as const,
     assigneeIds: ['agent-1'],
-    hasRealHumanReplyAfter: false,
-    isOwnerOnlyAssignee: false,
+    agentRepliedAt: null as string | null,
+    createdAt: minsAgo(45),
     aiReasoning: 'Needs sales reply',
-    staffNote: null as string | null,
-    nowMs: NOW,
   };
-  assert.equal(shouldFanOutEscalationCard({ ...base, hasRealHumanReplyAfter: true }), false);
-  assert.equal(shouldFanOutEscalationCard({ ...base, isOwnerOnlyAssignee: true }), false);
-  assert.equal(shouldFanOutEscalationCard({ ...base, aiReasoning: '[Owner Test] check' }), false);
-  assert.equal(shouldFanOutEscalationCard({ ...base, staffNote: FANOUT_NOTE_TAG }), false);
-  assert.equal(shouldFanOutEscalationCard({ ...base, assigneeIds: [] }), false);
+  assert.equal(isOverdueAssignedEscalationPopup(base, { id: 'agent-2', isSales: true }, false, NOW), false);
+  assert.equal(isOverdueAssignedEscalationPopup(base, { id: 'agent-1', isSales: false }, false, NOW), false);
+  assert.equal(isOverdueAssignedEscalationPopup({ ...base, assigneeIds: [] }, { id: 'agent-1', isSales: true }, false, NOW), false);
+  assert.equal(isOverdueAssignedEscalationPopup({ ...base, agentRepliedAt: minsAgo(5) }, { id: 'agent-1', isSales: true }, false, NOW), false);
+  assert.equal(isOverdueAssignedEscalationPopup({ ...base, aiReasoning: '[Owner Test] check' }, { id: 'agent-1', isSales: true }, false, NOW), false);
 });
 
 // 2. shouldAlertOwnerForStuckHardCard

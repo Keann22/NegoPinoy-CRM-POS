@@ -130,6 +130,23 @@ export function foldHandoffCards(
   return result;
 }
 
+/** Loads active pending questions for any standalone or Option A merged handoff cards and folds them. */
+export async function attachFoldedHandoffs(
+  supabase: SupabaseClient,
+  cards: MessengerAiAction[]
+): Promise<MessengerAiAction[]> {
+  const handoffPsids = [
+    ...new Set(
+      cards
+        .filter((c) => c.psid && (c.actionType === 'chatbot_escalation' || hasMergedEscalationNote(c)))
+        .map((c) => c.psid)
+    ),
+  ];
+  if (handoffPsids.length === 0) return cards;
+  const pendingByPsid = await loadPendingByPsid(supabase, handoffPsids);
+  return foldHandoffCards(cards, pendingByPsid);
+}
+
 /**
  * Batched load of active pending questions per PSID:
  * 1) `chatbot_sessions.pending_handoff_json`, age-pruned (> 12h dropped)

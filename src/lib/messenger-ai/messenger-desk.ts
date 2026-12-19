@@ -20,6 +20,28 @@ export function isSensitiveCopilotCardType(actionType: string | null | undefined
   return Boolean(actionType && SENSITIVE_COPILOT_CARD_TYPE_SET.has(actionType));
 }
 
+export const ESCALATION_POPUP_MINUTES = 30;
+
+/**
+ * Pure rule: an unanswered chatbot handoff (standalone or Option A merged) pops up on screen
+ * after 30 minutes ONLY for the assigned Sales agent (never fans out to other Sales agents).
+ */
+export function isOverdueAssignedEscalationPopup(
+  action: Pick<MessengerAiAction, 'actionType' | 'assigneeIds' | 'agentRepliedAt' | 'createdAt' | 'aiReasoning'>,
+  caller: { id: string; isSales?: boolean },
+  hasMergedNote = false,
+  nowMs = Date.now()
+): boolean {
+  const isHandoff = action.actionType === 'chatbot_escalation' || hasMergedNote;
+  if (!isHandoff || !caller.isSales) return false;
+  if (!action.assigneeIds.length || !action.assigneeIds.includes(caller.id)) return false;
+  if (action.agentRepliedAt) return false;
+  if ((action.aiReasoning || '').includes('[Owner Test]')) return false;
+  const createdMs = Date.parse(action.createdAt);
+  if (!Number.isFinite(createdMs)) return false;
+  return nowMs - createdMs >= ESCALATION_POPUP_MINUTES * 60_000;
+}
+
 export function isUrgentPopupCard(
   action: MessengerAiAction,
   ruleByType: Map<string, { popup: boolean }>

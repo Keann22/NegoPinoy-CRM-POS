@@ -7,7 +7,7 @@ import {
   ruleTypeForAction,
   sortByCopilotUrgency,
 } from '@/lib/messenger-ai/urgency';
-import { isUrgentPopupCard } from '@/lib/messenger-ai/messenger-desk';
+import { isOverdueAssignedEscalationPopup, isUrgentPopupCard } from '@/lib/messenger-ai/messenger-desk';
 import type {
   CopilotActionPayload,
   CopilotOpenOrderOption,
@@ -24,7 +24,7 @@ import type {
 import { isActionSuperseded } from './messenger-action-executor';
 import { closeCards, findHandledCards } from './copilot-card-guard';
 import { markRepliedEscalationCards } from './escalation-card-state';
-import { foldHandoffCards, hasMergedEscalationNote, loadPendingByPsid } from './copilot-handoff-fold';
+import { attachFoldedHandoffs, hasMergedEscalationNote } from './copilot-handoff-fold';
 import {
   fetchAllPendingActionRows,
   fetchPendingActionsForOrder,
@@ -331,7 +331,9 @@ async function fetchVisibleOpenActions(
       const freshEnough = caller.isManagement || rule.since === null || new Date(a.createdAt).getTime() >= rule.since;
       if (!freshEnough || !(caller.isManagement || isMine)) return false;
       if (mode === 'queue') return rule.inTasks;
-      return rule.popup && evaluateCopilotUrgency(a).isUrgent;
+      const overdueAssignedEsc =
+        rule.inTasks && isOverdueAssignedEscalationPopup(a, caller, hasMergedEscalationNote(a));
+      return overdueAssignedEsc || (rule.popup && evaluateCopilotUrgency(a).isUrgent);
     });
 
   // The customer's last message per card, so work staff did before the scan also clears it.
@@ -364,27 +366,25 @@ async function fetchVisibleOpenActions(
   // Urgent first (receiver warnings, risky cancels, payments...), then newest (D6).
   return sortByCopilotUrgency(
     candidates
-      .filter((a) => !reasons.has(a.id))
+      .filter((a) => {
+        if (reasons.has(a.id)) return false;
+        if (mode !== 'popup') return true;
+        const rule = ruleByType.get(ruleTypeForAction(a));
+        const isNormalUrgent = Boolean(rule?.popup && evaluateCopilotUrgency(a).isUrgent);
+        return isNormalUrgent || isOverdueAssignedEscalationPopup(a, caller, hasMergedEscalationNote(a));
+      })
       .map((a) => ({ ...a, urgentPopup: isUrgentPopupCard(a, ruleByType) }))
   );
 }
 
 export async function listPopupActions(supabase: SupabaseClient, caller: CopilotQueueCaller): Promise<MessengerAiAction[]> {
-  return fetchVisibleOpenActions(supabase, caller, 'popup');
+  const cards = await fetchVisibleOpenActions(supabase, caller, 'popup');
+  return attachFoldedHandoffs(supabase, cards);
 }
 
 export async function listQueueActions(supabase: SupabaseClient, caller: CopilotQueueCaller): Promise<MessengerAiAction[]> {
   const cards = await fetchVisibleOpenActions(supabase, caller, 'queue');
-  const handoffPsids = [
-    ...new Set(
-      cards
-        .filter((c) => c.psid && (c.actionType === 'chatbot_escalation' || hasMergedEscalationNote(c)))
-        .map((c) => c.psid)
-    ),
-  ];
-  if (handoffPsids.length === 0) return cards;
-  const pendingByPsid = await loadPendingByPsid(supabase, handoffPsids);
-  return foldHandoffCards(cards, pendingByPsid);
+  return attachFoldedHandoffs(supabase, cards);
 }
 
 export async function listOrderActions(

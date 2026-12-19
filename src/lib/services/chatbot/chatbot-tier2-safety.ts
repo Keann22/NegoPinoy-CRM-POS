@@ -14,34 +14,12 @@ import {
   shouldClearPendingHandoff,
 } from './chatbot-pending-handoff';
 
-export const ESCALATION_FANOUT_MINUTES = 30;
 export const STUCK_HARD_CARD_HOURS = 4;
 export const HARD_CARD_MAX_AGE_HOURS = 72;
-export const FANOUT_NOTE_TAG = '[Escalated to all sales: no reply in 30m]';
 export const OWNER_ALERT_NOTE_TAG = '[Owner alerted: unanswered hard case]';
 
 const CRM_BASE_URL =
   (process.env.NEXT_PUBLIC_APP_URL || '').trim().replace(/\/+$/, '') || 'https://nego-pinoy-crm-pos.vercel.app';
-
-/** Pure rule: fan out an assigned `chatbot_escalation` card to all Sales after 30 min with no human reply. */
-export function shouldFanOutEscalationCard(params: {
-  createdAt: string;
-  assigneeIds: string[];
-  hasRealHumanReplyAfter: boolean;
-  isOwnerOnlyAssignee: boolean;
-  aiReasoning: string | null;
-  staffNote: string | null;
-  nowMs?: number;
-}): boolean {
-  if (params.assigneeIds.length === 0) return false;
-  if (params.isOwnerOnlyAssignee) return false;
-  if (params.aiReasoning?.includes('[Owner Test]')) return false;
-  if (params.staffNote?.includes(FANOUT_NOTE_TAG)) return false;
-  if (params.hasRealHumanReplyAfter) return false;
-  const createdMs = Date.parse(params.createdAt);
-  if (!Number.isFinite(createdMs)) return false;
-  return (params.nowMs ?? Date.now()) - createdMs >= ESCALATION_FANOUT_MINUTES * 60_000;
-}
 
 /** Pure rule: alert owners when a sensitive/hard card sits unanswered for 4h–72h. */
 export function shouldAlertOwnerForStuckHardCard(params: {
@@ -87,8 +65,7 @@ function appendStaffNoteTag(prevNote: string | null, tag: string): string {
 
 /**
  * Periodic Tier-2 safety sweep (piggybacked on 5-min handover watch scan):
- * 1) Fans out unanswered `chatbot_escalation` cards to all Sales after 30 min.
- * 2) Alerts owners via bell notification (+ optional Telegram) on 4h+ unanswered sensitive/hard cards.
+ * Alerts owners via bell notification (+ optional Telegram) on 4h+ unanswered sensitive/hard cards.
  */
 export async function runTier2SafetySweep(
   supabase: SupabaseClient
@@ -138,10 +115,6 @@ export async function runTier2SafetySweep(
     if (ms > prev) latestReplyMsByPsid.set(p, ms);
   }
 
-  const ownerPersons = staffPeople.filter((p) =>
-    p.roles.some((r) => r.toLowerCase() === 'owner' || r.toLowerCase() === 'admin')
-  );
-  const ownerIdSet = new Set(ownerPersons.flatMap((p) => p.ids));
   const ownerDisplayNames = Array.from(
     new Set(
       staffPeople
@@ -152,7 +125,6 @@ export async function runTier2SafetySweep(
   );
   const telegramEnabled = Boolean(settingsRow?.escalation_telegram_enabled);
 
-  let fannedOut = 0;
   let ownerAlerted = 0;
 
   for (const r of rows) {
@@ -162,38 +134,8 @@ export async function runTier2SafetySweep(
     const createdAt = String(r.created_at || '');
     const createdMs = Date.parse(createdAt);
     const hasHumanAfter = (latestReplyMsByPsid.get(psid) ?? 0) > createdMs;
-    const assigneeIds = Array.isArray(r.assignee_ids) ? r.assignee_ids.map(String).filter(Boolean) : [];
     const aiReasoning = r.ai_reasoning ? String(r.ai_reasoning) : null;
-    let staffNote = r.staff_note ? String(r.staff_note) : null;
-
-    const isOwnerOnly = assigneeIds.length > 0 && assigneeIds.every((aid) => ownerIdSet.has(aid));
-    if (
-      actionType === 'chatbot_escalation' &&
-      shouldFanOutEscalationCard({
-        createdAt,
-        assigneeIds,
-        hasRealHumanReplyAfter: hasHumanAfter,
-        isOwnerOnlyAssignee: isOwnerOnly,
-        aiReasoning,
-        staffNote,
-        nowMs,
-      })
-    ) {
-      const prevName = r.assignee_name ? String(r.assignee_name) : '';
-      const nextNote = appendStaffNoteTag(staffNote, FANOUT_NOTE_TAG);
-      const { error: upErr } = await supabase
-        .from('messenger_ai_actions')
-        .update({
-          assignee_ids: [],
-          assignee_name: prevName ? `${prevName} → All Sales`.slice(0, 120) : 'All Sales',
-          staff_note: nextNote,
-        })
-        .eq('id', id);
-      if (!upErr) {
-        staffNote = nextNote;
-        fannedOut++;
-      }
-    }
+    const staffNote = r.staff_note ? String(r.staff_note) : null;
 
     if (
       shouldAlertOwnerForStuckHardCard({
@@ -240,7 +182,7 @@ export async function runTier2SafetySweep(
     }
   }
 
-  return { fannedOut, ownerAlerted };
+  return { fannedOut: 0, ownerAlerted };
 }
 
 /**
