@@ -103,7 +103,7 @@ export function MessengerAiAccuracyPanel({
             <div>
               <h3 className="font-bold text-sm">Action Rules &amp; Accuracy Scoreboard</h3>
               <p className="text-xs text-muted-foreground">
-                <b>Show to Sales</b> puts a check type on Sales&apos; AI Checks list and Tasks page (check-only, except form-backed cards). <b>Urgent Pop-up</b> also interrupts Sales, only for cards that meet the urgency rule below. Graduate to Auto-Apply at 95%+ accuracy (100+ checks; payments, cancels, edits &amp; new orders always use forms).
+                <b>Show to Sales</b> puts a check type on Sales&apos; Messenger Desk and Tasks page (check-only, except form-backed cards). <b>Urgent Pop-up</b> also interrupts Sales, only for cards that meet the urgency rule below. Graduate to Auto-Apply at 95%+ accuracy (100+ checks; payments, cancels, edits &amp; new orders always use forms).
               </p>
             </div>
           </div>

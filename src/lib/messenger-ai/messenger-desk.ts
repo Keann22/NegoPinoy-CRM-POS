@@ -1,4 +1,9 @@
-import { evaluateCopilotUrgency, ruleTypeForAction, sortByCopilotUrgency } from '@/lib/messenger-ai/urgency';
+import {
+  evaluateCopilotUrgency,
+  ruleTypeForAction,
+  sortByCopilotUrgency,
+  type CopilotQueueFilterKey,
+} from '@/lib/messenger-ai/urgency';
 import type { MessengerAiAction } from '@/types';
 
 export type MessengerDeskTab = 'reply' | 'followups' | 'checks';
@@ -119,8 +124,31 @@ export function defaultDeskTab(counts: MessengerDeskCounts): MessengerDeskTab {
   return 'checks';
 }
 
+export function resolveActiveCheckFilter(
+  current: CopilotQueueFilterKey,
+  availableKeys: ReadonlySet<CopilotQueueFilterKey>
+): CopilotQueueFilterKey {
+  if (current === 'all' || availableKeys.has(current)) return current;
+  return 'all';
+}
+
+export function hasVisibleFilterVariety(
+  chips: ReadonlyArray<{ key: CopilotQueueFilterKey; count: number }>,
+  totalChecks: number
+): boolean {
+  return chips.some((ch) => ch.key !== 'all' && ch.count > 0 && ch.count < totalChecks);
+}
+
+export function preferredDeskTabForActions(
+  actions: ReadonlyArray<Pick<MessengerAiAction, 'actionType'>>
+): MessengerDeskTab {
+  return actions.some((a) => a.actionType !== 'chatbot_escalation') ? 'checks' : 'reply';
+}
+
 export const OPEN_MESSENGER_DESK_EVENT = 'open-sales-messenger-desk';
 let preferredDeskTab: MessengerDeskTab | null = null;
+let deskListenerCount = 0;
+let pendingDeskOpen: { tab?: MessengerDeskTab } | null = null;
 
 export function rememberDeskPreferredTab(tab: MessengerDeskTab): void {
   preferredDeskTab = tab;
@@ -133,18 +161,39 @@ export function consumeDeskPreferredTab(): MessengerDeskTab | null {
 }
 
 export function openMessengerDesk(tab?: MessengerDeskTab): void {
-  if (tab) rememberDeskPreferredTab(tab);
-  if (typeof window !== 'undefined') {
+  preferredDeskTab = null;
+  if (deskListenerCount > 0 && typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(OPEN_MESSENGER_DESK_EVENT, { detail: { tab } }));
+    return;
   }
+  pendingDeskOpen = { tab };
 }
 
 export function onOpenMessengerDesk(handler: (tab?: MessengerDeskTab) => void): () => void {
-  if (typeof window === 'undefined') return () => {};
+  deskListenerCount += 1;
   const listener = (e: Event) => {
     const tab = (e as CustomEvent<{ tab?: MessengerDeskTab }>).detail?.tab;
     handler(tab);
   };
-  window.addEventListener(OPEN_MESSENGER_DESK_EVENT, listener);
-  return () => window.removeEventListener(OPEN_MESSENGER_DESK_EVENT, listener);
+  if (typeof window !== 'undefined') {
+    window.addEventListener(OPEN_MESSENGER_DESK_EVENT, listener);
+  }
+  if (pendingDeskOpen !== null) {
+    const pending = pendingDeskOpen;
+    pendingDeskOpen = null;
+    preferredDeskTab = null;
+    handler(pending.tab);
+  }
+  return () => {
+    deskListenerCount = Math.max(0, deskListenerCount - 1);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(OPEN_MESSENGER_DESK_EVENT, listener);
+    }
+  };
+}
+
+export function resetDeskEventStateForTests(): void {
+  preferredDeskTab = null;
+  pendingDeskOpen = null;
+  deskListenerCount = 0;
 }

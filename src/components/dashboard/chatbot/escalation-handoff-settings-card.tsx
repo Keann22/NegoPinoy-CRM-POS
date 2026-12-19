@@ -108,7 +108,7 @@ export function EscalationHandoffSettingsCard({ settings, rules, busyId, testPsi
           </div>
           <p className="text-xs text-muted-foreground">
             Only fires when <b>Master Auto-Send</b> is ON. Sends a polite holding reply, pauses the bot, and puts a
-            &ldquo;Needs Reply&rdquo; card in the left-side floating bar &amp; AI Checks.
+            &ldquo;Needs Reply&rdquo; card in the left-side Sales Messenger Desk.
           </p>
         </div>
         <Button size="sm" onClick={() => void handleSaveMessage()} disabled={busyId === 'settings'}>

@@ -4,12 +4,21 @@
  */
 import assert from 'node:assert/strict';
 import {
+  consumeDeskPreferredTab,
   defaultDeskTab,
   deskCounts,
   deskLabel,
+  hasVisibleFilterVariety,
   isDeskSuppressedPath,
   isUrgentPopupCard,
+  onOpenMessengerDesk,
+  openMessengerDesk,
+  preferredDeskTabForActions,
+  rememberDeskPreferredTab,
+  resetDeskEventStateForTests,
+  resolveActiveCheckFilter,
   splitDeskTabs,
+  type MessengerDeskTab,
 } from '@/lib/messenger-ai/messenger-desk';
 import { FLOATING_PILL_PRIORITY, sortPillPriorities } from '@/components/dashboard/floating-pill-stack';
 import { canCallerSeeDueFollowup } from '@/lib/services/chatbot/chat-followup-service';
@@ -245,6 +254,70 @@ function makeAction(overrides: Partial<MessengerAiAction> = {}): MessengerAiActi
   assert.equal(canCallerSeeDueFollowup([], inv), false);
   assert.equal(canCallerSeeDueFollowup(['sales-2'], owner), false);
   assert.equal(canCallerSeeDueFollowup(['owner-1'], owner), true);
+}
+
+// 8. Filter auto-fallback resets to 'all' when the selected category empties.
+{
+  const available = new Set<'all' | 'edits'>(['all', 'edits']);
+  assert.equal(resolveActiveCheckFilter('payments', available), 'all');
+  assert.equal(resolveActiveCheckFilter('edits', available), 'edits');
+  assert.equal(resolveActiveCheckFilter('all', available), 'all');
+}
+
+// 9. Filter chip variety hides redundant single-category / identical Urgent chips.
+{
+  assert.equal(
+    hasVisibleFilterVariety(
+      [
+        { key: 'all', count: 2 },
+        { key: 'urgent', count: 2 },
+        { key: 'payments', count: 2 },
+      ],
+      2
+    ),
+    false,
+    'hides chips when every chip shows the exact same 2 cards'
+  );
+  assert.equal(
+    hasVisibleFilterVariety(
+      [
+        { key: 'all', count: 3 },
+        { key: 'urgent', count: 2 },
+        { key: 'payments', count: 3 },
+      ],
+      3
+    ),
+    true,
+    'shows chips when Urgent narrows 3 payments down to 2'
+  );
+}
+
+// 10. Escalation-only queues route to 'reply'; queues with checks route to 'checks'.
+{
+  assert.equal(preferredDeskTabForActions([{ actionType: 'chatbot_escalation' }]), 'reply');
+  assert.equal(
+    preferredDeskTabForActions([{ actionType: 'chatbot_escalation' }, { actionType: 'payment_proof' }]),
+    'checks'
+  );
+}
+
+// 11. Cold-load openMessengerDesk buffers until listener subscribes and clears stale preferredDeskTab.
+{
+  resetDeskEventStateForTests();
+  rememberDeskPreferredTab('followups');
+  openMessengerDesk('checks');
+  assert.equal(consumeDeskPreferredTab(), null, 'openMessengerDesk clears stale preferred tab');
+
+  const received: Array<MessengerDeskTab | undefined> = [];
+  const unsub = onOpenMessengerDesk((tab) => received.push(tab));
+  assert.deepEqual(received, ['checks'], 'drains buffered cold-load open request once on subscribe');
+  unsub();
+
+  const receivedSecond: Array<MessengerDeskTab | undefined> = [];
+  const unsub2 = onOpenMessengerDesk((tab) => receivedSecond.push(tab));
+  assert.deepEqual(receivedSecond, [], 'buffered open request is consumed only once');
+  unsub2();
+  resetDeskEventStateForTests();
 }
 
 console.log('SALES_MESSENGER_DESK_TESTS_PASSED');

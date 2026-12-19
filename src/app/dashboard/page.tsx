@@ -30,8 +30,8 @@ import { SupplierPromptsCard } from '@/components/dashboard/supplier-stock/suppl
 import { MyTasksCard } from '@/components/dashboard/tasks/my-tasks-card';
 import { OwnerTasksSummary } from '@/components/dashboard/tasks/owner-tasks-summary';
 import { OwnerTodoCard } from '@/components/dashboard/owner-todo/owner-todo-card';
-import { useMessengerAiQueue } from '@/hooks/useMessengerAiActions';
 import { useUserProfile } from '@/hooks/useUserProfile';
+import { openMessengerDesk } from '@/lib/messenger-ai/messenger-desk';
 import { isExcludedFromOperatingExpenses } from '@/lib/payments/refund-rules';
 import { fetchAllPages } from '@/lib/services/report-orders-service';
 
@@ -39,17 +39,20 @@ const InventoryDashboard = dynamic(
   () => import('@/components/dashboard/inventory-dashboard').then((m) => m.InventoryDashboard),
   { ssr: false }
 );
-const DashboardAiChecksTab = dynamic(
-  () => import('@/components/dashboard/messenger-ai/dashboard-ai-checks-tab').then((m) => m.DashboardAiChecksTab),
-  { ssr: false }
-);
 
-function DashboardTabSync({ onTab }: { onTab: (tab: 'overview' | 'ai-checks') => void }) {
+function LegacyAiChecksRedirect({ isManagement, isSales }: { isManagement: boolean; isSales: boolean }) {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const tab = searchParams.get('tab');
   useEffect(() => {
-    onTab(tab === 'ai-checks' ? 'ai-checks' : 'overview');
-  }, [tab, onTab]);
+    if (tab !== 'ai-checks') return;
+    if (isManagement) {
+      router.replace('/dashboard/approval-queue', { scroll: false });
+    } else if (isSales) {
+      openMessengerDesk('checks');
+      router.replace('/dashboard', { scroll: false });
+    }
+  }, [tab, isManagement, isSales, router]);
   return null;
 }
 
@@ -60,14 +63,6 @@ export default function DashboardPage() {
     const isManagement = useMemo(() => userProfile?.roles.some(r => ['Admin', 'Owner'].includes(r)), [userProfile]);
     const isSales = useMemo(() => userProfile?.roles.includes('Sales'), [userProfile]);
     const isInventoryOnly = useMemo(() => userProfile?.roles.includes('Inventory') && !userProfile?.roles.includes('Sales') && !userProfile?.roles.includes('Admin') && !userProfile?.roles.includes('Owner'), [userProfile]);
-    const router = useRouter();
-    const [activeTab, setActiveTab] = useState<'overview' | 'ai-checks'>('overview');
-    // Keep the tab in the URL, so the pop-up's "View all" link and the sidebar always switch it.
-    const selectTab = (tab: 'overview' | 'ai-checks') => {
-        setActiveTab(tab);
-        router.replace(tab === 'ai-checks' ? '/dashboard?tab=ai-checks' : '/dashboard', { scroll: false });
-    };
-    const { actions: queueActions } = useMessengerAiQueue(Boolean(user && (isManagement || isSales)));
 
     const supabase = useSupabase();
     const [dateRange, setDateRange] = useState<DateRange | undefined>({
@@ -220,45 +215,8 @@ export default function DashboardPage() {
   return (
     <>
       <Suspense fallback={null}>
-        <DashboardTabSync onTab={setActiveTab} />
+        <LegacyAiChecksRedirect isManagement={Boolean(isManagement)} isSales={Boolean(isSales)} />
       </Suspense>
-      {(isManagement || isSales) && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-border pb-3 mb-6">
-          <button
-            type="button"
-            onClick={() => selectTab('overview')}
-            className={cn(
-              'px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors',
-              activeTab === 'overview' ? 'bg-primary text-primary-foreground' : 'bg-muted/60 hover:bg-muted text-muted-foreground'
-            )}
-          >
-            Overview
-          </button>
-          <button
-            type="button"
-            onClick={() => selectTab('ai-checks')}
-            className={cn(
-              'inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors',
-              activeTab === 'ai-checks' ? 'bg-primary text-primary-foreground' : 'bg-muted/60 hover:bg-muted text-muted-foreground'
-            )}
-          >
-            <span>AI Checks</span>
-            {queueActions.length > 0 && (
-              <span className={cn(
-                'rounded-full px-1.5 py-0.5 text-[10px] font-bold',
-                activeTab === 'ai-checks' ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-emerald-600 text-white'
-              )}>
-                {queueActions.length}
-              </span>
-            )}
-          </button>
-        </div>
-      )}
-
-      {activeTab === 'ai-checks' && (isManagement || isSales) ? (
-        <DashboardAiChecksTab isManagement={Boolean(isManagement)} />
-      ) : (
-        <>
       <div className="flex flex-wrap items-center justify-between gap-4 mb-8">
         <h1 className="text-2xl font-bold font-headline tracking-tight">Dashboard Overview</h1>
         <div className="flex items-center gap-2">
@@ -411,8 +369,6 @@ export default function DashboardPage() {
         <div className="grid gap-4 md:gap-8 lg:grid-cols-2">
           <ComplianceWidget />
         </div>
-      )}
-        </>
       )}
     </>
   );

@@ -23,6 +23,7 @@ import {
   ListOrdered,
   Mail,
   MessageCircle,
+  MessageSquareReply,
   Package,
   PackageCheck,
   PackageX,
@@ -55,6 +56,16 @@ export type DashboardNavItem =
       badge?: boolean | 'tasks' | 'ai_checks';
       tourId?: string;
       subItems?: never;
+    }
+  | {
+      id: string;
+      label: string;
+      icon: LucideIcon;
+      action: 'open_messenger_desk';
+      badge?: 'ai_checks';
+      tourId?: string;
+      subItems?: never;
+      href?: never;
     }
   | {
       id: string;
@@ -95,7 +106,7 @@ export function buildDashboardNavLinks(opts: {
     if (isManagement) {
       links.push({ href: '/dashboard/approval-queue', label: 'AI Copilot & Queue', icon: Bot, badge: 'ai_checks', tourId: 'nav-ai' });
     } else if (isSales) {
-      links.push({ href: '/dashboard?tab=ai-checks', label: 'AI Checks', icon: Bot, badge: 'ai_checks', tourId: 'nav-ai' });
+      links.push({ id: 'sales-messenger-desk', label: 'Messenger Desk', icon: MessageSquareReply, action: 'open_messenger_desk', badge: 'ai_checks', tourId: 'nav-ai' });
     }
     links.push({ href: '/dashboard/inventory/supplier-stock', label: 'Out at Supplier', icon: PackageX });
   }

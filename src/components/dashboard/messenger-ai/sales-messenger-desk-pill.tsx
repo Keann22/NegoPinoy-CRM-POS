@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
-import { MessageSquareReply, Siren } from 'lucide-react';
+import { MessageSquareReply, RefreshCw, Siren } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { FLOATING_PILL_PRIORITY, FloatingPill } from '@/components/dashboard/floating-pill-stack';
@@ -21,6 +21,7 @@ import {
   splitDeskTabs,
   type MessengerDeskTab,
 } from '@/lib/messenger-ai/messenger-desk';
+import type { CopilotQueueFilterKey } from '@/lib/messenger-ai/urgency';
 import type { ChatFollowup, ChatFollowupAnswer } from '@/types/chat-followups.types';
 import { SalesMessengerDeskTabs } from './sales-messenger-desk-tabs';
 
@@ -36,17 +37,22 @@ export function SalesMessengerDeskPill() {
   const canSee = roles.some((r) => r === 'sales' || r === 'owner' || r === 'admin');
   const audience = roles.some((r) => r === 'owner' || r === 'admin') ? 'owner' : 'sales';
 
-  const { actions, busyId, reviewAction } = useMessengerAiQueue(canSee);
+  const { actions, busyId, reviewAction, reload: reloadQueue } = useMessengerAiQueue(canSee);
   const {
     followups,
     defaultIncludePhoto,
     busyId: followupBusyId,
     answer: answerFollowupStore,
     sendPancake: sendFollowupStore,
+    reload: reloadFollowups,
   } = useDueFollowups(canSee);
 
   const [open, setOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<MessengerDeskTab>('checks');
+  const [refreshing, setRefreshing] = useState(false);
+  const [checkFilter, setCheckFilter] = useState<CopilotQueueFilterKey>('all');
+  const [showAllReply, setShowAllReply] = useState(false);
+  const [showAllChecks, setShowAllChecks] = useState(false);
 
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -62,10 +68,20 @@ export function SalesMessengerDeskPill() {
 
   useEffect(() => {
     return onOpenMessengerDesk((tab) => {
+      consumeDeskPreferredTab();
       setActiveTab(tab ?? defaultDeskTab(countsRef.current));
       setOpen(true);
     });
   }, []);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await Promise.all([reloadQueue(), reloadFollowups()]);
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const { cardProps, dialogs, dialogOpen } = useCopilotReviewHandlers({
     onReview: reviewAction,
@@ -151,14 +167,28 @@ export function SalesMessengerDeskPill() {
       <Dialog open={!dialogOpen} onOpenChange={(o) => { if (!o) setOpen(false); }}>
         <DialogContent className="w-[calc(100vw-1.5rem)] max-w-lg sm:max-w-xl max-h-[85dvh] overflow-y-auto overflow-x-hidden p-3.5 sm:p-5 rounded-xl gap-3">
           <DialogHeader className="min-w-0 pr-7 text-left space-y-1">
-            <DialogTitle className="flex items-center gap-2 text-base sm:text-lg text-indigo-700 dark:text-indigo-400">
-              <MessageSquareReply className="h-5 w-5 shrink-0" /> Sales Messenger Desk
-            </DialogTitle>
+            <div className="flex items-center justify-between gap-2">
+              <DialogTitle className="flex items-center gap-2 text-base sm:text-lg text-indigo-700 dark:text-indigo-400">
+                <MessageSquareReply className="h-5 w-5 shrink-0" /> Sales Messenger Desk
+              </DialogTitle>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-xs shrink-0"
+                disabled={refreshing}
+                onClick={() => void handleRefresh()}
+              >
+                <RefreshCw className={`h-3.5 w-3.5 mr-1 ${refreshing ? 'animate-spin' : ''}`} />
+                Refresh
+              </Button>
+            </div>
             <DialogDescription className="text-xs sm:text-sm break-words">
               Reply to handed-over chats, follow up before the 24-hour window closes, and clear Messenger AI checks in one place.
             </DialogDescription>
           </DialogHeader>
           <SalesMessengerDeskTabs
+            audience={audience}
             activeTab={activeTab}
             onSelectTab={setActiveTab}
             replyCards={reply}
@@ -176,6 +206,12 @@ export function SalesMessengerDeskPill() {
                 title: ok ? 'Copied to clipboard' : 'Could not copy: select the text and copy it',
               })
             }
+            checkFilter={checkFilter}
+            onChangeCheckFilter={setCheckFilter}
+            showAllReply={showAllReply}
+            onChangeShowAllReply={setShowAllReply}
+            showAllChecks={showAllChecks}
+            onChangeShowAllChecks={setShowAllChecks}
           />
           <Button variant="ghost" className="w-full" onClick={() => setOpen(false)}>
             Minimize

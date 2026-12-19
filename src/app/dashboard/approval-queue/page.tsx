@@ -223,7 +223,7 @@ export default function ApprovalQueuePage() {
             ? ` (last run ${new Date(data.lastAutoScanAt).toLocaleString('en-PH', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })})`
             : ''}
           {' • '}
-          <b>Meta Send permission pending:</b> No messages are sent automatically. Use <b>Copy Reply</b> to paste into Meta Business Suite / Messenger. Under Accuracy &amp; Rollout Rules, <b>Show to Sales</b> puts a check type on Sales&apos; AI Checks list and Tasks page; <b>Urgent Pop-up</b> also interrupts them for urgent cards.
+          <b>Meta Send permission pending:</b> No messages are sent automatically. Use <b>Copy Reply</b> to paste into Meta Business Suite / Messenger. Under Accuracy &amp; Rollout Rules, <b>Show to Sales</b> puts a check type on Sales&apos; Messenger Desk and Tasks page; <b>Urgent Pop-up</b> also interrupts them for urgent cards.
         </span>
       </div>
 

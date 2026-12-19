@@ -9,7 +9,12 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { usePopupSnooze } from '@/hooks/usePopupSnooze';
 import { useUserProfile } from '@/hooks/useUserProfile';
 import { useMessengerAiPopup } from '@/hooks/useMessengerAiActions';
-import { isDeskSuppressedPath, rememberDeskPreferredTab } from '@/lib/messenger-ai/messenger-desk';
+import {
+  isDeskSuppressedPath,
+  openMessengerDesk,
+  preferredDeskTabForActions,
+  rememberDeskPreferredTab,
+} from '@/lib/messenger-ai/messenger-desk';
 import { sortByCopilotUrgency } from '@/lib/messenger-ai/urgency';
 import { MessengerAiActionCard } from './messenger-ai-action-card';
 import { useCopilotReviewHandlers } from './use-copilot-review-handlers';
@@ -25,7 +30,8 @@ const MAX_POPUP_CARDS = 10;
 export function MessengerAiCheckPopup() {
   const { userProfile } = useUserProfile();
   const roles = (userProfile?.roles || []).map((r) => String(r).toLowerCase());
-  const canSee = roles.some((r) => r === 'sales' || r === 'owner' || r === 'admin');
+  const isManagement = roles.some((r) => r === 'owner' || r === 'admin');
+  const canSee = isManagement || roles.some((r) => r === 'sales');
   const { actions, busyId, reviewAction, reload } = useMessengerAiPopup(canSee);
   const { minimized, setMinimized } = usePopupSnooze('messenger-ai-check', reload);
   const { cardProps, dialogs, dialogOpen } = useCopilotReviewHandlers({ onReview: reviewAction, busyId, audience: 'sales' });
@@ -72,14 +78,28 @@ export function MessengerAiCheckPopup() {
               <MessengerAiActionCard key={a.id} action={a} {...cardProps(a)} />
             ))}
           </div>
-          <Link
-            href="/dashboard?tab=ai-checks"
-            onClick={snooze}
-            className="flex items-center justify-center gap-1.5 w-full rounded-xl bg-blue-600 hover:bg-blue-700 text-white py-2 px-3 text-xs font-semibold transition-colors"
-          >
-            <span>Open all checks in AI Checks</span>
-            <ArrowRight className="h-3.5 w-3.5" />
-          </Link>
+          {isManagement ? (
+            <Link
+              href="/dashboard/approval-queue"
+              onClick={snooze}
+              className="flex items-center justify-center gap-1.5 w-full rounded-xl bg-blue-600 hover:bg-blue-700 text-white py-2 px-3 text-xs font-semibold transition-colors"
+            >
+              <span>Open all in AI Copilot &amp; Queue</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                snooze();
+                openMessengerDesk(preferredDeskTabForActions(sorted));
+              }}
+              className="flex items-center justify-center gap-1.5 w-full rounded-xl bg-blue-600 hover:bg-blue-700 text-white py-2 px-3 text-xs font-semibold transition-colors"
+            >
+              <span>Open all in Messenger Desk</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          )}
           <Button variant="ghost" className="w-full" onClick={snooze}>
             Later (comes back in 30 minutes)
           </Button>

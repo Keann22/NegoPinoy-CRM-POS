@@ -50,6 +50,7 @@ import { HideDuringTour, TourProvider } from '@/components/demo/tour-context';
 import { SpotlightTour } from '@/components/demo/spotlight-tour';
 import { DemoBanner } from '@/components/demo/demo-banner';
 import { ReportBotButton } from '@/components/dashboard/chatbot/ReportBotButton';
+import { openMessengerDesk } from '@/lib/messenger-ai/messenger-desk';
 
 export default function DashboardLayout({
   children,
@@ -175,6 +176,29 @@ export default function DashboardLayout({
         )
       }
 
+      if ('action' in link && link.action === 'open_messenger_desk') {
+        return (
+          <button
+            key={link.id}
+            type="button"
+            data-tour={isMobile ? undefined : link.tourId}
+            onClick={() => {
+              setIsMobileMenuOpen(false);
+              openMessengerDesk();
+            }}
+            className={cn(
+              'flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sidebar-foreground transition-all hover:bg-sidebar-accent hover:text-sidebar-accent-foreground',
+              isMobile && 'mx-[-0.65rem] gap-4 rounded-xl'
+            )}
+          >
+            <Icon className={isMobile ? 'h-5 w-5' : 'h-4 w-4'} />
+            {link.label}
+            {link.badge === 'ai_checks' && <AiChecksNavBadge includeFollowups />}
+          </button>
+        );
+      }
+
+      if (!('href' in link) || !link.href) return null;
       const isActive = pathname === link.href;
       return (
         <Link
@@ -225,7 +249,7 @@ export default function DashboardLayout({
           )}
           <HandoverWatchPopup />
           <StaffTaskPopup />
-          {/* Suspense: the pop-up reads the URL to stay hidden on the AI Checks tab. */}
+          {/* Suspense: the pop-up reads the URL to stay hidden on Tasks, Approval Queue, and legacy ?tab=ai-checks redirects. */}
           <Suspense fallback={null}>
             <MessengerAiCheckPopup />
           </Suspense>

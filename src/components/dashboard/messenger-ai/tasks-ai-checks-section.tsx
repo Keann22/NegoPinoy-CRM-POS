@@ -1,10 +1,10 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import Link from 'next/link';
 import { ArrowRight, Bot, ChevronDown, ChevronUp } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useMessengerAiQueue } from '@/hooks/useMessengerAiActions';
+import { openMessengerDesk, preferredDeskTabForActions } from '@/lib/messenger-ai/messenger-desk';
 import { evaluateCopilotUrgency, sortByCopilotUrgency } from '@/lib/messenger-ai/urgency';
 import { MessengerAiActionCard } from './messenger-ai-action-card';
 import { useCopilotReviewHandlers } from './use-copilot-review-handlers';
@@ -13,7 +13,7 @@ const INLINE_CARDS = 3;
 
 /**
  * "Messenger Checks (N)" at the top of /dashboard/tasks for Sales (D7). Reads the shared
- * AI Checks queue (no extra polling) and shows the top 3 cards; the rest are in AI Checks.
+ * AI Checks queue (no extra polling) and shows the top 3 cards; the rest are in Messenger Desk.
  */
 export function TasksAiChecksSection() {
   const { actions, busyId, reviewAction } = useMessengerAiQueue(true);
@@ -62,13 +62,14 @@ export function TasksAiChecksSection() {
           {sorted.slice(0, INLINE_CARDS).map((a) => (
             <MessengerAiActionCard key={a.id} action={a} {...cardProps(a)} />
           ))}
-          <Link
-            href="/dashboard?tab=ai-checks"
+          <button
+            type="button"
+            onClick={() => openMessengerDesk(preferredDeskTabForActions(actions))}
             className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700"
           >
-            <span>Open all {actions.length} in AI Checks</span>
+            <span>Open all {actions.length} in Messenger Desk</span>
             <ArrowRight className="h-3.5 w-3.5" />
-          </Link>
+          </button>
         </CardContent>
       )}
       {dialogs}
