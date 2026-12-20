@@ -32,6 +32,7 @@ import {
   upsertPendingHandoff,
 } from '@/lib/services/chatbot/chatbot-pending-handoff';
 import { generateChatbotReply } from '@/lib/services/chatbot/chatbot-reply-engine';
+import { resolveOutboundProductPhotos } from '@/lib/services/chatbot/chatbot-photo-sender';
 import { retrieveChatbotContext } from '@/lib/services/chatbot/chatbot-retrieval-service';
 import { loadChatbotSettingsAndRules } from '@/lib/services/chatbot/chatbot-settings-service';
 import { sanitizeCustomerFacingText } from '@/lib/services/chatbot/chatbot-text-guards';
@@ -159,6 +160,16 @@ export async function POST(req: Request) {
     const assuranceLines: string[] = [];
     let silentNudge = false;
 
+    const initialOutboundPhotos = resolveOutboundProductPhotos({
+      requestedProductIds: generated.sendPhotoProductIds,
+      matchedProducts: context.matchedProducts,
+      latestCustomerText: customerText,
+      customerQuestions: generated.customerQuestions,
+      hasOverdueLayaway: context.customer?.hasOverdueLayaway,
+      shouldEscalate: generated.shouldEscalate,
+      allowWithSoftEscalation: true,
+    });
+
     const isNudge =
       rawKind !== 'hard' &&
       Boolean(activePending) &&
@@ -167,6 +178,7 @@ export async function POST(req: Request) {
         latestCustomerText: customerText,
         pending: activePending,
         hasImage: Boolean(body.imageDataUri),
+        hasOutboundPhotos: initialOutboundPhotos.length > 0,
       });
 
     const buyerNeedsSummary = Object.entries(generated.buyerNeeds || body.sessionNeeds || {})
@@ -189,6 +201,7 @@ export async function POST(req: Request) {
       buyerNeedsSummary: buyerNeedsSummary || null,
       customerSentImage: Boolean(body.imageDataUri),
       preorderLeadTimeNote: settings.preorderLeadTimeNote,
+      outboundPhotos: initialOutboundPhotos,
     });
 
     if (isNudge && activePending) {
@@ -277,6 +290,7 @@ export async function POST(req: Request) {
       silentNudge,
       answerCheck: simCheck.answerCheck,
       checkerBlocked: simCheck.checkerBlocked,
+      outboundPhotos: simCheck.checkerBlocked ? [] : initialOutboundPhotos,
     };
 
     return NextResponse.json(result);

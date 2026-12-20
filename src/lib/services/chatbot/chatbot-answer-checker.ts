@@ -14,6 +14,7 @@ import type {
   ChatbotAnswerCheckResult,
   MatchedFaqItem,
   MatchedProductContext,
+  OutboundProductPhoto,
   RecommendedPick,
 } from '@/types';
 import {
@@ -205,6 +206,7 @@ export async function checkChatbotAnswer(input: {
   buyerNeedsSummary?: string | null;
   customerSentImage?: boolean;
   preorderLeadTimeNote?: string | null;
+  outboundPhotos?: OutboundProductPhoto[];
 }): Promise<{ answerCheck: ChatbotAnswerCheckResult; checkerBlocked: boolean }> {
   if (input.mode === 'off' || input.skipFixedText) {
     return {
@@ -281,6 +283,7 @@ export async function checkChatbotAnswer(input: {
     adReferralText: input.adReferralText,
     buyerNeedsSummary: input.buyerNeedsSummary,
     preorderLeadTimeNote: input.preorderLeadTimeNote,
+    outboundPhotos: input.outboundPhotos,
   });
   const aiRes = await callGeminiChecker(prompt);
   if (!aiRes.parsed) {

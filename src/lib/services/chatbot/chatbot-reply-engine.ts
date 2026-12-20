@@ -23,6 +23,7 @@ import {
   loadInlineImageFromUrl,
   selectCandidateReferencePhotos,
 } from './chatbot-photo-guard';
+import { MAX_OUTBOUND_PRODUCT_PHOTOS } from './chatbot-photo-sender';
 import { isPaymentReceiptCaption } from './chatbot-product-ranking';
 import type { RetrievedChatbotContext } from './chatbot-retrieval-service';
 import { toMessengerText, withoutUrgency } from './chatbot-text-guards';
@@ -51,6 +52,8 @@ export interface GeneratedChatbotReply {
   photoDraftReplaced: boolean;
   /** Validated catalog productId when the bot wants to attach a signed /shop link. */
   attachShopProductId?: string | null;
+  /** Validated catalog productIds whose photos should be sent in Messenger. */
+  sendPhotoProductIds: string[];
   answerCheck?: ChatbotAnswerCheckResult | null;
   checkerBlocked?: boolean;
 }
@@ -243,6 +246,7 @@ export async function generateChatbotReply(input: {
       aiFailed: true,
       photoGuarded: false,
       photoDraftReplaced: false,
+      sendPhotoProductIds: [],
     };
   }
 
@@ -360,6 +364,15 @@ export async function generateChatbotReply(input: {
     typeof parsed.attach_shop_product_id === 'string' && productMap.has(parsed.attach_shop_product_id)
       ? parsed.attach_shop_product_id
       : null;
+  const sendPhotoProductIds = Array.isArray(parsed.send_photo_product_ids)
+    ? Array.from(
+        new Set(
+          parsed.send_photo_product_ids
+            .map((id) => (typeof id === 'string' ? id.trim() : ''))
+            .filter((id) => Boolean(id) && productMap.has(id))
+        )
+      ).slice(0, MAX_OUTBOUND_PRODUCT_PHOTOS)
+    : [];
   const customerQuestions = Array.isArray(parsed.customer_questions)
     ? parsed.customer_questions
         .map((q) => (typeof q === 'string' ? q.trim() : ''))
@@ -387,5 +400,6 @@ export async function generateChatbotReply(input: {
     photoGuarded: guarded.guarded,
     photoDraftReplaced: guarded.draftReplaced,
     attachShopProductId: rawAttachId,
+    sendPhotoProductIds,
   };
 }

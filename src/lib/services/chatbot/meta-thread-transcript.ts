@@ -9,6 +9,9 @@ import {
 const META_HANDOFF_INLINE_RE =
   /(connected you with|i'?ve connected|i have connected|na-?connect na (po )?kita|naikonekta|ikinonekta|transferred you|someone from our team|our team will|team will (help|assist|get back|reply)|isang (team member|agent)|sasagutin (po )?kayo ng|ipapasa ko)/i;
 
+const BOT_HOLDING_OR_REASSURANCE_RE =
+  /(?:sandali lang po,\s*(?:ipinasa|ipapasa) ko na po|hinihintay pa po namin ang sagot ng aming sales team|naipasa ko na po sa aming sales team|sandali lang po,\s*ipapasa ko lang sa aming sales team)/i;
+
 /**
  * Messenger stickers (the thumbs-up included) come in as image attachments, so they are saved
  * as photos: 360 of 1,098 customer "photos" in the 30 days to 2026-12-09. Facebook serves them
@@ -175,7 +178,9 @@ export function chatContextForSearchWithMeta(
     .filter((t) => {
       const trimmed = t.text.trim();
       if (!trimmed || trimmed === '[Sent a photo]' || burst.has(trimmed)) return false;
-      if (t.sender !== 'customer' && isMetaHandoffMessage(trimmed)) return false;
+      if (t.sender !== 'customer' && (isMetaHandoffMessage(trimmed) || BOT_HOLDING_OR_REASSURANCE_RE.test(trimmed))) {
+        return false;
+      }
       const ms = new Date(t.createdAt).getTime();
       if (Number.isFinite(ms) && refMs - ms > maxAgeMs) return false;
       return true;

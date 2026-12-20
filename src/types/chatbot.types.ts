@@ -266,6 +266,12 @@ export interface ChatbotSession {
   updatedAt: string;
 }
 
+export interface OutboundProductPhoto {
+  productId: string;
+  productName: string;
+  imageUrl: string;
+}
+
 export interface ChatbotHandoffMeta {
   channel?: 'pancake' | 'meta' | null;
   messageId?: string | null;
@@ -279,6 +285,10 @@ export interface ChatbotHandoffMeta {
   pendingItemsCount?: number;
   silentNudge?: boolean;
   sentDraft?: boolean;
+  plannedPhotos?: OutboundProductPhoto[];
+  sentPhotos?: OutboundProductPhoto[];
+  sentPhotoCount?: number;
+  photoDeliveryError?: string | null;
   error?: string | null;
 }
 
@@ -398,4 +408,5 @@ export interface ChatbotSimulationResult {
   silentNudge?: boolean;
   answerCheck?: ChatbotAnswerCheckResult | null;
   checkerBlocked?: boolean;
+  outboundPhotos?: OutboundProductPhoto[];
 }

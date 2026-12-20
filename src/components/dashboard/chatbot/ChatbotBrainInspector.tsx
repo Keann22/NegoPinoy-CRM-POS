@@ -112,6 +112,27 @@ export function ChatbotBrainInspector({ latestResult, sessionNeeds, sessionOrder
         </div>
       )}
 
+      {/* Outbound Product Photos */}
+      {latestResult?.outboundPhotos && latestResult.outboundPhotos.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="text-[11px] font-semibold">
+            Outbound Product Photos ({latestResult.outboundPhotos.length})
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            {latestResult.outboundPhotos.map((ph) => (
+              <div key={ph.productId} className="p-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 flex items-center gap-2">
+                <img
+                  src={ph.imageUrl}
+                  alt={ph.productName}
+                  className="w-12 h-12 rounded object-cover shrink-0 border border-border"
+                />
+                <span className="text-[10px] font-medium leading-tight line-clamp-3">{ph.productName}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Matched Catalog Products */}
       <div className="space-y-1.5">
         <div className="text-[11px] font-semibold">

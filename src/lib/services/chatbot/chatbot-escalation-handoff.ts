@@ -4,10 +4,12 @@ import type {
   ChatbotSettings,
   ChatbotTopic,
   EscalationKind,
+  OutboundProductPhoto,
 } from '@/types';
 import { sendTelegramMessage } from '@/lib/services/inventory/inventory-guardian-telegram-service';
 import { hasHumanInterventionDuringGeneration, saveBotSentLogRow } from './chatbot-auto-dispatch';
 import { createOrExtendEscalationCard } from './chatbot-escalation-card';
+import { sendChatbotProductPhotos } from './chatbot-photo-sender';
 import { recordChatbotEscalationWatch } from './handover-watch-service';
 import { sendMessengerReply } from './messenger-send-service';
 
@@ -110,6 +112,7 @@ export async function dispatchEscalationHandoff(
     skipTelegram?: boolean;
     /** Nothing goes to the customer (the holding reply was already sent for this pending set). */
     skipCustomerMessage?: boolean;
+    outboundPhotos?: OutboundProductPhoto[];
     assigneeOverride?: { ids: string[]; name: string | null };
     sendReplyFn?: typeof sendMessengerReply;
     sendTelegramFn?: typeof sendTelegramMessage;
@@ -158,8 +161,25 @@ export async function dispatchEscalationHandoff(
   let messageId: string | null = null;
   let sendError: string | null = null;
   let holdingReplySent = false;
+  let sentPhotos: OutboundProductPhoto[] = [];
+  let photoDeliveryError: string | null = null;
 
   if (params.settings.escalationHandoffSendEnabled && !params.skipCustomerMessage) {
+    if (params.sentDraft === true && params.outboundPhotos?.length) {
+      const photoRes = await sendChatbotProductPhotos(supabase, {
+        psid: params.psid,
+        customerName: params.customerName,
+        replyId: params.replyId,
+        photos: params.outboundPhotos,
+        lastCustomerMsgAt: params.lastCustomerMsgAt,
+        isAutomated: !params.bypassAutoSendGate,
+        logSentRowFn: saveBotSentLogRow,
+      });
+      sentPhotos = photoRes.sentPhotos;
+      if (photoRes.errors.length > 0) {
+        photoDeliveryError = photoRes.errors.join('; ').slice(0, 240);
+      }
+    }
     const holdingText =
       params.overrideMessage?.trim() ||
       pickEscalationMessage({
@@ -250,6 +270,8 @@ export async function dispatchEscalationHandoff(
     ...(params.assuranceLines?.length ? { assuranceLines: params.assuranceLines } : {}),
     ...(typeof params.sentDraft === 'boolean' ? { sentDraft: params.sentDraft } : {}),
     ...(typeof params.pendingItemsCount === 'number' ? { pendingItemsCount: params.pendingItemsCount } : {}),
+    ...(sentPhotos.length > 0 ? { sentPhotos, sentPhotoCount: sentPhotos.length } : {}),
+    ...(photoDeliveryError ? { photoDeliveryError } : {}),
     ...(sendError ? { error: sendError } : {}),
   };
 

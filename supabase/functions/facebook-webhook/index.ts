@@ -133,9 +133,10 @@ Deno.serve(async (req: Request) => {
       const bodyText = new TextDecoder().decode(rawBody);
       const body = JSON.parse(bodyText);
 
-      // --- 1. CRM ACTIONS (send_reply / sync_messages / backfill_conversations / comments) ---
+      // --- 1. CRM ACTIONS (send_reply / send_image / sync_messages / backfill_conversations / comments) ---
       if (
         body.action === "send_reply" ||
+        body.action === "send_image" ||
         body.action === "sync_messages" ||
         body.action === "backfill_conversations" ||
         body.action === "dig_until_match" ||
@@ -299,6 +300,67 @@ Deno.serve(async (req: Request) => {
               headers: { ...corsHeaders, "Content-Type": "application/json" },
             });
           }
+        }
+
+        if (body.action === "send_image") {
+          const { psid, imageUrl, isAutomated } = body;
+          if (!psid || !String(imageUrl || "").trim()) {
+            return new Response(JSON.stringify({ error: "Missing psid or imageUrl" }), {
+              status: 400,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            });
+          }
+          const graphUrl = `https://graph.facebook.com/v19.0/me/messages?access_token=${encodeURIComponent(pageToken)}`;
+          const imageMessage = {
+            attachment: {
+              type: "image",
+              payload: { url: String(imageUrl).trim(), is_reusable: true },
+            },
+          };
+          let fbRes = await fetch(graphUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              recipient: { id: psid },
+              messaging_type: "RESPONSE",
+              message: imageMessage,
+            }),
+          });
+          let fbData = await fbRes.json();
+
+          if ((!fbRes.ok || fbData.error) && isAutomated !== true) {
+            console.log("Retrying send_image with HUMAN_AGENT tag after RESPONSE error:", fbData.error?.message);
+            fbRes = await fetch(graphUrl, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                recipient: { id: psid },
+                messaging_type: "MESSAGE_TAG",
+                tag: "HUMAN_AGENT",
+                message: imageMessage,
+              }),
+            });
+            fbData = await fbRes.json();
+          }
+
+          if (!fbRes.ok || fbData.error) {
+            console.error("Facebook Send Image API error:", fbData);
+            return new Response(
+              JSON.stringify({
+                error: fbData.error?.message || "Failed to send image via Facebook Graph API",
+                fbError: fbData.error,
+              }),
+              {
+                status: 400,
+                headers: { ...corsHeaders, "Content-Type": "application/json" },
+              }
+            );
+          }
+
+          return new Response(JSON.stringify({ success: true, fbData }), {
+            status: 200,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
         }
 
         const { psid, text, isAutomated } = body;

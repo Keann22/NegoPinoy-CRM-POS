@@ -11,6 +11,7 @@ import {
   persistHumanTakeoverPause,
 } from './chatbot-auto-dispatch';
 import { dispatchBurstReplyAndHandoff } from './chatbot-burst-dispatch';
+import { resolveOutboundProductPhotos } from './chatbot-photo-sender';
 import { checkChatbotAnswer, countTodayCheckerAiCalls } from './chatbot-answer-checker';
 import {
   isNudgeAboutPending,
@@ -32,7 +33,10 @@ import {
 import {
   chatContextForSearchWithMeta,
   earlierTranscriptText,
+  isAgentKeepsReason,
   isAutoHumanReplyPauseReason,
+  isBotEscalationPauseReason,
+  isExplicitSessionPause,
   pickRecentCustomerImageUrl,
 } from './meta-thread-state';
 
@@ -169,12 +173,11 @@ export async function scanTransferredInquiries(
     }
 
     const existingPausedReason = typeof existingSess?.paused_reason === 'string' ? existingSess.paused_reason : null;
-    const isManualPaused = Boolean(
-      existingSess?.bot_paused ||
-        (!isAutoHumanReplyPauseReason(existingPausedReason) &&
-          sessPausedUntil &&
-          new Date(String(sessPausedUntil)).getTime() > Date.now())
-    );
+    const isManualPaused = isExplicitSessionPause({
+      botPaused: existingSess?.bot_paused,
+      pausedUntil: sessPausedUntil,
+      pausedReason: existingPausedReason,
+    });
     const bypassMeta = settings.onlyAfterMetaTransfer && !botMayAnswerThread(cls, humanPause.active) && !opts.targetPsid;
     const bypassHuman = !opts.bypassPause && (humanPause.active || isManualPaused);
 
@@ -209,7 +212,8 @@ export async function scanTransferredInquiries(
         metaThreadState: cls.state,
         assignedAgentName: cls.assignedAgentName,
         existingPausedUntil: existingSess?.paused_until,
-        existingPausedReason: typeof existingSess?.paused_reason === 'string' ? existingSess.paused_reason : null,
+        existingPausedReason,
+        existingBotPaused: Boolean(existingSess?.bot_paused),
         targetPauseIso: humanPause.pauseUntilIso,
         clearPending: pendingCleared,
       });
@@ -293,6 +297,15 @@ export async function scanTransferredInquiries(
         customerText: latestCustomerText,
         hasImage: Boolean(attachmentUrl),
       });
+      const initialPhotos = resolveOutboundProductPhotos({
+        requestedProductIds: generated.sendPhotoProductIds,
+        matchedProducts: ctx.matchedProducts,
+        latestCustomerText,
+        customerQuestions: generated.customerQuestions,
+        hasOverdueLayaway: ctx.customer?.hasOverdueLayaway,
+        shouldEscalate: generated.shouldEscalate,
+        allowWithSoftEscalation: true,
+      });
       const isPendingNudge =
         preEscalationKind !== 'hard' &&
         Boolean(activePending) &&
@@ -301,6 +314,7 @@ export async function scanTransferredInquiries(
           latestCustomerText,
           pending: activePending,
           hasImage: Boolean(attachmentUrl),
+          hasOutboundPhotos: initialPhotos.length > 0,
         });
 
       const checkerThreadLines = earlierTranscriptText(
@@ -339,12 +353,14 @@ export async function scanTransferredInquiries(
         buyerNeedsSummary: buyerNeedsSummary || null,
         customerSentImage: Boolean(attachmentUrl),
         preorderLeadTimeNote: settings.preorderLeadTimeNote,
+        outboundPhotos: initialPhotos,
       });
       if (checkRes.answerCheck.source === 'rules+ai' || checkRes.answerCheck.source === 'ai_error') {
         todayCheckerAiCalls++;
       }
       generated.answerCheck = checkRes.answerCheck;
       generated.checkerBlocked = checkRes.checkerBlocked && settings.autoSendEnabled;
+      const outboundPhotos = generated.checkerBlocked ? [] : initialPhotos;
 
       generated.draftReply = maybeAppendSignedShopLink(generated.draftReply, {
         settings,
@@ -356,6 +372,11 @@ export async function scanTransferredInquiries(
         shouldEscalate: generated.shouldEscalate || generated.checkerBlocked,
       });
 
+      const clearExpiredPause =
+        !isManualPaused &&
+        (isAutoHumanReplyPauseReason(existingPausedReason) ||
+          isAgentKeepsReason(existingPausedReason) ||
+          isBotEscalationPauseReason(existingPausedReason));
       const nowIso = new Date().toISOString();
       await supabase.from('chatbot_sessions').upsert({
         psid,
@@ -367,6 +388,7 @@ export async function scanTransferredInquiries(
         buyer_needs_json: generated.buyerNeeds,
         order_draft_json: generated.orderDraft,
         ...(pendingCleared ? { pending_handoff_json: null } : {}),
+        ...(clearExpiredPause ? { paused_until: null, paused_reason: null } : {}),
         last_customer_msg_at: cls.latestCustomerMessageAt,
         last_bot_draft_at: nowIso,
         updated_at: nowIso,
@@ -398,6 +420,7 @@ export async function scanTransferredInquiries(
         generated,
         activePending,
         ctx,
+        outboundPhotos,
       });
       if (dispatchRes.createdDraft) draftsCreated++;
       await markLogsProcessed(supabase, unprocIds);

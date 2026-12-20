@@ -1,4 +1,5 @@
 import type { PendingHandoff, PendingHandoffItem } from '@/types';
+import { isPhotoRequestText } from './chatbot-photo-sender';
 
 export const PENDING_HANDOFF_TTL_MS = 12 * 3_600_000;
 export const PENDING_HANDOFF_OPEN_CARD_TTL_MS = 72 * 3_600_000;
@@ -17,6 +18,9 @@ const STOPWORDS = new Set([
   'po', 'ba', 'ang', 'ng', 'sa', 'na', 'yung', 'ung', 'ito', 'iyan', 'yan', 'ko', 'mo', 'ka', 'kayo',
   'namin', 'ninyo', 'nyo', 'may', 'meron', 'wala', 'ano', 'magkano', 'hm', 'how', 'much', 'is', 'the',
   'what', 'can', 'you', 'for', 'of', 'in', 'to', 'and', 'or', 'if', 'on', 'a', 'an', 'pls', 'please',
+  'this', 'that', 'these', 'those', 'are', 'was', 'were', 'have', 'has', 'does', 'did',
+  'set', 'sets', 'item', 'items', 'product', 'products', 'one', 'piece', 'pieces',
+  'nito', 'niyan', 'neto', 'yun', 'lang', 'naman', 'din', 'rin', 'kasi', 'pero', 'pa', 'pwede', 'puwede', 'pede',
 ]);
 
 export function parsePendingHandoff(raw: unknown): PendingHandoff | null {
@@ -215,11 +219,18 @@ export function isNudgeAboutPending(params: {
   latestCustomerText: string;
   pending: PendingHandoff | null;
   hasImage?: boolean;
+  hasOutboundPhotos?: boolean;
 }): boolean {
   if (!params.pending || params.pending.items.length === 0) return false;
-  if (params.hasImage) return false;
+  if (params.hasImage || params.hasOutboundPhotos) return false;
   const trimmed = params.latestCustomerText.trim();
   if (!trimmed) return false;
+  if (
+    isPhotoRequestText(trimmed) &&
+    !params.pending.items.some((i) => /\b(photo|photos|pic|pics|picture|pictures|larawan|itsura|hitsura|sample)\b/i.test(i.question))
+  ) {
+    return false;
+  }
   // The model's about_pending alone isn't trusted: "update po? magkano yung 30kg?" is a nudge plus a
   // new question, and treating it as a nudge would drop the price question (reassure, then silence).
   if (asksSomethingNew(trimmed, params.pending)) return false;

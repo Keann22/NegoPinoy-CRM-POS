@@ -2,10 +2,12 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
   ChatbotSettings,
   ChatbotTopicRule,
+  OutboundProductPhoto,
   PendingHandoff,
 } from '@/types';
 import { handleChatbotCopilotHandoff } from '@/lib/services/messenger-ai/messenger-chatbot-bridge';
 import { maybeDispatchAutoReply } from './chatbot-auto-dispatch';
+import { escalateFailedPhotoDelivery } from './chatbot-photo-sender';
 import { formatCheckerEscalationReason } from './chatbot-answer-checker';
 import {
   appendUniqueLine,
@@ -56,12 +58,14 @@ export async function dispatchBurstReplyAndHandoff(
     generated: GeneratedChatbotReply;
     activePending: PendingHandoff | null;
     ctx: RetrievedChatbotContext;
+    outboundPhotos?: OutboundProductPhoto[];
   }
 ): Promise<{ createdDraft: boolean }> {
   const {
     psid, customerId, customerName, unprocIds, customerLines, logsChron, latestCustomerText,
     attachmentUrl, cls, settings, ruleMap, isManualPaused, generated, activePending, ctx,
   } = params;
+  const outboundPhotos = params.outboundPhotos ?? [];
   const nowIso = new Date().toISOString();
 
   const handoffResult: Awaited<ReturnType<typeof handleChatbotCopilotHandoff>> =
@@ -117,6 +121,7 @@ export async function dispatchBurstReplyAndHandoff(
       latestCustomerText,
       pending: activePending,
       hasImage: Boolean(attachmentUrl),
+      hasOutboundPhotos: outboundPhotos.length > 0,
     });
 
   if (isNudge && activePending) {
@@ -300,6 +305,7 @@ export async function dispatchBurstReplyAndHandoff(
         assuranceLines: shadowAssurance,
         sentDraft: softMsg.sentDraft,
         pendingItemsCount: (activePending?.items.length ?? 0) + pendingQuestions.length,
+        ...(softMsg.sentDraft && !checkerBlocked && outboundPhotos.length ? { plannedPhotos: outboundPhotos } : {}),
       },
     });
 
@@ -337,6 +343,7 @@ export async function dispatchBurstReplyAndHandoff(
         // The open card already pinged the team; later questions only extend it.
         skipTelegram: Boolean(activePending && activePending.items.length > 0),
         skipCustomerMessage: softMsg.silent,
+        outboundPhotos: softMsg.sentDraft && !softMsg.silent && !checkerBlocked ? outboundPhotos : [],
       });
     }
 
@@ -367,41 +374,36 @@ export async function dispatchBurstReplyAndHandoff(
   }
   finalText = sanitizeCustomerFacingText(finalText);
 
+  const plannedHandoffMeta =
+    assuranceLines.length || activePending || outboundPhotos.length
+      ? {
+          ...(assuranceLines.length ? { assuranceLines } : {}),
+          ...(activePending ? { pendingItemsCount: activePending.items.length } : {}),
+          ...(outboundPhotos.length ? { plannedPhotos: outboundPhotos } : {}),
+        }
+      : null;
   const replyId = await insertBurstReplyRow(supabase, {
-    ...baseRow,
-    draftReply: finalText,
-    status: 'draft',
-    shouldEscalate: false,
-    escalationReason: null,
-    aiReasoning: generated.aiReasoning,
-    handoffMeta:
-      assuranceLines.length || activePending
-        ? { assuranceLines, pendingItemsCount: activePending?.items.length ?? 0 }
-        : null,
+    ...baseRow, draftReply: finalText, status: 'draft', shouldEscalate: false,
+    escalationReason: null, aiReasoning: generated.aiReasoning, handoffMeta: plannedHandoffMeta,
   });
 
-  if (
-    !checkerBlocked &&
-    settings.autoSendEnabled &&
-    ruleMode === 'auto_send' &&
-    generated.confidence >= ruleMinConf &&
-    !isManualPaused
-  ) {
-    await maybeDispatchAutoReply(supabase, {
-      settings,
-      ruleMode,
-      ruleMinConfidence: ruleMinConf,
-      confidence: generated.confidence,
-      shouldEscalate: false,
-      sessionPaused: isManualPaused,
-      lastCustomerMsgAt: cls.latestCustomerMessageAt,
-      checkHumanSinceAt,
-      classifiedLogIds,
-      psid,
-      customerName,
-      replyId,
-      text: finalText,
+  if (!checkerBlocked && settings.autoSendEnabled && ruleMode === 'auto_send' && generated.confidence >= ruleMinConf && !isManualPaused) {
+    const autoRes = await maybeDispatchAutoReply(supabase, {
+      settings, ruleMode, ruleMinConfidence: ruleMinConf, confidence: generated.confidence,
+      shouldEscalate: false, sessionPaused: isManualPaused, lastCustomerMsgAt: cls.latestCustomerMessageAt,
+      checkHumanSinceAt, classifiedLogIds, psid, customerName, replyId, text: finalText,
+      outboundPhotos, existingHandoffMeta: plannedHandoffMeta,
     });
+    if (autoRes.allPhotosFailed) {
+      await escalateFailedPhotoDelivery(supabase, {
+        settings, psid, customerId, customerName, replyId, topic: generated.topic,
+        confidence: generated.confidence, draftReply: finalText, photoGuarded: generated.photoGuarded,
+        photoDraftReplaced: generated.photoDraftReplaced, chatExcerpt: latestCustomerText,
+        attachmentUrl, sourceLogIds: unprocIds, lastCustomerMsgAt: cls.latestCustomerMessageAt,
+        checkHumanSinceAt, classifiedLogIds,
+        copilotAlreadyStaged: hasHighVisibilityCopilotCard(handoffResult), activePending, nowIso,
+      });
+    }
   }
 
   return { createdDraft: true };

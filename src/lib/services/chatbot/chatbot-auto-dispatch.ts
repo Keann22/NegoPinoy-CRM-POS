@@ -1,10 +1,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { BuyerNeedsMemory, ChatbotSettings } from '@/types';
+import type { BuyerNeedsMemory, ChatbotHandoffMeta, ChatbotSettings, OutboundProductPhoto } from '@/types';
 import { sendMessengerReply } from './messenger-send-service';
-import { isAgentKeepsReason } from './chatbot-handback';
+import { sendChatbotProductPhotos } from './chatbot-photo-sender';
 import { syncThreadMessagesLive } from './chatbot-live-sync';
 import {
+  isActiveAgentKeepsPause,
   isAutoHumanReplyPauseReason,
+  isExplicitSessionPause,
   isHumanTakeoverMessage,
   isMetaHandoffMessage,
   isMetaSystemOrNoise,
@@ -18,16 +20,39 @@ export async function persistHumanTakeoverPause(
     assignedAgentName: string | null;
     existingPausedUntil: unknown;
     existingPausedReason?: string | null;
+    existingBotPaused?: boolean;
     targetPauseIso: string;
     clearPending?: boolean;
+    nowMs?: number;
   }
 ): Promise<void> {
+  const nowMs = params.nowMs ?? Date.now();
   const existingPauseMs = params.existingPausedUntil ? Date.parse(String(params.existingPausedUntil)) : NaN;
   const targetPauseMs = Date.parse(params.targetPauseIso);
+  const existingFuture = Number.isFinite(existingPauseMs) && existingPauseMs > nowMs;
   // "I'll keep this chat" must survive the agent's next messages, or the 30-minute take-back would fire.
-  const keepsChat = isAgentKeepsReason(params.existingPausedReason);
+  const activeKeepsChat = isActiveAgentKeepsPause({
+    pausedReason: params.existingPausedReason,
+    pausedUntil: params.existingPausedUntil,
+    nowMs,
+  });
+  const preserveExplicitPause =
+    Boolean(params.existingBotPaused) ||
+    (!activeKeepsChat && existingFuture && !isAutoHumanReplyPauseReason(params.existingPausedReason));
+
+  if (preserveExplicitPause) {
+    await supabase.from('chatbot_sessions').upsert({
+      psid: params.psid,
+      meta_thread_state: params.metaThreadState,
+      assigned_agent_name: params.assignedAgentName,
+      ...(params.clearPending ? { pending_handoff_json: null } : {}),
+      updated_at: new Date(nowMs).toISOString(),
+    });
+    return;
+  }
+
   const effectivePauseIso =
-    keepsChat && Number.isFinite(existingPauseMs) && existingPauseMs > targetPauseMs
+    activeKeepsChat && Number.isFinite(existingPauseMs) && existingPauseMs > targetPauseMs
       ? new Date(existingPauseMs).toISOString()
       : params.targetPauseIso;
   await supabase.from('chatbot_sessions').upsert({
@@ -35,9 +60,9 @@ export async function persistHumanTakeoverPause(
     meta_thread_state: params.metaThreadState,
     assigned_agent_name: params.assignedAgentName,
     paused_until: effectivePauseIso,
-    paused_reason: keepsChat ? params.existingPausedReason : 'Human agent replied',
+    paused_reason: activeKeepsChat ? params.existingPausedReason : 'Human agent replied',
     ...(params.clearPending ? { pending_handoff_json: null } : {}),
-    updated_at: new Date().toISOString(),
+    updated_at: new Date(nowMs).toISOString(),
   });
 }
 
@@ -105,11 +130,13 @@ export async function hasHumanInterventionDuringGeneration(
     .maybeSingle();
 
   const existingPausedReason = typeof sess?.paused_reason === 'string' ? sess.paused_reason : null;
-  const explicitPausedUntil =
-    !isAutoHumanReplyPauseReason(existingPausedReason) &&
-    sess?.paused_until &&
-    new Date(String(sess.paused_until)).getTime() > Date.now();
-  if (sess?.bot_paused || explicitPausedUntil) {
+  if (
+    isExplicitSessionPause({
+      botPaused: sess?.bot_paused,
+      pausedUntil: sess?.paused_until,
+      pausedReason: existingPausedReason,
+    })
+  ) {
     return true;
   }
 
@@ -171,18 +198,29 @@ export async function saveBotSentLogRow(
   const recentCut = new Date(params.sendStartedMs - 10_000).toISOString();
   const { data: recentEchoes } = await supabase
     .from('conversation_logs')
-    .select('id, metadata')
+    .select('id, message_text, metadata')
     .eq('customer_psid', params.psid)
     .eq('sender_type', 'agent')
-    .eq('message_text', params.text)
     .gte('created_at', recentCut)
     .order('created_at', { ascending: false })
-    .limit(5);
+    .limit(10);
 
-  const echoRow = (recentEchoes || []).find((row) => {
-    const meta = (row.metadata as Record<string, unknown> | null) ?? null;
-    return !meta?.sent_by_bot && !meta?.sent_by_staff && meta?.delivery !== 'failed';
-  });
+  const isUnattributed = (meta: Record<string, unknown> | null) =>
+    !meta?.sent_by_bot && !meta?.sent_by_staff && meta?.delivery !== 'failed';
+
+  const echoRow =
+    (params.fbMid
+      ? (recentEchoes || []).find((row) => {
+          const meta = (row.metadata as Record<string, unknown> | null) ?? null;
+          return isUnattributed(meta) && meta?.fb_mid === params.fbMid;
+        })
+      : undefined) ??
+    (recentEchoes || []).find((row) => {
+      const meta = (row.metadata as Record<string, unknown> | null) ?? null;
+      if (!isUnattributed(meta)) return false;
+      if (String(row.message_text || '') !== params.text) return false;
+      return params.text !== '[Sent a photo]' || !params.fbMid || !meta?.fb_mid;
+    });
   const echoMeta = (echoRow?.metadata as Record<string, unknown> | null) ?? null;
 
   if (echoRow) {
@@ -256,19 +294,21 @@ export async function maybeDispatchAutoReply(
     customerName: string | null;
     replyId: string;
     text: string;
+    outboundPhotos?: OutboundProductPhoto[];
+    existingHandoffMeta?: ChatbotHandoffMeta | null;
   }
-): Promise<void> {
-  if (!params.settings.autoSendEnabled) return;
-  if (params.ruleMode !== 'auto_send') return;
-  if (params.shouldEscalate || params.confidence < params.ruleMinConfidence) return;
-  if (params.sessionPaused) return;
-  if (!params.lastCustomerMsgAt) return;
+): Promise<{ sent: boolean; allPhotosFailed?: boolean; photoError?: string; sentPhotoCount?: number }> {
+  if (!params.settings.autoSendEnabled) return { sent: false };
+  if (params.ruleMode !== 'auto_send') return { sent: false };
+  if (params.shouldEscalate || params.confidence < params.ruleMinConfidence) return { sent: false };
+  if (params.sessionPaused) return { sent: false };
+  if (!params.lastCustomerMsgAt) return { sent: false };
 
   const cleanText = params.text.trim();
-  if (!cleanText) return;
+  if (!cleanText) return { sent: false };
 
   const ageMs = Date.now() - new Date(params.lastCustomerMsgAt).getTime();
-  if (ageMs > 23.5 * 60 * 60 * 1000) return;
+  if (ageMs > 23.5 * 60 * 60 * 1000) return { sent: false };
 
   if (
     await hasHumanInterventionDuringGeneration(
@@ -278,7 +318,35 @@ export async function maybeDispatchAutoReply(
       params.classifiedLogIds
     )
   ) {
-    return;
+    return { sent: false };
+  }
+
+  let sentPhotos: OutboundProductPhoto[] = [];
+  let partialPhotoErr: string | null = null;
+  if (params.outboundPhotos?.length) {
+    const photoRes = await sendChatbotProductPhotos(supabase, {
+      psid: params.psid,
+      customerName: params.customerName,
+      replyId: params.replyId,
+      photos: params.outboundPhotos,
+      lastCustomerMsgAt: params.lastCustomerMsgAt,
+      logSentRowFn: saveBotSentLogRow,
+    });
+    sentPhotos = photoRes.sentPhotos;
+    if (sentPhotos.length === 0) {
+      const errMsg = photoRes.errors[0] || 'Product photo delivery failed.';
+      await supabase
+        .from('chatbot_replies')
+        .update({
+          delivery_error: errMsg,
+          handoff_meta: { ...(params.existingHandoffMeta ?? {}), photoDeliveryError: errMsg },
+        })
+        .eq('id', params.replyId);
+      return { sent: false, allPhotosFailed: true, photoError: errMsg, sentPhotoCount: 0 };
+    }
+    if (photoRes.errors.length > 0) {
+      partialPhotoErr = photoRes.errors.join('; ').slice(0, 240);
+    }
   }
 
   const sendStartedMs = Date.now();
@@ -292,9 +360,21 @@ export async function maybeDispatchAutoReply(
   if (!sendRes.ok) {
     await supabase
       .from('chatbot_replies')
-      .update({ delivery_error: sendRes.error || 'Auto-send failed' })
+      .update({
+        delivery_error: sendRes.error || 'Auto-send failed',
+        ...(sentPhotos.length > 0
+          ? {
+              handoff_meta: {
+                ...(params.existingHandoffMeta ?? {}),
+                sentPhotos,
+                sentPhotoCount: sentPhotos.length,
+                ...(partialPhotoErr ? { photoDeliveryError: partialPhotoErr } : {}),
+              },
+            }
+          : {}),
+      })
       .eq('id', params.replyId);
-    return;
+    return { sent: false, sentPhotoCount: sentPhotos.length };
   }
 
   const fbMid = sendRes.messageId;
@@ -308,8 +388,24 @@ export async function maybeDispatchAutoReply(
     replyId: params.replyId,
   });
 
+  const nextHandoffMeta: ChatbotHandoffMeta | undefined =
+    sentPhotos.length > 0
+      ? {
+          ...(params.existingHandoffMeta ?? {}),
+          sentPhotos,
+          sentPhotoCount: sentPhotos.length,
+          ...(partialPhotoErr ? { photoDeliveryError: partialPhotoErr } : {}),
+        }
+      : undefined;
+
   await supabase
     .from('chatbot_replies')
-    .update({ status: 'auto_sent', ...(fbMid ? { fb_mid: fbMid } : {}) })
+    .update({
+      status: 'auto_sent',
+      ...(fbMid ? { fb_mid: fbMid } : {}),
+      ...(nextHandoffMeta ? { handoff_meta: nextHandoffMeta } : {}),
+    })
     .eq('id', params.replyId);
+
+  return { sent: true, sentPhotoCount: sentPhotos.length };
 }

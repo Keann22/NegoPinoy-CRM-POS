@@ -1,7 +1,7 @@
 /**
  * chatbot-answer-checker-prompt.ts — Store Facts & prompt builder for Layer 2 Answer Checker.
  */
-import type { MatchedFaqItem, MatchedProductContext } from '@/types';
+import type { MatchedFaqItem, MatchedProductContext, OutboundProductPhoto } from '@/types';
 import { extractPesoAmounts } from './chatbot-answer-price-rules';
 import { formatPolicyFactsForChecker, type AnswerRuleCustomerContext } from './chatbot-answer-rules';
 
@@ -77,6 +77,7 @@ export function buildCheckerPrompt(params: {
   adReferralText?: string | null;
   buyerNeedsSummary?: string | null;
   preorderLeadTimeNote?: string | null;
+  outboundPhotos?: OutboundProductPhoto[];
 }): string {
   const orderSummary = params.customer?.orders?.length
     ? params.customer.orders
@@ -111,6 +112,9 @@ export function buildCheckerPrompt(params: {
     params.pendingShopOrderSummary ? `Pending Web Order: ${params.pendingShopOrderSummary}` : null,
     params.adReferralText ? `Recent Ad / Comment: ${params.adReferralText.slice(0, 260)}` : null,
     params.buyerNeedsSummary ? `Known Buyer Needs: ${params.buyerNeedsSummary.slice(0, 220)}` : null,
+    params.outboundPhotos?.length
+      ? `Outbound Product Photos Attached: ${params.outboundPhotos.map((p) => p.productName).join(', ')}`
+      : null,
   ]
     .filter(Boolean)
     .join('\n');
@@ -152,6 +156,7 @@ Verdict rules:
 - Layer 1 already checked catalog prices and 20% lay-away / 50%+3-month installment math (±₱5 rounding); do NOT second-guess valid rounded lay-away/installment math.
 - Flag "unsupported_fact" ("hold") if the draft wrongly claims repeat/2nd+ installments after a fully paid 1st installment still have interest, or wrongly promises 0% interest on a customer's 1st installment when they are NOT yet qualified.
 - Never return "hold" solely because the draft hands off to the sales team ("ipapasa sa team" / "iche-check ng team"). Handing off to the team is NOT a contradiction. Use "ok" when the answer isn't in Store Facts, or "fix" at most.
+- When "Outbound Product Photos Attached" lists matched catalog product(s), the system IS sending those product photos alongside the reply: do NOT flag "Ito po ang photo" as an unsupported promise; flag "wrong_product" ("hold") ONLY if the attached photo product(s) do not match what the customer asked for.
 - When the customer asks an ambiguous size-only question (e.g. "magkano tong 38cm?") and same-day chat mentions a different product or no clear model, flag "wrong_product" ("hold") if the draft assumes one specific model from months ago without clarifying or listing alternatives.
 - Shortening a catalog product name so it collides with a differently priced catalog item (e.g. calling "Gas Stove Rack with LPG Stand ₱1,700" just "Gas Stove Rack ₱1,700" when "GAS STOVE RACK" is ₱2,150) counts as "wrong_product" ("hold"), not "other".
 - "hold": wrong or invented price, spec, size, stock, policy, or policy requirement (e.g. wrong number of references/IDs); invented customer address/phone/order; wrong product/variant; unauthorized promise; or contradicts what the customer asked/decided. If you list an "unsupported_fact", "wrong_product", or "promise" problem, the verdict MUST be "hold".

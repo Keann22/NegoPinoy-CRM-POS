@@ -7,6 +7,7 @@ import type {
   PendingHandoff,
 } from '@/types';
 import { phtToday } from '@/lib/shipping/ship-hold-rules';
+import { isIndexableImageUrl } from '@/lib/services/product-image-embedding-service';
 import { filterActiveLifeClues, formatLifeClueForPrompt } from './chatbot-life-notes';
 import { formatPendingBlockForPrompt } from './chatbot-pending-handoff';
 import type { RetrievedChatbotContext } from './chatbot-retrieval-service';
@@ -107,7 +108,8 @@ ${sessionLifeNotesText ? `- Session Life Notes: ${noHonorific(sessionLifeNotesTe
               ? ' | Match=alias'
               : '';
           const descStr = p.descriptionSnippet ? ` | Specs: ${p.descriptionSnippet}` : '';
-          return `- id="${p.productId}" | ${p.name} | Cat=${p.category || 'General'} | ${priceStr}${instStr} | Shelf=${p.shelfStock} | Status=${p.availabilityStatus}${altStr}${flagStr}${matchStr}${descStr}`;
+          const photoStr = ` | HasPhoto=${isIndexableImageUrl(p.imageUrl) ? 'yes' : 'no'}`;
+          return `- id="${p.productId}" | ${p.name} | Cat=${p.category || 'General'} | ${priceStr}${instStr} | Shelf=${p.shelfStock} | Status=${p.availabilityStatus}${photoStr}${altStr}${flagStr}${matchStr}${descStr}`;
         })
         .join('\n')
     : 'No exact product matches retrieved from catalog.';
@@ -151,6 +153,7 @@ ${pendingBlockText}
 RULES WHILE PENDING:
 - DO NOT try to answer or guess those pending question(s) yourself, and DO NOT ask the customer about them again.
 - Answer any OTHER new questions the customer asks as usual (our code will remind them about the pending item if needed).
+- Asking for a photo/picture of a catalog product that has HasPhoto=yes is a NEW answerable question: set "about_pending": false, populate "send_photo_product_ids", and reply warmly.
 - Set "about_pending": true ONLY if NEW CUSTOMER MESSAGES only nudge/follow up about the pending item(s) (e.g. "update po?", "nandyan na ba si sales?", "may sagot na ba?", "hello??") without asking a new answerable question; otherwise set "about_pending": false.`
     : '';
 
@@ -185,7 +188,11 @@ ${settings.storePolicyPrompt}
 4. ESCALATION RULES (set should_escalate=true):
    - Always escalate: damaged/broken item complaints, refund requests, payment disputes, GCash payment receipt screenshots (handled by Sales Copilot), angry/frustrated customer, Meta Community Standards transfer, or requests outside known facts.
    - Escalating does NOT mean an empty reply. In the same draft, answer every part you can from the catalog, FAQs, store policies and past sales answers, and say the team will follow up only on the part you can't (e.g. "Ang 25kg po ay ₱1,640. Yung exact na sukat po, iche-check ng team namin."). Only for complaints, refunds, payment disputes/receipts, angry customers and Community Standards transfers keep the draft to a warm acknowledgement.
-   - Questions you can answer without escalating: shipping fee (FAQ: computed by the courier system at booking, COD nationwide), warranty (FAQ), installment and lay-away terms (rule 10), location and COD. Photo or video requests: say the team will send the photo, and still give the price/sizes you have. A spec that isn't in the product description (thickness, country made): say honestly it isn't listed and that the team will confirm, plus what you do know.
+   - Questions you can answer without escalating: shipping fee (FAQ: computed by the courier system at booking, COD nationwide), warranty (FAQ), installment and lay-away terms (rule 10), location and COD.
+   - Photo or video requests:
+     * If the customer asks for a photo/picture/look/sample of a product in RETRIEVED CATALOG PRODUCTS with HasPhoto=yes: put the matching exact productId(s) (up to 4 variants/options) in "send_photo_product_ids", warmly introduce the photo(s) alongside the catalog prices/options and 1 easy next-step question, and do NOT escalate or say the team will send the photo. Never include unrelated products in "send_photo_product_ids".
+     * If the requested product is NOT in RETRIEVED CATALOG PRODUCTS, has HasPhoto=no, or the customer asks for a video: leave "send_photo_product_ids": [], set should_escalate=true, say the team will send the photo/video, and still share any catalog prices/sizes you have.
+   - A spec that isn't in the product description (thickness, country made): say honestly it isn't listed and that the team will confirm, plus what you do know.
    - On "ready_to_buy" transfers: extract any variant, qty, payment method, receiver name, phone, and address from the conversation into order_draft_update! If anything is missing (or variant is ambiguous), ask only for the missing pieces warmly.
 5. Allowed topics: ${enabledTopics.join(', ')}
 6. HONORIFIC: NEVER guess Ma'am or Sir from the customer's name (a backtest called men "Ma'am"). Use the first name with "po" (e.g. "Hello po, Juan!") or the neutral "${settings.defaultHonorific}". Use Ma'am / Sir / Ate / Kuya only if the customer profile has a preferred honorific or the customer used it about themself.
@@ -324,6 +331,7 @@ Return ONLY valid JSON:
     "instruction": "1-sentence instruction for CRM Copilot if needed=true, else null",
     "order_id": "matching order uuid from Recent Orders if relevant, else null"
   },
-  "attach_shop_product_id": "exact productId from RETRIEVED CATALOG PRODUCTS ONLY when customer wants to browse variants/photos or is ready to order (never on overdue installments, complaints, or life moments), else null"
+  "attach_shop_product_id": "exact productId from RETRIEVED CATALOG PRODUCTS ONLY when customer wants to browse variants/photos or is ready to order (never on overdue installments, complaints, or life moments), else null",
+  "send_photo_product_ids": ["up to 4 exact productIds from RETRIEVED CATALOG PRODUCTS with HasPhoto=yes ONLY when customer explicitly asks for a photo/picture/look/sample of those items, else []"]
 }`;
 }
