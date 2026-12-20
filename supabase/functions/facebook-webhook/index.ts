@@ -490,7 +490,16 @@ async function processWebhookBody(body: any) {
   // Also sync recent conversations from Graph API whenever messaging webhook fires (skip for feed-only webhooks)
   if (totalMessagingEvents > 0) {
     try {
-      await syncRecentConversations(supabase, PAGE_TOKEN());
+      const syncRes = await syncRecentConversations(supabase, PAGE_TOKEN());
+      const syncedToTrigger = (syncRes.insertedCustomerEvents ?? [])
+        .filter((ev) => !triggeredPsids.has(ev.psid))
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+        .slice(0, 4);
+      if (syncedToTrigger.length > 0) {
+        await Promise.allSettled(
+          syncedToTrigger.map((ev) => triggerVercelChatbotScan(ev.psid, ev.messageId, ev.createdAt))
+        );
+      }
     } catch (syncErr) {
       console.error("Background conversation sync warning:", syncErr);
     }

@@ -227,6 +227,12 @@ export async function fillMissingCustomerDetails(
   return toApply;
 }
 
+export interface SyncedCustomerEvent {
+  psid: string;
+  messageId: string | null;
+  createdAt: string;
+}
+
 export async function syncRecentConversations(
   supabase: SupabaseClient,
   pageToken: string,
@@ -249,8 +255,12 @@ export async function syncRecentConversations(
   const conversations = data.data ?? [];
   // Photo-only customer messages (GCash screenshots) are fetched one by one; the
   // Messenger AI Copilot reads them (2026-11-28). Backfill stays text-only.
-  const insertedCount = await processConversations(supabase, conversations, Boolean(targetPsid), pageToken);
-  return { syncedConversations: conversations.length, insertedCount };
+  const syncRes = await processConversations(supabase, conversations, Boolean(targetPsid), pageToken);
+  return {
+    syncedConversations: conversations.length,
+    insertedCount: syncRes.insertedCount,
+    insertedCustomerEvents: syncRes.insertedCustomerEvents,
+  };
 }
 
 export interface BackfillOptions {
@@ -358,7 +368,7 @@ export async function backfillConversations(
     }
 
     if (toProcess.length > 0) {
-      insertedCount += await processConversations(supabase, toProcess, Boolean(opts.paginateMessages));
+      insertedCount += (await processConversations(supabase, toProcess, Boolean(opts.paginateMessages))).insertedCount;
     }
     syncedConversations += conversations.length;
     currentUrl = reachedMinDate ? null : (data.paging?.next ?? null);
@@ -419,8 +429,9 @@ async function processConversations(
   conversations: any[],
   paginateMessages: boolean,
   photoToken: string | null = null,
-): Promise<number> {
+): Promise<{ insertedCount: number; insertedCustomerEvents: SyncedCustomerEvent[] }> {
   let insertedCount = 0;
+  const recentCustomerByPsid = new Map<string, SyncedCustomerEvent>();
 
   for (const conv of conversations) {
     const participants = conv.participants?.data ?? [];
@@ -542,6 +553,13 @@ async function processConversations(
           existingList.push(inserted);
           insertedCount++;
           if (senderType === "customer") {
+            if (Number.isFinite(msgTimeMs) && Date.now() - msgTimeMs <= 24 * 3600 * 1000) {
+              recentCustomerByPsid.set(psid, {
+                psid,
+                messageId: fbMid || null,
+                createdAt: msg.created_time,
+              });
+            }
             await extractCustomerDetailsFromSync(supabase, psid, fullName, text);
           }
         }
@@ -549,7 +567,10 @@ async function processConversations(
     }
   }
 
-  return insertedCount;
+  return {
+    insertedCount,
+    insertedCustomerEvents: Array.from(recentCustomerByPsid.values()),
+  };
 }
 
 async function extractCustomerDetailsFromSync(

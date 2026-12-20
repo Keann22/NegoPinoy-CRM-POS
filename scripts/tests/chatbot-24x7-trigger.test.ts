@@ -103,4 +103,43 @@ test('middleware OPEN_PATHS covers /api/cron/ and cron routes use fail-closed ve
   }
 });
 
-console.log(`\n${passed}/8 tests passed.`);
+test('facebook-webhook sync exports SyncedCustomerEvent and triggers synced customer events', () => {
+  const syncSrc = fs.readFileSync(
+    path.join(process.cwd(), 'supabase/functions/facebook-webhook/sync.ts'),
+    'utf8'
+  );
+  assert.match(syncSrc, /export interface SyncedCustomerEvent/);
+  assert.match(syncSrc, /insertedCustomerEvents/);
+
+  const idxSrc = fs.readFileSync(
+    path.join(process.cwd(), 'supabase/functions/facebook-webhook/index.ts'),
+    'utf8'
+  );
+  assert.match(idxSrc, /syncRes\.insertedCustomerEvents/);
+  assert.match(idxSrc, /triggerVercelChatbotScan\(ev\.psid,\s*ev\.messageId,\s*ev\.createdAt\)/);
+});
+
+test('cron chatbot-scan includes Meta sync_messages backstop and keeps deadline <= 45s', () => {
+  const routeSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/app/api/cron/chatbot-scan/route.ts'),
+    'utf8'
+  );
+  assert.match(routeSrc, /action:\s*'sync_messages'/);
+  const deadlineMatch = routeSrc.match(/const deadlineMs = Date\.now\(\) \+ (\d[\d_]*);/);
+  assert.ok(deadlineMatch, 'deadlineMs must be defined');
+  const budgetMs = Number(deadlineMatch[1].replace(/_/g, ''));
+  assert.ok(budgetMs <= 45_000, `deadlineMs budget ${budgetMs} must be <= 45000`);
+});
+
+test('scanAndAnalyzeBursts initializes startedAt before gradePendingChecksFromSales', () => {
+  const copilotSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/lib/services/messenger-ai/messenger-copilot-service.ts'),
+    'utf8'
+  );
+  const fnIdx = copilotSrc.indexOf('export async function scanAndAnalyzeBursts');
+  const startedIdx = copilotSrc.indexOf('const startedAt = Date.now();', fnIdx);
+  const gradeIdx = copilotSrc.indexOf('await gradePendingChecksFromSales', fnIdx);
+  assert.ok(fnIdx >= 0 && startedIdx > fnIdx && gradeIdx > startedIdx);
+});
+
+console.log(`\n${passed}/11 tests passed.`);

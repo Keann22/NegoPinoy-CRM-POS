@@ -155,10 +155,10 @@ export async function runRealtimeChatbotTrigger(
       await releaseScanLease(supabase, lease);
     }
   } finally {
-    const remainingForCopilot = 52_000 - (Date.now() - triggerStartedAt);
-    if (remainingForCopilot >= 6_000) {
+    const remainingForCopilot = 50_000 - (Date.now() - triggerStartedAt);
+    if (remainingForCopilot >= 22_000) {
       await runThrottledAutoScan(supabase, {
-        timeBudgetMs: Math.min(12_000, remainingForCopilot - 2_000),
+        timeBudgetMs: Math.min(10_000, remainingForCopilot - 8_000),
       }).catch((err) => {
         console.error(`[${input.source}] Copilot auto-scan failed:`, err);
       });

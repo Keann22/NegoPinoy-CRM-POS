@@ -65,6 +65,9 @@ export async function scanAndAnalyzeBursts(
   supabase: SupabaseClient,
   opts: { maxBursts?: number; quietSeconds?: number; lookbackHours?: number; timeBudgetMs?: number } = {}
 ): Promise<{ scannedBursts: number; trivialSkipped: number; actionsCreated: number; noActionCount: number; creditError?: string }> {
+  const startedAt = Date.now();
+  const budgetLeftMs = () => (opts.timeBudgetMs ? opts.timeBudgetMs - (Date.now() - startedAt) : Infinity);
+
   await gradePendingChecksFromSales(supabase, 'Auto-Scan').catch(() => undefined);
 
   const { data: ruleRows, error: ruleErr } = await supabase.from('messenger_ai_action_rules').select('*');
@@ -78,7 +81,7 @@ export async function scanAndAnalyzeBursts(
 
   const { readyBursts, trivialLogIds } = await findReadyMessageBursts(supabase, opts);
   await markLogsAnalyzed(supabase, trivialLogIds);
-  if (readyBursts.length === 0 || enabledTypes.length === 0) {
+  if (readyBursts.length === 0 || enabledTypes.length === 0 || budgetLeftMs() < 6_000) {
     return { scannedBursts: 0, trivialSkipped: trivialLogIds.length, actionsCreated: 0, noActionCount: 0 };
   }
 
@@ -87,9 +90,8 @@ export async function scanAndAnalyzeBursts(
   let noActionCount = 0;
   let creditError: string | undefined;
 
-  const startedAt = Date.now();
   for (const burst of readyBursts) {
-    if (opts.timeBudgetMs && Date.now() - startedAt > opts.timeBudgetMs) break;
+    if (budgetLeftMs() < 6_000) break;
     if (!(await claimBurstLogs(supabase, burst.logIds).catch(() => false))) continue;
     try {
       const ctx = await buildBurstContext(supabase, burst, catalog);

@@ -39,7 +39,37 @@ export async function GET(req: Request) {
       });
     }
 
-    const deadlineMs = Date.now() + 48_000;
+    const deadlineMs = Date.now() + 42_000;
+    let metaSynced = false;
+
+    // Backstop for Meta Handover Protocol: if no conversation_log arrived recently,
+    // pull recent threads via Graph API so withheld messages enter the queue within ~1 min.
+    try {
+      const { data: latestLog } = await supabase
+        .from('conversation_logs')
+        .select('created_at')
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      const latestMs = latestLog?.created_at ? Date.parse(String(latestLog.created_at)) : 0;
+      if (!latestMs || Date.now() - latestMs >= 45_000) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            supabase.functions.invoke('facebook-webhook', { body: { action: 'sync_messages' } }),
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, 7_000);
+            }),
+          ]);
+          metaSynced = true;
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
+    } catch (syncErr) {
+      console.warn('[CronChatbotScan] meta sync backstop failed:', syncErr);
+    }
+
     let chatbotResult: Awaited<ReturnType<typeof scanTransferredInquiries>> | null = null;
     let chatbotSkipped: { skipped: true; reason: string } | null = null;
 
@@ -52,12 +82,12 @@ export async function GET(req: Request) {
       } else {
         try {
           chatbotResult = await scanTransferredInquiries(supabase, {
-            maxThreads: Math.min(15, Math.max(1, Number(params.get('max')) || 8)),
+            maxThreads: Math.min(8, Math.max(1, Number(params.get('max')) || 5)),
             maxCandidates: 40,
             lookbackHours: Math.min(168, Math.max(1, Number(params.get('hours')) || 48)),
-            timeBudgetMs: 26_000,
+            timeBudgetMs: Math.min(20_000, Math.max(8_000, deadlineMs - Date.now() - 14_000)),
           });
-          if (settings.commentAiEnabled && Date.now() < deadlineMs - 14_000) {
+          if (settings.commentAiEnabled && deadlineMs - Date.now() > 14_000) {
             const commentDeadlineMs = deadlineMs - 10_000;
             await syncRecentPancakeComments(supabase, {
               limit: 15,
@@ -92,23 +122,23 @@ export async function GET(req: Request) {
     let followupRan = false;
     let copilotRan = false;
 
-    if (Date.now() < deadlineMs - 4_000) {
+    if (deadlineMs - Date.now() > 8_000) {
       const hw = await runThrottledHandoverWatchScan(supabase).catch((err) => {
         console.warn('[CronChatbotScan] handover watch failed:', err);
         return null;
       });
       handoverWatchRan = Boolean(hw);
     }
-    if (Date.now() < deadlineMs - 6_000) {
-      const remainingMs = Math.max(4_000, Math.min(12_000, deadlineMs - Date.now() - 4_000));
+    if (deadlineMs - Date.now() > 10_000) {
+      const remainingMs = Math.min(8_000, deadlineMs - Date.now() - 4_000);
       const fu = await runThrottledFollowupScan(supabase, { timeBudgetMs: remainingMs }).catch((err) => {
         console.warn('[CronChatbotScan] follow-up scan failed:', err);
         return null;
       });
       followupRan = Boolean(fu);
     }
-    if (Date.now() < deadlineMs - 5_000) {
-      const copilotBudgetMs = Math.max(4_000, deadlineMs - Date.now() - 2_000);
+    if (deadlineMs - Date.now() > 14_000) {
+      const copilotBudgetMs = Math.min(10_000, deadlineMs - Date.now() - 4_000);
       copilotRan = await runThrottledAutoScan(supabase, { timeBudgetMs: copilotBudgetMs }).catch((err) => {
         console.warn('[CronChatbotScan] copilot scan failed:', err);
         return false;
@@ -117,6 +147,7 @@ export async function GET(req: Request) {
 
     return NextResponse.json({
       ...(chatbotResult ?? chatbotSkipped),
+      metaSynced,
       handoverWatchRan,
       followupRan,
       copilotRan,
