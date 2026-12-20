@@ -11,6 +11,7 @@ import {
   handBackTiming,
   isAgentKeepsReason,
   isBotEscalationPauseReason,
+  isCooldownTakeBackDue,
   isSensitiveCardBlockingBot,
   isSensitiveEscalationReason,
   logIdsToMarkWhilePaused,
@@ -19,6 +20,8 @@ import {
 import {
   classifyMetaThread,
   computeActiveHumanPause,
+  isAutoHumanReplyPauseReason,
+  isExplicitSessionPause,
   isMetaSystemOrNoise,
   parseManualResumeAtMs,
 } from '@/lib/services/chatbot/meta-thread-state';
@@ -54,10 +57,22 @@ assert.equal(
     cls,
     humanPauseHours: 12,
     manualResumeReason: formatAgentKeepsReason('Joan'),
+    sessionPausedUntil: new Date(base + 12 * 3_600_000).toISOString(),
     nowMs: base + 4 * 3_600_000,
   }).active,
   true,
-  'explicit Agent keeps chat honors humanPauseHours'
+  'explicit Agent keeps chat honors humanPauseHours when sessionPausedUntil is active'
+);
+assert.equal(
+  computeActiveHumanPause({
+    cls,
+    humanPauseHours: 12,
+    manualResumeReason: formatAgentKeepsReason('Joan'),
+    sessionPausedUntil: new Date(base - 60_000).toISOString(),
+    nowMs: base + 41 * 60_000,
+  }).active,
+  false,
+  'expired Agent keeps chat falls back to 30 min cooldown instead of re-arming 12h'
 );
 
 // 2. The customer has waited since their first message after the agent's reply (not the newest one).
@@ -288,6 +303,9 @@ assert.equal(computeActiveHumanPause({ cls: clsStaleMetaAi, humanPauseHours: 12,
 // 10. Automated Page welcome greetings never register as human replies or pause the bot.
 const welcomeGreetings = [
   'Hi, \n\nMagandang Buhay!\n\nSalamat po sa pagmessage. Dito po sa Negosyanteng Pinoy, kami po ay nag-ooffer ng ibat-ibang products.',
+  'Hi Maria, Magandang Buhay! Salamat po sa pag-message.',
+  'Hi! Mabuhay! Thank you for your interest in our products!',
+  'Hi Sky, Mabuhay! Thank you for your interest in our 2-in-1 Stainless Steamer & Casserole!',
   'Hi Sky! \n\nMabuhay! Thank you for your interest in our 2-in-1 Stainless Steamer & Casserole!',
 ];
 for (const greeting of welcomeGreetings) {
@@ -300,5 +318,60 @@ for (const greeting of welcomeGreetings) {
   assert.equal(clsGreeting.latestHumanReplyAt, null);
   assert.equal(computeActiveHumanPause({ cls: clsGreeting, humanPauseHours: 12, nowMs: base + 5 * 60_000 }).active, false);
 }
+assert.equal(isMetaSystemOrNoise('Hi! Magandang buhay po maam, ₱1,640 po ang 25kg'), false);
+
+// 11. Shared explicit-pause & expired-cooldown take-back helpers.
+assert.equal(isAutoHumanReplyPauseReason('Human agent replied'), true);
+assert.equal(isAutoHumanReplyPauseReason('Agent keeps chat: Joan'), false);
+assert.equal(
+  isExplicitSessionPause({ botPaused: false, pausedUntil: at(60), pausedReason: 'Human agent replied', nowMs: base }),
+  false
+);
+assert.equal(
+  isExplicitSessionPause({ botPaused: false, pausedUntil: at(60), pausedReason: 'Bot escalated to sales: refund', nowMs: base }),
+  true
+);
+assert.equal(
+  isExplicitSessionPause({ botPaused: true, pausedUntil: null, pausedReason: null, nowMs: base }),
+  true
+);
+assert.equal(
+  isCooldownTakeBackDue({
+    clsState: 'human_taken_over',
+    humanPauseActive: false,
+    lastHumanAtIso: at(10),
+    firstWaitingCustomerAtIso: at(20),
+    manualResumeReason: 'Human agent replied',
+    explicitPaused: false,
+    botMayOwnChat: true,
+  }),
+  true
+);
+assert.equal(
+  isCooldownTakeBackDue({
+    clsState: 'human_taken_over',
+    humanPauseActive: false,
+    lastHumanAtIso: at(10),
+    firstWaitingCustomerAtIso: at(20),
+    manualResumeReason: formatHandBackReason('fallback', at(50)),
+    explicitPaused: false,
+    botMayOwnChat: true,
+  }),
+  false,
+  'already taken back after last human reply'
+);
+assert.equal(
+  isCooldownTakeBackDue({
+    clsState: 'human_taken_over',
+    humanPauseActive: false,
+    lastHumanAtIso: at(10),
+    firstWaitingCustomerAtIso: at(20),
+    manualResumeReason: 'Bot escalated to sales: refund',
+    explicitPaused: true,
+    botMayOwnChat: true,
+  }),
+  false,
+  'explicit pause blocks take-back'
+);
 
 console.log('CHATBOT_HANDBACK_TESTS_PASSED');

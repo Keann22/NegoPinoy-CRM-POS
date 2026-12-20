@@ -16,6 +16,10 @@ import { latestAgentReplyAt } from '@/lib/services/messenger-ai/escalation-card-
 import { listDueHandoverWatchAlerts, runHandoverWatchScan } from '@/lib/services/chatbot/handover-watch-service';
 import { applyUnverifiedPhotoGuard, UNVERIFIED_PHOTO_REPLY } from '@/lib/services/chatbot/chatbot-photo-guard';
 import {
+  hasHumanInterventionDuringGeneration,
+  persistHumanTakeoverPause,
+} from '@/lib/services/chatbot/chatbot-auto-dispatch';
+import {
   classifyMetaThread,
   computeActiveHumanPause,
   formatManualResumeReason,
@@ -705,11 +709,12 @@ async function run() {
   assert.equal(pauseAt31m.active, false);
   assert.equal(pauseAt31m.pauseUntilIso, null);
 
-  // 8c. Explicit "Agent keeps chat" honors humanPauseHours (1h/3h active, 5h expired)
+  // 8c. Explicit "Agent keeps chat" honors humanPauseHours while sessionPausedUntil is active
   const pauseKeep1h = computeActiveHumanPause({
     cls: clsRecent,
     humanPauseHours: 4,
     manualResumeReason: 'Agent keeps chat: Joan',
+    sessionPausedUntil: expectedKeepUntil,
     nowMs: baseMs + 1 * 3_600_000,
   });
   assert.equal(pauseKeep1h.active, true);
@@ -719,6 +724,7 @@ async function run() {
     cls: clsRecent,
     humanPauseHours: 4,
     manualResumeReason: 'Agent keeps chat: Joan',
+    sessionPausedUntil: expectedKeepUntil,
     nowMs: baseMs + 3 * 3_600_000,
   });
   assert.equal(pauseKeep3h.active, true);
@@ -728,9 +734,26 @@ async function run() {
     cls: clsRecent,
     humanPauseHours: 4,
     manualResumeReason: 'Agent keeps chat: Joan',
+    sessionPausedUntil: expectedKeepUntil,
     nowMs: baseMs + 5 * 3_600_000,
   });
   assert.equal(pauseKeep5h.active, false);
+
+  // Expired "Agent keeps chat" + new routine human reply cools down in 30m, not 4h
+  const clsAfterExpiredKeep = classifyMetaThread([
+    ...recentLogs,
+    { id: 'a_late', sender_type: 'agent', message_text: 'Checking po', created_at: new Date(baseMs + 5 * 3_600_000).toISOString(), metadata: { sent_by_staff: 'Joan' } },
+  ]);
+  assert.equal(
+    computeActiveHumanPause({
+      cls: clsAfterExpiredKeep,
+      humanPauseHours: 4,
+      manualResumeReason: 'Agent keeps chat: Joan',
+      sessionPausedUntil: expectedKeepUntil,
+      nowMs: baseMs + 5 * 3_600_000 + 35 * 60_000,
+    }).active,
+    false
+  );
 
   // 8d. Meta system takeover with no agent text reply -> sets latestHumanTakeoverAt and cools down after 30m
   const metaTakeoverAt = new Date(baseMs).toISOString();
@@ -786,6 +809,108 @@ async function run() {
     }).active,
     false
   );
+
+  // 9. persistHumanTakeoverPause & hasHumanInterventionDuringGeneration protect explicit & Tier-2 pauses
+  {
+    const sessRows: Record<string, Record<string, unknown>> = {};
+    const stubDb = {
+      from(table: string) {
+        let eqPsid: string | null = null;
+        let eqSender: string | null = null;
+        const b: Record<string, unknown> = {
+          select() { return b; },
+          eq(col: string, val: string) {
+            if (col === 'psid' || col === 'customer_psid') eqPsid = val;
+            if (col === 'sender_type') eqSender = val;
+            return b;
+          },
+          gte() { return b; },
+          gt() { return b; },
+          limit() { return b; },
+          maybeSingle() {
+            return Promise.resolve({ data: table === 'chatbot_sessions' && eqPsid ? (sessRows[eqPsid] ?? null) : null, error: null });
+          },
+          upsert(payload: Record<string, unknown>) {
+            const p = String(payload.psid);
+            sessRows[p] = { ...(sessRows[p] ?? {}), ...payload };
+            return Promise.resolve({ data: sessRows[p], error: null });
+          },
+          then(onFulfilled: (v: unknown) => unknown) {
+            return Promise.resolve({ data: eqSender === 'agent' ? [] : [], error: null }).then(onFulfilled);
+          },
+        };
+        return b;
+      },
+    } as unknown as SupabaseClient;
+
+    const nowMs = Date.now();
+    const target30m = new Date(nowMs + 30 * 60_000).toISOString();
+    const esc12h = new Date(nowMs + 12 * 3_600_000).toISOString();
+
+    // 9a. Active Bot escalated to sales (12h) is NOT shrunk to 30m or overwritten
+    await persistHumanTakeoverPause(stubDb, {
+      psid: 'psid_esc',
+      metaThreadState: 'human_taken_over',
+      assignedAgentName: null,
+      existingPausedUntil: esc12h,
+      existingPausedReason: 'Bot escalated to sales: refund',
+      targetPauseIso: target30m,
+      nowMs,
+    });
+    assert.equal(sessRows.psid_esc.paused_until, undefined);
+    assert.equal(sessRows.psid_esc.paused_reason, undefined);
+
+    // 9b. bot_paused = true is NOT overwritten
+    await persistHumanTakeoverPause(stubDb, {
+      psid: 'psid_manual',
+      metaThreadState: 'human_taken_over',
+      assignedAgentName: null,
+      existingPausedUntil: null,
+      existingPausedReason: 'Manually paused by Keneth',
+      existingBotPaused: true,
+      targetPauseIso: target30m,
+      nowMs,
+    });
+    assert.equal(sessRows.psid_manual.paused_until, undefined);
+
+    // 9c. Active Agent keeps chat is preserved with existing longer paused_until
+    await persistHumanTakeoverPause(stubDb, {
+      psid: 'psid_keep',
+      metaThreadState: 'human_taken_over',
+      assignedAgentName: null,
+      existingPausedUntil: esc12h,
+      existingPausedReason: 'Agent keeps chat: Joan',
+      targetPauseIso: target30m,
+      nowMs,
+    });
+    assert.equal(sessRows.psid_keep.paused_until, esc12h);
+    assert.equal(sessRows.psid_keep.paused_reason, 'Agent keeps chat: Joan');
+
+    // 9d. Expired Agent keeps chat falls back to 'Human agent replied' + 30m
+    await persistHumanTakeoverPause(stubDb, {
+      psid: 'psid_keep_exp',
+      metaThreadState: 'human_taken_over',
+      assignedAgentName: null,
+      existingPausedUntil: new Date(nowMs - 60_000).toISOString(),
+      existingPausedReason: 'Agent keeps chat: Joan',
+      targetPauseIso: target30m,
+      nowMs,
+    });
+    assert.equal(sessRows.psid_keep_exp.paused_until, target30m);
+    assert.equal(sessRows.psid_keep_exp.paused_reason, 'Human agent replied');
+
+    // 9e. hasHumanInterventionDuringGeneration ignores stale 'Human agent replied' future paused_until
+    sessRows.psid_stale = { bot_paused: false, paused_until: esc12h, paused_reason: 'Human agent replied' };
+    assert.equal(
+      await hasHumanInterventionDuringGeneration(stubDb, 'psid_stale', new Date(nowMs).toISOString(), undefined, { skipLiveSync: true }),
+      false
+    );
+    sessRows.psid_active_esc = { bot_paused: false, paused_until: esc12h, paused_reason: 'Bot escalated to sales: refund' };
+    assert.equal(
+      await hasHumanInterventionDuringGeneration(stubDb, 'psid_active_esc', new Date(nowMs).toISOString(), undefined, { skipLiveSync: true }),
+      true
+    );
+  }
 
   console.log('CHATBOT_ESCALATION_HANDOFF_TESTS_PASSED');
 }

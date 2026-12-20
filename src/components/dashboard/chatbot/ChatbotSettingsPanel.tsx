@@ -207,8 +207,11 @@ export function ChatbotSettingsPanel({
             <input type="number" value={maxCalls} onChange={(e) => setMaxCalls(Number(e.target.value) || 300)} className="w-full px-3 py-1.5 rounded-lg border border-input bg-background" />
           </label>
           <label className="text-xs space-y-1">
-            <span className="font-semibold">Human Takeover Pause (Hours)</span>
+            <span className="font-semibold">Keep Chat / Hard Escalation Pause (Hours)</span>
             <input type="number" value={pauseHours} onChange={(e) => setPauseHours(Number(e.target.value) || 12)} className="w-full px-3 py-1.5 rounded-lg border border-input bg-background" />
+            <span className="block text-[10px] text-muted-foreground">
+              Routine human replies cool down in 30 min; this applies to &ldquo;I&apos;ll keep this chat&rdquo; &amp; hard escalations.
+            </span>
           </label>
           <label className="text-xs space-y-1">
             <span className="font-semibold">Burst Quiet Window (Seconds)</span>

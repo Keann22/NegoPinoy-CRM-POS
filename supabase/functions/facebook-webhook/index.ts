@@ -154,16 +154,33 @@ Deno.serve(async (req: Request) => {
             headers: { ...corsHeaders, "Content-Type": "application/json" },
           });
         }
-        const token = authHeader.replace(/^Bearer\s+/i, "");
-        const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-        if (token !== serviceKey) {
+        const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+        const serviceKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "").trim();
+        let authorized = Boolean(serviceKey && token === serviceKey);
+        if (!authorized && token) {
           const { data: userData, error: authErr } = await supabase.auth.getUser(token);
-          if (authErr || !userData?.user) {
-            return new Response(JSON.stringify({ error: "Unauthorized user" }), {
-              status: 401,
-              headers: { ...corsHeaders, "Content-Type": "application/json" },
-            });
+          if (!authErr && userData?.user) {
+            authorized = true;
+          } else {
+            // Legacy JWT service_role keys differ from rotated/sb_secret_ env keys; verify cryptographically via GoTrue admin endpoint.
+            const supabaseUrl = (Deno.env.get("SUPABASE_URL") ?? "").replace(/\/+$/, "");
+            if (supabaseUrl) {
+              const adminCheck = await fetch(`${supabaseUrl}/auth/v1/admin/users?per_page=1&page=1`, {
+                headers: { apikey: token, Authorization: `Bearer ${token}` },
+                signal: AbortSignal.timeout(5_000),
+              }).catch(() => null);
+              if (adminCheck?.ok) {
+                await adminCheck.body?.cancel().catch(() => {});
+                authorized = true;
+              }
+            }
           }
+        }
+        if (!authorized) {
+          return new Response(JSON.stringify({ error: "Unauthorized user" }), {
+            status: 401,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
         }
 
         const pageToken = PAGE_TOKEN();

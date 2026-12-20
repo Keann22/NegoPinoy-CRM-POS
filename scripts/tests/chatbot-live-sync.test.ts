@@ -88,6 +88,10 @@ function makeInMemorySupabase(seed: {
         }
 
         let rows = store.filter((r) => state.filters.every((fn) => fn(r as Record<string, unknown>)));
+        if (state.op === 'update' && state.payload) {
+          for (const r of rows) Object.assign(r, state.payload);
+          return { data: rows, error: null };
+        }
         if (state.orderBy) {
           const { col, asc } = state.orderBy;
           rows = [...rows].sort((a, b) => {
@@ -114,6 +118,11 @@ function makeInMemorySupabase(seed: {
           state.op = 'upsert';
           state.payload = payload;
           return Promise.resolve(runQuery());
+        },
+        update(payload: Record<string, unknown>) {
+          state.op = 'update';
+          state.payload = payload;
+          return builder;
         },
         eq(col: string, val: unknown) {
           state.filters.push((r) => r[col] === val);
@@ -152,6 +161,7 @@ function makeInMemorySupabase(seed: {
     supabase: client as unknown as SupabaseClient,
     logs,
     sessions,
+    actions,
   };
 }
 
@@ -458,7 +468,7 @@ async function run() {
         sender_type: 'customer',
         message_text: '32cm po',
         created_at: custIso,
-        chatbot_processed_at: null,
+        chatbot_processed_at: custIso,
         metadata: { fb_mid: 'm_32cm' },
       },
     ];
@@ -573,6 +583,84 @@ async function run() {
       ),
       '2026-12-19T04:16:00.000Z'
     );
+  }
+
+  // 7. Expired 30-min human cooldown with waiting customer message & no missed reply triggers takeChatBackForBot
+  {
+    const nowMs = Date.now();
+    const replyIso = new Date(nowMs - 40 * 60_000).toISOString();
+    const custIso = new Date(nowMs - 35 * 60_000).toISOString();
+    const initialLogs = [
+      {
+        id: 't1',
+        customer_psid: PSID,
+        customer_name: 'Marjorie Kate',
+        sender_type: 'customer',
+        message_text: 'Your AI agent transferred this chat to you because the customer is ready to buy.',
+        created_at: new Date(nowMs - 50 * 60_000).toISOString(),
+        chatbot_processed_at: replyIso,
+      },
+      {
+        id: 'a1',
+        customer_psid: PSID,
+        customer_name: 'Marjorie Kate',
+        sender_type: 'agent',
+        message_text: 'Anong size po?',
+        created_at: replyIso,
+        chatbot_processed_at: replyIso,
+        metadata: { fb_mid: 'm_a1' },
+      },
+      {
+        id: 'c1',
+        customer_psid: PSID,
+        customer_name: 'Marjorie Kate',
+        sender_type: 'customer',
+        message_text: '32cm po',
+        created_at: custIso,
+        chatbot_processed_at: custIso,
+        metadata: { fb_mid: 'm_c1' },
+      },
+    ];
+    const actions = [
+      {
+        id: 'esc_1',
+        psid: PSID,
+        action_type: 'chatbot_escalation',
+        status: 'pending_confirm',
+        ai_reasoning: 'Needs sales reply',
+        created_at: new Date(nowMs - 45 * 60_000).toISOString(),
+      },
+    ];
+    const { supabase, sessions, actions: storeActions } = makeInMemorySupabase({
+      logs: initialLogs,
+      sessions: [
+        {
+          psid: PSID,
+          bot_paused: false,
+          paused_until: new Date(nowMs - 10 * 60_000).toISOString(),
+          paused_reason: 'Human agent replied',
+        },
+      ],
+      actions,
+    });
+    const prepared = await prepareThreadWithLiveSync(supabase, {
+      psid: PSID,
+      initialLogsChron: initialLogs,
+      existingSess: sessions[0],
+      settings: { onlyAfterMetaTransfer: true, humanPauseHours: 12, quietWindowSeconds: 30 } as ChatbotSettings,
+      quietSec: 30,
+      liveSyncOpts: {
+        pageId: PAGE_ID,
+        token: 'tok',
+        disableMetaFallback: true,
+        fetchImpl: makeMockFetch({ success: true, conversation_id: `${PAGE_ID}_${PSID}`, messages: [] }),
+      },
+    });
+    assert.equal(prepared.handBack.action, 'take_back');
+    assert.equal(prepared.customerLines.map((l) => l.id).join(','), 'c1');
+    assert.equal(sessions[0].paused_until, null);
+    assert.ok(String(sessions[0].paused_reason).startsWith('Bot took the chat back at '));
+    assert.equal(storeActions[0].status, 'auto_superseded');
   }
 
   console.log('chatbot-live-sync.test.ts: ALL PASSED');

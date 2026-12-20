@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
@@ -19,6 +19,11 @@ import { useToast } from '@/hooks/use-toast';
 import { createOrderFromDraft } from '@/lib/chatbot/create-order-from-draft';
 import { openReportBotModal } from '@/lib/chatbot/open-report-bot';
 import { CheckerVerdictBadge } from '@/components/dashboard/chatbot/CheckerVerdictBadge';
+import {
+  HUMAN_REPLY_COOLDOWN_MINUTES,
+  isAutoHumanReplyPauseReason,
+  isExplicitSessionPause,
+} from '@/lib/services/chatbot/meta-thread-state';
 import type { BuyerNeedsMemory, ChatbotReply } from '@/types';
 
 interface Props {
@@ -27,6 +32,7 @@ interface Props {
   sessionInfo: {
     botPaused: boolean;
     pausedUntil: string | null;
+    pausedReason?: string | null;
     buyerNeeds: BuyerNeedsMemory;
     metaThreadState: string;
   } | null;
@@ -53,15 +59,34 @@ export function ChatbotDraftBanner({
 }: Props) {
   const { toast } = useToast();
   const [creatingOrder, setCreatingOrder] = useState(false);
-  // Read the clock once per mount (render must stay pure); the pause lasts hours.
-  const [nowMs] = useState(() => Date.now());
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const untilMs = sessionInfo?.pausedUntil ? Date.parse(sessionInfo.pausedUntil) : NaN;
+    const now = Date.now();
+    setNowMs(now);
+    if (!Number.isFinite(untilMs) || untilMs <= now) return;
+    const delayMs = Math.min(untilMs - now + 250, 24 * 3_600_000);
+    const timer = window.setTimeout(() => setNowMs(Date.now()), delayMs);
+    return () => window.clearTimeout(timer);
+  }, [sessionInfo?.pausedUntil]);
 
   if (!psid) return null;
 
-  const isPaused = Boolean(
-    sessionInfo?.botPaused ||
-      (sessionInfo?.pausedUntil && new Date(sessionInfo.pausedUntil).getTime() > nowMs)
-  );
+  const isExplicitPaused = isExplicitSessionPause({
+    botPaused: sessionInfo?.botPaused,
+    pausedUntil: sessionInfo?.pausedUntil,
+    pausedReason: sessionInfo?.pausedReason,
+    nowMs,
+  });
+  const pausedUntilMs = sessionInfo?.pausedUntil ? Date.parse(sessionInfo.pausedUntil) : NaN;
+  const isShortCooldown =
+    !isExplicitPaused &&
+    isAutoHumanReplyPauseReason(sessionInfo?.pausedReason) &&
+    Number.isFinite(pausedUntilMs) &&
+    pausedUntilMs > nowMs &&
+    pausedUntilMs - nowMs <= HUMAN_REPLY_COOLDOWN_MINUTES * 60_000;
+  const isPaused = isExplicitPaused || isShortCooldown;
 
   const buyerChips = Object.entries(sessionInfo?.buyerNeeds || {})
     .filter(([k, v]) => k !== 'notes' && k !== 'lifeNotes' && Boolean(v))
@@ -153,11 +178,19 @@ export function ChatbotDraftBanner({
             type="button"
             onClick={() => void onTogglePause(!isPaused)}
             className="text-[11px] px-2 py-1 rounded-lg border border-border bg-background hover:bg-muted flex items-center gap-1"
-            title={isPaused ? 'Resume bot drafts for this customer' : 'Pause bot drafts for this customer'}
+            title={
+              isPaused
+                ? `Resume bot drafts for this customer${sessionInfo?.pausedReason ? ` (${sessionInfo.pausedReason})` : ''}`
+                : 'Pause bot drafts for this customer'
+            }
           >
-            {isPaused ? (
+            {isExplicitPaused ? (
               <>
                 <PlayCircle className="w-3.5 h-3.5 text-emerald-600" /> Bot Paused
+              </>
+            ) : isShortCooldown ? (
+              <>
+                <PlayCircle className="w-3.5 h-3.5 text-amber-600" /> Bot Cooldown
               </>
             ) : (
               <>

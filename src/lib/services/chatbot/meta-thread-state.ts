@@ -62,8 +62,8 @@ const META_NOISE_PATTERNS = [
   /^hi [^,\n]{0,80},\s*meron po ba kayong additional questions?\??$/i,
   /click "get updates"/i,
   // Automated Page welcome greetings (Business Suite), saved as 'agent' but not sales:
-  /^hi,\s+magandang buhay!\s+salamat po sa pagmessage\b/i,
-  /^hi [^!\n]{0,80}!\s+mabuhay!\s+thank you for your interest\b/i,
+  /^hi(?:\s+[^,!\n]{1,80})?[,!]\s+magandang buhay!\s+salamat po sa pag[- ]?message\b/i,
+  /^hi(?:\s+[^,!\n]{1,80})?[,!]\s+mabuhay!\s+thank you for your interest\b/i,
 ];
 
 const TRIVIAL_ACK_RE = /^(get started|ok|okay|oki|cge|sige|sge|ty|tysm|tnx|thanks|thank you|salamat|noted|copy|po|opo|kk|👍|🙏|❤️|😊|👌|\.+|!+|\[sent a sticker\]|\[thumbs up\])$/i;
@@ -286,9 +286,41 @@ export function parseManualResumeAtMs(reason: string | null | undefined): number
 }
 
 export const HUMAN_REPLY_COOLDOWN_MINUTES = 30;
+export const AGENT_KEEPS_PREFIX = 'Agent keeps chat';
+export const BOT_ESCALATION_PAUSE_PREFIX = 'Bot escalated to sales:';
 
 export function isAutoHumanReplyPauseReason(reason: string | null | undefined): boolean {
   return typeof reason === 'string' && reason.trim() === 'Human agent replied';
+}
+
+export function isAgentKeepsReason(reason: string | null | undefined): boolean {
+  return typeof reason === 'string' && reason.trim().startsWith(AGENT_KEEPS_PREFIX);
+}
+
+export function isBotEscalationPauseReason(reason: string | null | undefined): boolean {
+  return typeof reason === 'string' && reason.trim().startsWith(BOT_ESCALATION_PAUSE_PREFIX);
+}
+
+export function isActiveAgentKeepsPause(params: {
+  pausedReason?: string | null;
+  pausedUntil?: unknown;
+  nowMs?: number;
+}): boolean {
+  if (!isAgentKeepsReason(params.pausedReason)) return false;
+  const untilMs = params.pausedUntil ? Date.parse(String(params.pausedUntil)) : NaN;
+  return Number.isFinite(untilMs) && untilMs > (params.nowMs ?? Date.now());
+}
+
+export function isExplicitSessionPause(params: {
+  botPaused?: unknown;
+  pausedUntil?: unknown;
+  pausedReason?: string | null;
+  nowMs?: number;
+}): boolean {
+  if (Boolean(params.botPaused)) return true;
+  if (isAutoHumanReplyPauseReason(params.pausedReason)) return false;
+  const untilMs = params.pausedUntil ? Date.parse(String(params.pausedUntil)) : NaN;
+  return Number.isFinite(untilMs) && untilMs > (params.nowMs ?? Date.now());
 }
 
 /**
@@ -296,12 +328,13 @@ export function isAutoHumanReplyPauseReason(reason: string | null | undefined): 
  * anchored to the last human reply/takeover timestamp (not sliding on customer messages)
  * and respecting any manual Resume timestamp. Routine human replies cool down in 30 min
  * (Bot-First / Human Tier-2); `humanPauseHours` applies only when an agent explicitly
- * taps "I'll keep this chat".
+ * taps "I'll keep this chat" and that window is still active.
  */
 export function computeActiveHumanPause(params: {
   cls: Pick<MetaThreadClassification, 'state' | 'latestHumanReplyAt' | 'latestHumanTakeoverAt'>;
   humanPauseHours: number;
   manualResumeReason?: string | null;
+  sessionPausedUntil?: unknown;
   nowMs?: number;
 }): { active: boolean; pauseUntilIso: string | null; lastHumanAtIso: string | null } {
   if (params.cls.state !== 'human_taken_over') {
@@ -330,14 +363,16 @@ export function computeActiveHumanPause(params: {
     return { active: false, pauseUntilIso: null, lastHumanAtIso };
   }
 
-  const agentKeeps =
-    typeof params.manualResumeReason === 'string' &&
-    params.manualResumeReason.trim().startsWith('Agent keeps chat');
+  const now = params.nowMs ?? Date.now();
+  const agentKeeps = isActiveAgentKeepsPause({
+    pausedReason: params.manualResumeReason,
+    pausedUntil: params.sessionPausedUntil,
+    nowMs: now,
+  });
   const pauseMs = agentKeeps
     ? Math.max(1, params.humanPauseHours) * 3_600_000
     : Math.min(Math.max(1, params.humanPauseHours) * 3_600_000, HUMAN_REPLY_COOLDOWN_MINUTES * 60_000);
   const pauseUntilMs = lastHumanMs + pauseMs;
-  const now = params.nowMs ?? Date.now();
   if (pauseUntilMs > now) {
     return {
       active: true,

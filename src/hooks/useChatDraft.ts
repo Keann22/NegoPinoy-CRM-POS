@@ -6,6 +6,7 @@ import type { BuyerNeedsMemory, ChatbotReply } from '@/types';
 interface ChatDraftSessionInfo {
   botPaused: boolean;
   pausedUntil: string | null;
+  pausedReason?: string | null;
   buyerNeeds: BuyerNeedsMemory;
   metaThreadState: string;
 }
@@ -89,7 +90,9 @@ export function useChatDraft(psid: string | null) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ psid, botPaused: paused }),
       });
-      setSessionInfo((prev) => (prev ? { ...prev, botPaused: paused, pausedUntil: null } : prev));
+      setSessionInfo((prev) =>
+        prev ? { ...prev, botPaused: paused, pausedUntil: null, pausedReason: paused ? 'Manually paused' : null } : prev
+      );
     },
     [psid]
   );

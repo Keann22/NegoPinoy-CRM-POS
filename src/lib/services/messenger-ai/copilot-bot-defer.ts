@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   classifyMetaThread,
   computeActiveHumanPause,
+  isExplicitSessionPause,
   type ThreadLogRow,
 } from '@/lib/services/chatbot/meta-thread-state';
 import type { ReadyMessageBurst } from './messenger-context-builder';
@@ -23,14 +24,21 @@ export function shouldDeferBurstForChatbot(params: {
   hasMetaTransfer: boolean;
   sessionBotPaused: boolean;
   sessionPausedUntilIso: string | null;
+  sessionPausedReason?: string | null;
   nowMs?: number;
 }): boolean {
   if (!params.chatbotActive || params.isCatchup || !params.hasUnprocessedChatbotLog) return false;
-  if (params.threadIsHumanOwned || params.sessionBotPaused) return false;
   const nowMs = params.nowMs ?? Date.now();
-  if (params.sessionPausedUntilIso) {
-    const pausedMs = Date.parse(params.sessionPausedUntilIso);
-    if (Number.isFinite(pausedMs) && pausedMs > nowMs) return false;
+  if (
+    params.threadIsHumanOwned ||
+    isExplicitSessionPause({
+      botPaused: params.sessionBotPaused,
+      pausedUntil: params.sessionPausedUntilIso,
+      pausedReason: params.sessionPausedReason,
+      nowMs,
+    })
+  ) {
+    return false;
   }
   if (params.onlyAfterMetaTransfer && !params.hasMetaTransfer) return false;
   const newestMs = Date.parse(params.newestMsgAtIso);
@@ -114,11 +122,13 @@ export async function filterDeferredBotBursts<
   const deferredPsids = new Set<string>();
   for (const c of freshCandidates) {
     const sess = sessionByPsid.get(c.psid);
+    const pausedReason = typeof sess?.paused_reason === 'string' ? sess.paused_reason : null;
     const cls = classifyMetaThread(logsByPsid.get(c.psid) ?? []);
     const humanPause = computeActiveHumanPause({
       cls,
       humanPauseHours,
-      manualResumeReason: typeof sess?.paused_reason === 'string' ? sess.paused_reason : null,
+      manualResumeReason: pausedReason,
+      sessionPausedUntil: sess?.paused_until ?? null,
       nowMs,
     });
     const defer = shouldDeferBurstForChatbot({
@@ -131,6 +141,7 @@ export async function filterDeferredBotBursts<
       hasMetaTransfer: cls.state === 'transferred_to_us' || Boolean(cls.transferAt),
       sessionBotPaused: Boolean(sess?.bot_paused),
       sessionPausedUntilIso: sess?.paused_until ? String(sess.paused_until) : null,
+      sessionPausedReason: pausedReason,
       nowMs,
     });
     if (defer) deferredPsids.add(c.psid);

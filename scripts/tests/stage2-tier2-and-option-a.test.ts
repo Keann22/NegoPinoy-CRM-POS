@@ -229,6 +229,30 @@ test('shouldDeferBurstForChatbot: defers fresh bot-owned burst, bypasses human/p
   assert.equal(shouldDeferBurstForChatbot({ ...base, threadIsHumanOwned: true }), false);
   assert.equal(shouldDeferBurstForChatbot({ ...base, sessionBotPaused: true }), false);
   assert.equal(shouldDeferBurstForChatbot({ ...base, sessionPausedUntilIso: new Date(NOW + 60_000).toISOString() }), false);
+  assert.equal(
+    shouldDeferBurstForChatbot({
+      ...base,
+      sessionPausedUntilIso: new Date(NOW + 60_000).toISOString(),
+      sessionPausedReason: 'Human agent replied',
+    }),
+    true
+  );
+  assert.equal(
+    shouldDeferBurstForChatbot({
+      ...base,
+      sessionPausedUntilIso: new Date(NOW + 60_000).toISOString(),
+      sessionPausedReason: 'Agent keeps chat: Joan',
+    }),
+    false
+  );
+  assert.equal(
+    shouldDeferBurstForChatbot({
+      ...base,
+      sessionPausedUntilIso: new Date(NOW + 60_000).toISOString(),
+      sessionPausedReason: 'Bot escalated to sales: refund',
+    }),
+    false
+  );
   assert.equal(shouldDeferBurstForChatbot({ ...base, onlyAfterMetaTransfer: true, hasMetaTransfer: false }), false);
   assert.equal(shouldDeferBurstForChatbot({ ...base, onlyAfterMetaTransfer: true, hasMetaTransfer: true }), true);
   assert.equal(

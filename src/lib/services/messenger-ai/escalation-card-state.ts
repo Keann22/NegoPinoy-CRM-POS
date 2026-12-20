@@ -8,7 +8,7 @@ import { closeCardAsHandled } from './messenger-card-helpers';
 import { CopilotError } from './messenger-context-builder';
 
 /** A card an agent replied on but never answered "Bot can continue / keep" closes after this long. */
-const STALE_AFTER_AGENT_REPLY_MS = 12 * 3_600_000; // the bot's own human pause (12 h by default) is over by then
+const STALE_AFTER_AGENT_REPLY_MS = 12 * 3_600_000; // fallback cleanup if an agent replied without tapping Bot can continue / I'll keep this chat and no take-back closed it
 
 /** True when a `conversation_logs` agent row is a real human reply (not bot, not failed, not Meta noise). */
 export function isRealAgentReply(row: { message_text?: unknown; metadata?: unknown }): boolean {

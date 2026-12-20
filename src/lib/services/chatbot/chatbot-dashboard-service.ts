@@ -133,6 +133,7 @@ export async function getLatestDraftForPsid(
   session: {
     botPaused: boolean;
     pausedUntil: string | null;
+    pausedReason: string | null;
     buyerNeeds: BuyerNeedsMemory;
     metaThreadState: string;
   } | null;
@@ -148,7 +149,7 @@ export async function getLatestDraftForPsid(
       .maybeSingle(),
     supabase
       .from('chatbot_sessions')
-      .select('bot_paused, paused_until, buyer_needs_json, meta_thread_state')
+      .select('bot_paused, paused_until, paused_reason, buyer_needs_json, meta_thread_state')
       .eq('psid', psid)
       .maybeSingle(),
   ]);
@@ -159,6 +160,7 @@ export async function getLatestDraftForPsid(
       ? {
           botPaused: Boolean(sessRes.data.bot_paused),
           pausedUntil: sessRes.data.paused_until ? String(sessRes.data.paused_until) : null,
+          pausedReason: sessRes.data.paused_reason ? String(sessRes.data.paused_reason) : null,
           buyerNeeds: (sessRes.data.buyer_needs_json as BuyerNeedsMemory) || {},
           metaThreadState: String(sessRes.data.meta_thread_state || 'idle'),
         }

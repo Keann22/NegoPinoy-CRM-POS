@@ -1,6 +1,17 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { CopilotHandoffIntent, EscalationKind, MetaTransferReason } from '@/types';
-import { isTrivialCustomerMessage, type MetaThreadClassification } from './meta-thread-state';
+import {
+  AGENT_KEEPS_PREFIX,
+  isActiveAgentKeepsPause,
+  isAgentKeepsReason,
+  isBotEscalationPauseReason,
+  isExplicitSessionPause,
+  isTrivialCustomerMessage,
+  parseManualResumeAtMs,
+  type MetaThreadClassification,
+} from './meta-thread-state';
+
+export { isAgentKeepsReason, isBotEscalationPauseReason };
 
 /**
  * Bot first, agents step in (owner, 2026-12-17). After an agent steps into a chat, the bot stays
@@ -8,8 +19,6 @@ import { isTrivialCustomerMessage, type MetaThreadClassification } from './meta-
  * the bot takes the chat back once a customer message has waited this long with no agent reply.
  */
 export const HANDBACK_FALLBACK_MINUTES = 30;
-
-const AGENT_KEEPS_PREFIX = 'Agent keeps chat';
 
 /** Copilot cards about money, damage or cancelling: an agent must finish these, never a timer. */
 export const SENSITIVE_CARD_TYPES = ['damage_or_complaint', 'order_cancel', 'payment_proof'] as const;
@@ -26,10 +35,6 @@ export function formatHandBackReason(kind: 'agent' | 'fallback', nowIso: string,
 
 export function formatAgentKeepsReason(callerName: string): string {
   return `${AGENT_KEEPS_PREFIX}: ${callerName}`.slice(0, 200);
-}
-
-export function isAgentKeepsReason(reason: string | null | undefined): boolean {
-  return Boolean(reason && reason.startsWith(AGENT_KEEPS_PREFIX));
 }
 
 export function isSensitiveCardType(actionType: string | null | undefined): boolean {
@@ -175,6 +180,24 @@ export interface HandBackDecision {
   waitingSinceIso: string | null;
 }
 
+export function isCooldownTakeBackDue(p: {
+  clsState: MetaThreadClassification['state'];
+  humanPauseActive: boolean;
+  lastHumanAtIso: string | null;
+  firstWaitingCustomerAtIso: string | null;
+  manualResumeReason?: string | null;
+  explicitPaused: boolean;
+  botMayOwnChat: boolean;
+}): boolean {
+  if (p.clsState !== 'human_taken_over' || p.humanPauseActive || p.explicitPaused || !p.botMayOwnChat) return false;
+  if (!p.lastHumanAtIso || !p.firstWaitingCustomerAtIso) return false;
+  const lastHumanMs = Date.parse(p.lastHumanAtIso);
+  const waitingMs = Date.parse(p.firstWaitingCustomerAtIso);
+  if (!Number.isFinite(lastHumanMs) || !Number.isFinite(waitingMs) || waitingMs <= lastHumanMs) return false;
+  const resumedAtMs = parseManualResumeAtMs(p.manualResumeReason);
+  return !(resumedAtMs !== null && resumedAtMs >= lastHumanMs);
+}
+
 /** Scan step: should the bot take back a chat an agent stepped into, wait, or leave it alone? */
 export async function decideHandBack(
   supabase: SupabaseClient,
@@ -187,18 +210,36 @@ export async function decideHandBack(
   }
 ): Promise<HandBackDecision> {
   const none: HandBackDecision = { action: 'none', waitingSinceIso: null };
-  if (!params.humanPause.active || !params.humanPause.lastHumanAtIso) return none;
-  const pausedUntilMs = params.session?.paused_until ? Date.parse(String(params.session.paused_until)) : NaN;
+  const lastHumanAtIso = params.humanPause.lastHumanAtIso;
+  if (!lastHumanAtIso) return none;
   const reason = typeof params.session?.paused_reason === 'string' ? params.session.paused_reason : null;
-  const waitingSinceIso = firstCustomerMessageAfter(params.cls.cleanTranscript, params.humanPause.lastHumanAtIso);
-  const timing = handBackTiming({
-    humanPauseActive: true,
-    lastHumanAtIso: params.humanPause.lastHumanAtIso,
-    firstWaitingCustomerAtIso: waitingSinceIso,
-    agentKeeps: isAgentKeepsReason(reason) && Number.isFinite(pausedUntilMs) && pausedUntilMs > Date.now(),
-    manuallyPaused: Boolean(params.session?.bot_paused),
-    botMayOwnChat: !params.onlyAfterMetaTransfer || Boolean(params.cls.transferAt),
+  const explicitPaused = isExplicitSessionPause({
+    botPaused: params.session?.bot_paused,
+    pausedUntil: params.session?.paused_until,
+    pausedReason: reason,
   });
+  const botMayOwnChat = !params.onlyAfterMetaTransfer || Boolean(params.cls.transferAt);
+  const waitingSinceIso = firstCustomerMessageAfter(params.cls.cleanTranscript, lastHumanAtIso);
+  const timing: HandBackTiming = params.humanPause.active
+    ? handBackTiming({
+        humanPauseActive: true,
+        lastHumanAtIso,
+        firstWaitingCustomerAtIso: waitingSinceIso,
+        agentKeeps: isActiveAgentKeepsPause({ pausedReason: reason, pausedUntil: params.session?.paused_until }),
+        manuallyPaused: explicitPaused,
+        botMayOwnChat,
+      })
+    : isCooldownTakeBackDue({
+        clsState: params.cls.state,
+        humanPauseActive: false,
+        lastHumanAtIso,
+        firstWaitingCustomerAtIso: waitingSinceIso,
+        manualResumeReason: reason,
+        explicitPaused,
+        botMayOwnChat,
+      })
+      ? 'due'
+      : 'not_eligible';
   if (timing === 'not_eligible') return none;
   if (await hasSensitiveOpenCard(supabase, params.psid, { latestHumanReplyAt: params.cls.latestHumanReplyAt })) {
     return none;
@@ -370,10 +411,6 @@ export async function runHandBackStep(
     humanPause: { active: false, pauseUntilIso: null, lastHumanAtIso: params.humanPause.lastHumanAtIso },
     sessionPausedUntil: null,
   };
-}
-
-export function isBotEscalationPauseReason(reason: string | null | undefined): boolean {
-  return Boolean(reason && reason.startsWith('Bot escalated to sales:'));
 }
 
 export function shouldAutoResumeAfterSensitiveCard(params: {

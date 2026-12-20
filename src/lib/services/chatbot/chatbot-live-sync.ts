@@ -13,7 +13,7 @@ import { prunePendingForOpenCard } from './chatbot-tier2-safety';
 import {
   classifyMetaThread,
   computeActiveHumanPause,
-  isAutoHumanReplyPauseReason,
+  isExplicitSessionPause,
   isMetaHandoffMessage,
   isMetaSystemOrNoise,
   isStickerImageUrl,
@@ -307,6 +307,7 @@ export async function prepareThreadWithLiveSync(
       cls,
       humanPauseHours: settings.humanPauseHours,
       manualResumeReason,
+      sessionPausedUntil,
     });
     const handBack: HandBackDecision = bypassPause
       ? { action: 'none', waitingSinceIso: null }
@@ -328,29 +329,32 @@ export async function prepareThreadWithLiveSync(
   let logsChron = params.initialLogsChron;
   let state = await evaluate(logsChron);
 
-  const isManualPaused = Boolean(
-    existingSess?.bot_paused ||
-      (!isAutoHumanReplyPauseReason(manualResumeReason) &&
-        sessionPausedUntil &&
-        new Date(String(sessionPausedUntil)).getTime() > Date.now())
-  );
+  const isManualPaused = isExplicitSessionPause({
+    botPaused: existingSess?.bot_paused,
+    pausedUntil: sessionPausedUntil,
+    pausedReason: manualResumeReason,
+  });
   const effectiveHumanPauseActive = state.handBack.action === 'take_back' ? false : state.humanPause.active;
   const passesMetaGate =
     !settings.onlyAfterMetaTransfer ||
     Boolean(targetPsid) ||
     (state.cls.state !== 'meta_ai' && botMayAnswerThread(state.cls, effectiveHumanPauseActive));
   const passesPauseGate = Boolean(bypassPause) || (!effectiveHumanPauseActive && !isManualPaused);
-  const latestEventAt =
-    state.unprocLogs[state.unprocLogs.length - 1]?.created_at ?? state.cls.latestCustomerMessageAt;
-  const passesQuietGate =
-    Boolean(targetPsid) ||
-    !latestEventAt ||
-    quietSec <= 0 ||
-    (Date.now() - new Date(latestEventAt).getTime()) / 1000 + (quietGraceSeconds ?? 0) >= quietSec;
+  const passesQuietWindow = (s: typeof state) => {
+    const latestEventAt = s.unprocLogs[s.unprocLogs.length - 1]?.created_at ?? s.cls.latestCustomerMessageAt;
+    return (
+      Boolean(targetPsid) ||
+      !latestEventAt ||
+      quietSec <= 0 ||
+      (Date.now() - new Date(latestEventAt).getTime()) / 1000 + (quietGraceSeconds ?? 0) >= quietSec
+    );
+  };
+  let passesQuietGate = passesQuietWindow(state);
 
   const shouldLiveSync =
-    state.handBack.action === 'take_back' ||
-    (passesMetaGate && passesPauseGate && passesQuietGate && state.customerLines.length > 0);
+    passesQuietGate &&
+    (state.handBack.action === 'take_back' ||
+      (passesMetaGate && passesPauseGate && state.customerLines.length > 0));
 
   let liveSyncedCount = 0;
   if (shouldLiveSync) {
@@ -372,12 +376,13 @@ export async function prepareThreadWithLiveSync(
       if (freshLogs && freshLogs.length > 0) {
         logsChron = (freshLogs as ThreadLogWithCustomerName[]).reverse();
         state = await evaluate(logsChron);
+        passesQuietGate = passesQuietWindow(state);
       }
     }
   }
 
   let humanPause = state.humanPause;
-  if (state.handBack.action === 'take_back' && !bypassPause) {
+  if (state.handBack.action === 'take_back' && !bypassPause && passesQuietGate) {
     await takeChatBackForBot(supabase, psid);
     humanPause = { active: false, pauseUntilIso: null, lastHumanAtIso: humanPause.lastHumanAtIso };
     sessionPausedUntil = null;
