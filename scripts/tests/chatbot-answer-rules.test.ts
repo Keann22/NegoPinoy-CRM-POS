@@ -558,11 +558,21 @@ const checkerPromptNotQualified = buildCheckerPrompt({
 });
 assert.equal(checkerPromptNotQualified.includes('Repeat installment: NOT yet qualified (no fully paid 1st installment)'), true);
 
-// 14. Expanded store policy facts, official Maya/BDO/BPI accounts, and "kawale" typo synonym
-assert.equal(policyFacts.includes('Columbian International Tower (Unit 3C), Santol St., Sampaloc, Manila'), true);
+// 14. Expanded store policy facts, official Maya/BDO/BPI/Palawan/WU accounts, 2-mo installment, and "kawale" typo synonym
+assert.equal(policyFacts.includes('3rd Floor, Columbian International Tower, Santol St., Sampaloc, Manila'), true);
 assert.equal(policyFacts.includes('012900000463'), true);
 assert.equal(policyFacts.includes('3905842246'), true);
 assert.equal(policyFacts.includes('0923 290 2128 (Danna Ornos ONLY)'), true);
+assert.equal(policyFacts.includes('Palawan Express & Western Union (PHP ONLY'), true);
+assert.equal(policyFacts.includes('Vichelena 8pcs has NO whistling kettle (12pcs ONLY)'), true);
+
+const shortInstallmentOk = runChatbotAnswerRules({
+  draftReply: 'Sa ₱1,000 na item, ₱500 down payment (COD) at ₱250/month for 2 months via GCash.',
+  matchedProducts: [makeProduct({ productId: 'prod-1k', name: 'Sample 1K Item', sellingPrice: 1000, effectivePrice: 1000, installmentPrice: 1000 })],
+  matchedFaqs: [],
+  customerMessagesText: 'Pwede installment?',
+});
+assert.equal(shortInstallmentOk.problems.length, 0);
 
 const paymentAccountsOk = runChatbotAnswerRules({
   draftReply:

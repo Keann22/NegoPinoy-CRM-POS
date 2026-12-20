@@ -19,6 +19,7 @@ export const CHATBOT_POLICY_CONSTANTS = {
   layawayDownPct: 20,
   installmentDownPct: 50,
   installmentMonths: 3,
+  installmentShortMonths: 2,
   warrantyReplacementDays: 7,
   officialGcashNumbers: ['0917 186 9554', '0923 290 2128'] as const,
 } as const;
@@ -138,6 +139,9 @@ function buildAllowedAmounts(input: AnswerRuleInput): { allowed: AllowedAmount[]
       const cashMonthly = (base - cashDown50) / CHATBOT_POLICY_CONSTANTS.installmentMonths;
       addAllowed(allowed, cashDown50, 5);
       addAllowed(allowed, cashMonthly, 5);
+      if (base <= 1600) {
+        addAllowed(allowed, (base - cashDown50) / CHATBOT_POLICY_CONSTANTS.installmentShortMonths, 5);
+      }
       for (let q = 2; q <= 5; q++) {
         addAllowed(allowed, cashDown50 * q, 5);
         addAllowed(allowed, cashMonthly * q, 5);
@@ -148,6 +152,9 @@ function buildAllowedAmounts(input: AnswerRuleInput): { allowed: AllowedAmount[]
       const monthly = (p.installmentPrice - down50) / CHATBOT_POLICY_CONSTANTS.installmentMonths;
       addAllowed(allowed, down50, 5);
       addAllowed(allowed, monthly, 5);
+      if (p.installmentPrice <= 1600) {
+        addAllowed(allowed, (p.installmentPrice - down50) / CHATBOT_POLICY_CONSTANTS.installmentShortMonths, 5);
+      }
       for (let q = 2; q <= 5; q++) {
         addAllowed(allowed, down50 * q, 5);
         addAllowed(allowed, monthly * q, 5);

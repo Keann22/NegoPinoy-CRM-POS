@@ -18,17 +18,22 @@ const cases: Array<{ query: string; expectedSubstring: string; label: string }> 
   {
     label: 'Direct location question',
     query: 'Where are you located?',
-    expectedSubstring: 'Columbian International Tower',
+    expectedSubstring: '3rd Floor, Columbian International Tower',
+  },
+  {
+    label: 'Office floor question',
+    query: 'What floor opis nyo?',
+    expectedSubstring: '3rd Floor, Columbian International Tower',
   },
   {
     label: 'Multi-line ad burst with location first',
     query: 'Where are you located?\nCan you check the price of a product?\nmag kano ang pinakamalaking kawale maam',
-    expectedSubstring: 'Columbian International Tower',
+    expectedSubstring: '3rd Floor, Columbian International Tower',
   },
   {
     label: 'Multi-line ad burst with location second',
     query: 'Can you check the price of a product?\nWhere are you located?',
-    expectedSubstring: 'Columbian International Tower',
+    expectedSubstring: '3rd Floor, Columbian International Tower',
   },
   {
     label: 'Walk-in inquiry',
@@ -46,6 +51,16 @@ const cases: Array<{ query: string; expectedSubstring: string; label: string }> 
     expectedSubstring: '012900000463',
   },
   {
+    label: 'Palawan / Western Union single-N PHP',
+    query: 'Pwede ba Palawan Express o Western Union? Dollars ba?',
+    expectedSubstring: 'single "N" lang po ang Keneth',
+  },
+  {
+    label: 'Partial advance payment + GCash ref fallback',
+    query: 'Pwede partial muna sa GCash? Ayaw magsend ng picture, reference number na lang',
+    expectedSubstring: 'Reference Number, Exact Amount, Date/Time',
+  },
+  {
     label: 'Free shipping inquiry',
     query: 'Free shipping po ba?',
     expectedSubstring: 'wala po kaming free shipping',
@@ -58,11 +73,11 @@ const cases: Array<{ query: string; expectedSubstring: string; label: string }> 
   {
     label: 'OFW / abroad inquiry',
     query: 'OFW po ako pwede abroad?',
-    expectedSubstring: 'wala pa pong international shipping',
+    expectedSubstring: 'eligible din po ang mga OFW sa regular Installment',
   },
   {
-    label: 'Reseller / wholesale / discount inquiry',
-    query: 'May reseller / wholesale / discount?',
+    label: 'Reseller / per-box / discount inquiry',
+    query: 'May reseller / per box / pang RS discount?',
     expectedSubstring: 'Fixed price na po',
   },
   {
@@ -76,19 +91,49 @@ const cases: Array<{ query: string; expectedSubstring: string; label: string }> 
     expectedSubstring: '20% down payment lang ng cash price',
   },
   {
+    label: 'Installment terms (2-mo / 3-mo / 1 active)',
+    query: 'Ilang months ang installment? Pwede ba sabay-sabay?',
+    expectedSubstring: '1 active installment at a time',
+  },
+  {
+    label: 'Installment requirements (spouse / digital ID / approval)',
+    query: 'Pwede ba digital ID at asawa sa character reference? Ilang araw approval?',
+    expectedSubstring: 'pwede po ang asawa o kasama sa bahay',
+  },
+  {
+    label: 'Delivery date / Sunday guarantee disclaimer',
+    query: 'Pwede po bang i-guarantee ang Sunday delivery o exact date?',
+    expectedSubstring: 'hindi po namin maga-guarantee ang exact delivery date',
+  },
+  {
     label: 'Order tracking inquiry',
     query: 'Paano mag-track ng order?',
     expectedSubstring: 'https://spx.ph/track',
   },
   {
+    label: 'Couriers / Flash / J&T / LBC',
+    query: 'Pwede po ba J&T, Flash, o LBC sa Mindanao?',
+    expectedSubstring: 'Flash Express, J&T, o LBC',
+  },
+  {
+    label: 'Messenger video call / hotline',
+    query: 'May contact number o video call po ba kayo?',
+    expectedSubstring: 'Messenger call o video call',
+  },
+  {
+    label: 'Vichelena piece count / kettle / Germany',
+    query: 'Made in Germany ba ang Vichelena? May whistling kettle ba ang 8pcs?',
+    expectedSubstring: 'designed in Germany',
+  },
+  {
+    label: 'Magnet test / 304 / coated non-stick / seasoning',
+    query: 'Bakit dumidikit ang magnet sa 304 stainless? May non-stick ba at naka-season na?',
+    expectedSubstring: 'normal pong dumikit ang magnet',
+  },
+  {
     label: 'Induction / cookware compatibility',
     query: 'Induction compatible po ba?',
     expectedSubstring: 'gas, electric, at induction stove',
-  },
-  {
-    label: 'Couriers / Visayas / Mindanao',
-    query: 'Pwede po ba J&T o LBC sa Mindanao?',
-    expectedSubstring: 'Luzon, Visayas, at Mindanao',
   },
   {
     label: 'How to order',
