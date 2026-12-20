@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Check, Link2, Loader2, PhilippinePeso, RefreshCw, Tag, X } from 'lucide-react';
+import { ZoomableImage } from '@/components/ui/zoomable-image';
 import { usePddPriceReviews } from '@/hooks/usePddPriceReviews';
 import { PddUnmatchedProductCard } from '@/components/dashboard/pdd/PddUnmatchedProductCard';
 import { PddMissingOrderCard } from '@/components/dashboard/pdd/PddMissingOrderCard';
@@ -36,10 +37,11 @@ function PriceDiffCard({
       <CardContent className="p-3 sm:p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-start gap-3 min-w-0 flex-1">
           {(row.productImageUrl || row.pddThumbUrl) && (
-            <img
+            <ZoomableImage
+              useStandardImg
               src={row.productImageUrl || row.pddThumbUrl || ''}
               alt={row.productName || row.pddGoodsName || 'Item'}
-              className="w-12 h-12 rounded-md object-cover border shrink-0"
+              className="w-12 h-12 rounded-md object-cover border shrink-0 hover:opacity-90 transition-opacity"
             />
           )}
           <div className="min-w-0 space-y-1">

@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { CheckCircle2, Link2, Loader2, Package, PlusCircle, Search, X } from 'lucide-react';
+import { ZoomableImage } from '@/components/ui/zoomable-image';
 import { PlatformBadge } from './PlatformFilterPills';
 import type { PddPriceReviewRow, UnboxSearchProduct } from '@/types';
 
@@ -81,10 +82,11 @@ export function PddMissingOrderCard({
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
             {row.pddThumbUrl ? (
-              <img
+              <ZoomableImage
+                useStandardImg
                 src={row.pddThumbUrl}
                 alt={row.pddGoodsName || 'PDD item'}
-                className="w-14 h-14 rounded-lg object-cover border shrink-0"
+                className="w-14 h-14 rounded-lg object-cover border shrink-0 hover:opacity-90 transition-opacity"
               />
             ) : (
               <div className="w-14 h-14 rounded-lg bg-white border flex items-center justify-center shrink-0">
@@ -175,8 +177,17 @@ export function PddMissingOrderCard({
         {selected ? (
           <div className="rounded-lg border border-emerald-300 bg-white p-3 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-900">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <div className="flex items-center gap-2 min-w-0 text-xs font-bold text-emerald-900">
+                {selected.imageUrl ? (
+                  <ZoomableImage
+                    useStandardImg
+                    src={selected.imageUrl}
+                    alt={selected.name}
+                    className="w-9 h-9 rounded-md object-cover border shrink-0 hover:opacity-90 transition-opacity"
+                  />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                )}
                 <span>
                   {selected.name}
                   {selected.variantName ? ` [${selected.variantName}]` : ''}
@@ -259,18 +270,30 @@ export function PddMissingOrderCard({
             {results.length > 0 && (
               <div className="max-h-40 overflow-y-auto space-y-1 border rounded-md p-1.5 bg-white">
                 {results.map((p) => (
-                  <button
+                  <div
                     key={p.id}
-                    type="button"
-                    onClick={() => setSelected(p)}
-                    className="w-full text-left text-xs px-2 py-1.5 rounded hover:bg-slate-100 flex items-center justify-between gap-2"
+                    className="w-full text-xs px-2 py-1.5 rounded hover:bg-slate-100 flex items-center gap-2"
                   >
-                    <span className="truncate font-medium">
-                      {p.name}
-                      {p.variantName ? ` [${p.variantName}]` : ''}
-                    </span>
-                    <span className="text-[10px] text-indigo-600 shrink-0">Select</span>
-                  </button>
+                    {p.imageUrl && (
+                      <ZoomableImage
+                        useStandardImg
+                        src={p.imageUrl}
+                        alt={p.name}
+                        className="w-8 h-8 rounded object-cover border shrink-0 hover:opacity-90 transition-opacity"
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setSelected(p)}
+                      className="flex-1 min-w-0 text-left flex items-center justify-between gap-2"
+                    >
+                      <span className="truncate font-medium">
+                        {p.name}
+                        {p.variantName ? ` [${p.variantName}]` : ''}
+                      </span>
+                      <span className="text-[10px] text-indigo-600 shrink-0">Select</span>
+                    </button>
+                  </div>
                 ))}
               </div>
             )}

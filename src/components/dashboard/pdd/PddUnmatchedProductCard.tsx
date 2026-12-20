@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Link2, Loader2, Package, Search, X } from 'lucide-react';
+import { ZoomableImage } from '@/components/ui/zoomable-image';
 import { PlatformBadge } from './PlatformFilterPills';
 import type { PddPriceReviewRow, UnboxSearchProduct } from '@/types';
 
@@ -67,10 +68,11 @@ export function PddUnmatchedProductCard({
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
             {row.pddThumbUrl ? (
-              <img
+              <ZoomableImage
+                useStandardImg
                 src={row.pddThumbUrl}
                 alt={row.pddGoodsName || 'PDD item'}
-                className="w-14 h-14 rounded-lg object-cover border shrink-0"
+                className="w-14 h-14 rounded-lg object-cover border shrink-0 hover:opacity-90 transition-opacity"
               />
             ) : (
               <div className="w-14 h-14 rounded-lg bg-slate-100 border flex items-center justify-center shrink-0">
@@ -146,9 +148,19 @@ export function PddUnmatchedProductCard({
         {selected ? (
           <div className="rounded-lg border border-emerald-300 bg-emerald-50/60 p-2.5 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-semibold text-emerald-950">
-                {selected.name}
-                {selected.variantName ? ` [${selected.variantName}]` : ''}
+              <div className="flex items-center gap-2 min-w-0 text-xs font-semibold text-emerald-950">
+                {selected.imageUrl && (
+                  <ZoomableImage
+                    useStandardImg
+                    src={selected.imageUrl}
+                    alt={selected.name}
+                    className="w-9 h-9 rounded-md object-cover border shrink-0 hover:opacity-90 transition-opacity"
+                  />
+                )}
+                <span>
+                  {selected.name}
+                  {selected.variantName ? ` [${selected.variantName}]` : ''}
+                </span>
               </div>
               <Button
                 type="button"
@@ -220,21 +232,33 @@ export function PddUnmatchedProductCard({
             {results.length > 0 && (
               <div className="max-h-40 overflow-y-auto space-y-1 border rounded-md p-1.5 bg-slate-50">
                 {results.map((p) => (
-                  <button
+                  <div
                     key={p.id}
-                    type="button"
-                    onClick={() => {
-                      setSelected(p);
-                      setSelectedPoId(null);
-                    }}
-                    className="w-full text-left text-xs px-2 py-1.5 rounded hover:bg-white flex items-center justify-between gap-2"
+                    className="w-full text-xs px-2 py-1.5 rounded hover:bg-white flex items-center gap-2"
                   >
-                    <span className="truncate font-medium">
-                      {p.name}
-                      {p.variantName ? ` [${p.variantName}]` : ''}
-                    </span>
-                    <span className="text-[10px] text-indigo-600 shrink-0">Select</span>
-                  </button>
+                    {p.imageUrl && (
+                      <ZoomableImage
+                        useStandardImg
+                        src={p.imageUrl}
+                        alt={p.name}
+                        className="w-8 h-8 rounded object-cover border shrink-0 hover:opacity-90 transition-opacity"
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelected(p);
+                        setSelectedPoId(null);
+                      }}
+                      className="flex-1 min-w-0 text-left flex items-center justify-between gap-2"
+                    >
+                      <span className="truncate font-medium">
+                        {p.name}
+                        {p.variantName ? ` [${p.variantName}]` : ''}
+                      </span>
+                      <span className="text-[10px] text-indigo-600 shrink-0">Select</span>
+                    </button>
+                  </div>
                 ))}
               </div>
             )}
