@@ -27,11 +27,11 @@ const STOP_WORDS = new Set([
   // Generic words in "Magkano ang presyo nito?" / "Can you check the price of a product?"
   // (found 2026-12-01: "nito" matched a BP Monitor kit, "product" a dish rack).
   'nito', 'niyan', 'neto', 'product', 'products', 'item', 'items', 'details', 'detail', 'view',
-  'each', 'per', 'list', 'size', 'sizes', 'halaga', 'how', 'tanong', 'lahat', 'pinakamalaki',
+  'each', 'per', 'list', 'size', 'sizes', 'halaga', 'tanong', 'lahat', 'pinakamalaki',
   'pinakamaliit', 'biggest', 'smallest', 'kuha', 'kukuha', 'reserve',
   // Filler that crowded the product name out of the 6 keywords (2026-12-01).
-  'bawat', 'free', 'delivery', 'deliver', 'nak', 'pong', 'alin', 'malaman', 'gusto', 'ninyong', 'niyong',
-  'kayong', 'ating', 'aming', 'namin', 'natin', 'available', 'mayroon', 'meron', 'ganito', 'ganyan',
+  'bawat', 'free', 'delivery', 'deliver', 'nak', 'pong', 'alin', 'malaman', 'ninyong', 'niyong',
+  'kayong', 'ating', 'aming', 'ganito', 'ganyan',
   // Inquiry, payment, policy, greeting, and address filler (2026-12-03).
   'installment', 'layaway', 'lay', 'away', 'hulugan', 'plan', 'pagbili', 'warranty', 'down', 'downpayment', 'monthly',
   'cash', 'payment', 'bayad', 'update', 'cancel', 'tracking', 'mabuhay', 'interest', 'safe', 'gamitin',
@@ -43,6 +43,18 @@ const STOP_WORDS = new Set([
   'next', 'steps', 'process', 'mahingi', 'kmi',
   // Noise words in follow-up / brand / shipping-fee questions (2026-12-18)
   'brand', 'brands', 'ibang', 'iba', 'bukod', 'maliban', 'okie', 'fee', 'fees', 'est', 'estimate', 'estimated',
+  // English ad quick-reply / question filler words (2026-12-20)
+  'many', 'included', 'include', 'includes', 'including', 'whats', 'which', 'about', 'more', 'info', 'information',
+  'know', 'want', 'just', 'still', 'any', 'some', 'from', 'without', 'use', 'used', 'using', 'work', 'works',
+  'comes', 'come', 'made', 'buy', 'buying', 'get', 'getting', 'tell', 'ask', 'asking', 'question', 'questions',
+  'cost', 'costs', 'ship', 'ships', 'also', 'only', 'could', 'would', 'should', 'dont', 'isnt', 'doesnt', 'there',
+  'here', 'ads',
+  // Contractions (post-apostrophe-strip), quick-reply media/location, & Meta handoff filler (2026-12-20)
+  'wont', 'cant', 'wouldnt', 'couldnt', 'shouldnt', 'havent', 'hasnt', 'arent', 'werent', 'wasnt',
+  'its', 'thats', 'heres', 'theres',
+  'these', 'those', 'other', 'others', 'see', 'actual', 'offer', 'offers', 'photos', 'pictures', 'pics', 'videos',
+  'where', 'located', 'location', 'nationwide',
+  'connected', 'someone', 'back', 'shortly', 'help', 'our', 'they', 'them', 'their',
 ]);
 
 /** Words customers type vs how the catalog names things (kaldero → casserole / cookware). */
@@ -127,7 +139,10 @@ const VAGUE_WORDS = new Set([
   'biggest', 'largest', 'smallest', 'takip', 'cover', 'lid', 'kulay', 'color', 'colour', 'video',
   'box', 'kahon', 'stainless', 'steel', 'makapal', 'thick', 'thickness', 'grade', 'height', 'taas',
   'diameter', 'haba', 'lapad', 'inches', 'compatible', 'sticky', 'nonstick', 'promo', 'sale', 'tong',
-  'isa', 'one', 'gold', 'silver', 'black', 'white', 'quality', 'original', 'legit', 'brand',
+  'isa', 'one', 'gold', 'silver', 'black', 'white', 'quality', 'original', 'legit',
+  'dishwasher', 'washable', 'rust', 'rustproof', 'durable', 'heavy', 'duty', 'material', 'materials',
+  'authentic', 'genuine', 'dimension', 'dimensions', 'weight', 'capacity', 'feature', 'features', 'spec', 'specs',
+  'colors', 'colours', 'models', 'variants', 'options', 'designs', 'styles',
 ]);
 
 /** True when the text names an actual product (not just a size, color, "set" or a quality question). */
@@ -196,6 +211,10 @@ export function extractSearchKeywords(text: string, max = 6): SearchKeyword[] {
 
   const words = lower
     .replace(UNIT_RE, ' ')
+    .replace(/\bnon-stick\b/g, 'nonstick')
+    .replace(/\brust-proof\b/g, 'rustproof')
+    .replace(/\blay-away\b/g, 'layaway')
+    .replace(/['’]/g, '')
     .replace(/[^a-z0-9\s]/g, ' ')
     .split(/\s+/)
     .filter((w) => w.length >= 3 && !STOP_WORDS.has(w) && !/^\d+$/.test(w));

@@ -1,5 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { getRecentAdReferral } from '@/lib/services/chatbot/chatbot-ad-referral-service';
+import {
+  buildAdSearchQuery,
+  getRecentAdReferral,
+} from '@/lib/services/chatbot/chatbot-ad-referral-service';
 import {
   extractSearchKeywords,
   isPaymentReceiptCaption,
@@ -147,13 +150,21 @@ export async function retrieveCopilotCandidateVariants(
   const burstUnitLabels = burstKeywords.filter((k) => k.isUnit);
   const burstHasProductName = namesAProduct(burstText);
   const newestFirstEarlier = earlierSearchText.split('\n').reverse().join('\n');
-  const adTitle = ad?.adTitle ? `\n${ad.adTitle}` : '';
-  const fallbackQuery = burstHasProductName
-    ? `${earlierSearchText}${adTitle}`
-    : `${sizesIn(burstText)}\n${stripSizes(newestFirstEarlier)}${adTitle}`;
-  const threadKeywords = extractSearchKeywords(fallbackQuery, 14).filter(
-    (tk) => !burstKeywords.some((bk) => bk.label === tk.label)
-  );
+  const earlierQuery = burstHasProductName
+    ? earlierSearchText
+    : `${sizesIn(burstText)}\n${stripSizes(newestFirstEarlier)}`;
+  const earlierKeywords = extractSearchKeywords(earlierQuery, 12);
+  const adKeywords = ad ? extractSearchKeywords(buildAdSearchQuery(burstText, ad), 8) : [];
+  const orderedFallback =
+    !burstHasProductName && !namesAProduct(earlierSearchText)
+      ? [...adKeywords, ...earlierKeywords]
+      : [...earlierKeywords, ...adKeywords];
+  const seenThreadLabels = new Set(burstKeywords.map((bk) => bk.label));
+  const threadKeywords = orderedFallback.filter((tk) => {
+    if (seenThreadLabels.has(tk.label)) return false;
+    seenThreadLabels.add(tk.label);
+    return true;
+  }).slice(0, 16);
   const burstColors = Array.from(new Set((burstText.toLowerCase().match(COLOR_HINT_RE) ?? []).map((c) => c.toLowerCase())));
   const priceHints = extractPriceHints(burstText);
 

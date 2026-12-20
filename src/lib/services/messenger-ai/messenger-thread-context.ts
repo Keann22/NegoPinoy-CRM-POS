@@ -132,11 +132,18 @@ export function buildCopilotThreadContext(
   const metaAiTimestamps = new Set<string>();
   for (const row of chronological) {
     const t = String(row.message_text || '').trim();
+    if (row.sender_type !== 'customer' && row.metadata?.delivery === 'failed') continue;
     if (/^your ai agent will respond\.?$/i.test(t)) metaAiActive = true;
     else if (/^(?:\[system\]\s*)?(?:your ai agent transferred this chat to you|you took over this chat from your ai agent)\b/i.test(t)) {
       metaAiActive = false;
-    } else if (row.sender_type !== 'customer' && !isMetaSystemOrNoise(t) && row.metadata?.sent_by_bot !== true) {
-      if (metaAiActive) metaAiTimestamps.add(row.created_at);
+    } else if (row.sender_type !== 'customer' && !isMetaSystemOrNoise(t)) {
+      const isBot = row.metadata?.sent_by_bot === true;
+      const isCrmStaff = typeof row.metadata?.sent_by_staff === 'string' && row.metadata.sent_by_staff.trim().length > 0;
+      if (isBot || isCrmStaff) {
+        metaAiActive = false;
+      } else if (metaAiActive) {
+        metaAiTimestamps.add(row.created_at);
+      }
     }
   }
 
@@ -147,10 +154,10 @@ export function buildCopilotThreadContext(
       const speaker: CopilotThreadLine['speaker'] =
         entry.sender === 'customer'
           ? 'customer'
-          : entry.sender === 'bot'
-            ? 'bot'
-            : metaAiTimestamps.has(entry.createdAt)
-              ? 'meta_ai'
+          : metaAiTimestamps.has(entry.createdAt)
+            ? 'meta_ai'
+            : entry.sender === 'bot'
+              ? 'bot'
               : 'sales';
       return {
         speaker,

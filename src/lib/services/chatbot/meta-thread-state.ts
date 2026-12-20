@@ -32,7 +32,7 @@ const META_NOISE_PATTERNS = [
   /^negosyanteng pinoy ph would like to send you messages/i,
   /^messenger automatically created a transfer request\.?$/i,
   /^\[system\]\s*/i,
-  /^\[sent an attachment:\s*template\]$/i,
+  /^\[sent an attachment:\s*(?:template|ad_click)\]$/i,
   // The Page's automated greeting and follow-up (Business Suite), saved as 'agent' but not sales:
   // ~28k since 2026-08 (found 2026-11-30 by scripts/chatbot-replay-test.ts).
   /replied to your automated welcome message/i,
@@ -304,6 +304,7 @@ export function chatContextForSearch(
     .filter((t) => {
       const trimmed = t.text.trim();
       if (!trimmed || trimmed === '[Sent a photo]' || burst.has(trimmed)) return false;
+      if (t.sender !== 'customer' && isMetaHandoffMessage(trimmed)) return false;
       const ms = new Date(t.createdAt).getTime();
       if (Number.isFinite(ms) && refMs - ms > maxAgeMs) return false;
       return true;

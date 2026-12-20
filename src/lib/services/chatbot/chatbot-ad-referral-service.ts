@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { sizesIn, stripSizes } from './chatbot-product-ranking';
 
 /**
  * The ad (or m.me link) a Messenger customer came from, saved by facebook-webhook or
@@ -27,6 +28,23 @@ export interface RecentPostCommentContext {
 
 /** Ads/comments older than this are probably not what the customer is asking about now. */
 const AD_MAX_AGE_DAYS = 7;
+
+export function buildAdSearchQuery(
+  searchText: string,
+  ad: Pick<AdReferralContext, 'campaignName' | 'adTitle' | 'postCaption'>
+): string {
+  const cleanCaption = ad.postCaption
+    ? stripSizes(ad.postCaption.slice(0, 600)).replace(/\s+/g, ' ').trim().slice(0, 400)
+    : '';
+  return [
+    sizesIn(searchText),
+    ad.campaignName ? ad.campaignName.replace(/\s+/g, ' ').trim() : '',
+    ad.adTitle ? ad.adTitle.replace(/\s+/g, ' ').trim() : '',
+    cleanCaption,
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
 
 export async function getRecentAdReferral(
   supabase: SupabaseClient,
