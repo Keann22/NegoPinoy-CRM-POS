@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { isTooOldForMissingAlert } from '@/lib/pdd-status-mapper';
 import { isTooOldForMissingShopeeAlert } from '@/lib/shopee-status-mapper';
 import type { OnlinePlatform } from '@/types';
+import { syncSampleParcelsForReview } from './pdd-sample-service';
 
 /**
  * Missed / unencoded PDD order rows (pdd_sync_price_reviews, kind 'missing_order').
@@ -41,12 +42,37 @@ export async function queueMissingPddOrder(
   const platform: OnlinePlatform = input.platform || 'Pinduoduo';
   const { data: existing } = await supabase
     .from('pdd_sync_price_reviews')
-    .select('id, status')
+    .select('id, status, china_tracking_nos, ph_tracking_nos, pdd_thumb_url, pdd_goods_name, pdd_spec')
     .eq('platform', platform)
     .eq('platform_order_no', input.platformOrderNo)
     .eq('pdd_sku_id', input.skuId)
     .eq('kind', 'missing_order')
     .maybeSingle();
+
+  // If marked as a live test sample, keep status = 'sample' while syncing new tracking #s & parcels.
+  if (existing && existing.status === 'sample') {
+    const mergedCn = Array.from(new Set([...(existing.china_tracking_nos || []), ...input.chinaNos].filter(Boolean)));
+    const mergedPh = Array.from(new Set([...(existing.ph_tracking_nos || []), ...input.phNos].filter(Boolean)));
+    await supabase
+      .from('pdd_sync_price_reviews')
+      .update({
+        china_tracking_nos: mergedCn,
+        ph_tracking_nos: mergedPh,
+        status_text: input.statusText,
+        pdd_thumb_url: input.thumbUrl || existing.pdd_thumb_url,
+        pdd_goods_name: input.itemTitle || existing.pdd_goods_name,
+        pdd_spec: input.spec || existing.pdd_spec,
+        updated_at: nowIso,
+      })
+      .eq('id', existing.id);
+    await syncSampleParcelsForReview(supabase, {
+      id: existing.id,
+      platform,
+      platform_order_no: input.platformOrderNo,
+      china_tracking_nos: mergedCn,
+    });
+    return 0;
+  }
 
   // Never reopens a dismissed / encoded / linked row.
   if (existing && existing.status !== 'pending') return 0;

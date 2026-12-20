@@ -1,13 +1,16 @@
 import { NextResponse } from 'next/server';
+import { extractPddErrorMessage } from '@/lib/pdd-error-utils';
 import { getPddCaller, serviceSupabase } from '@/lib/services/pdd/pdd-auth';
 import {
   addUnlinkedProductToPackage,
+  attachPendingOrderAsSampleInBag,
   bindParcelToPackage,
   completePackageUnbox,
   findOpenPoMatchesForProduct,
   getUnboxOverview,
   logExtraUnlinkedParcel,
   lookupOrStartPackageUnbox,
+  markSampleParcelChecked,
   receiveProductOntoOpenPo,
   receiveSplitBoxOntoBagItem,
   reconcileParcelItem,
@@ -68,7 +71,7 @@ export async function GET(req: Request) {
     const overview = await getUnboxOverview(serviceSupabase, caller.isManagement);
     return NextResponse.json({ ...overview, isManagement: caller.isManagement });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to load PDD unbox data';
+    const message = extractPddErrorMessage(error, 'Failed to load PDD unbox data');
     console.error('PDD unbox GET failed:', error);
     return NextResponse.json({ error: message }, { status: 500 });
   }
@@ -263,9 +266,33 @@ export async function POST(req: Request) {
       return NextResponse.json({ result: res });
     }
 
+    if (action === 'attach_sample_in_bag') {
+      if (!body?.packageId || !body?.reviewId) {
+        return NextResponse.json({ error: 'Missing packageId or reviewId.' }, { status: 400 });
+      }
+      const res = await attachPendingOrderAsSampleInBag(
+        serviceSupabase,
+        {
+          packageId: String(body.packageId),
+          reviewId: String(body.reviewId),
+          chinaTrackingNo: body?.chinaTrackingNo || null,
+        },
+        caller.editor
+      );
+      return NextResponse.json({ result: res });
+    }
+
+    if (action === 'mark_sample_checked') {
+      if (!body?.parcelId) {
+        return NextResponse.json({ error: 'Missing parcelId.' }, { status: 400 });
+      }
+      const res = await markSampleParcelChecked(serviceSupabase, { parcelId: String(body.parcelId) });
+      return NextResponse.json({ result: res });
+    }
+
     return NextResponse.json({ error: 'Unknown action.' }, { status: 400 });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Action failed';
+    const message = extractPddErrorMessage(error, 'Action failed');
     console.error('PDD unbox POST failed:', error);
     return NextResponse.json({ error: message }, { status: 400 });
   }

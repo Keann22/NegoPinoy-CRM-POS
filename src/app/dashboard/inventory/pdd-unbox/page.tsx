@@ -38,6 +38,8 @@ export default function PddUnboxPage() {
     setFocusedParcelId,
     lastInnerScanBanner,
     setLastInnerScanBanner,
+    unencodedMatch,
+    setUnencodedMatch,
     openBag,
     bindParcel,
     reconcileItem,
@@ -53,6 +55,8 @@ export default function PddUnboxPage() {
     receiveSplitBagItem,
     receiveOntoOpenPo,
     scanOuterSticker,
+    attachSampleInBag,
+    markSampleChecked,
   } = usePddUnbox();
 
   const [waybillInput, setWaybillInput] = useState('');
@@ -76,18 +80,26 @@ export default function PddUnboxPage() {
     setCompletionMsg(null);
     const clean = code.trim();
     if (!clean) return;
-    await openBag(clean);
-    setWaybillInput('');
+    try {
+      await openBag(clean);
+      setWaybillInput('');
+    } catch {
+      // usePddUnbox already surfaces the error message
+    }
   };
 
   const handleInnerScan = async (code: string) => {
     setCompletionMsg(null);
     const clean = code.trim();
     if (!clean) return;
-    const res = await scanInnerParcel(clean);
-    if (res.outcome === 'not_found') {
-      setBindInitialTracking(res.chinaTrackingNo);
-      setBindOpen(true);
+    try {
+      const res = await scanInnerParcel(clean);
+      if (res.outcome === 'not_found') {
+        setBindInitialTracking(res.chinaTrackingNo);
+        setBindOpen(true);
+      }
+    } catch {
+      // usePddUnbox already surfaces the error message in error + lastInnerScanBanner
     }
   };
 
@@ -222,6 +234,7 @@ export default function PddUnboxPage() {
           onSaveOuterPhoto={saveOuterPhoto}
           onScanOuterSticker={scanOuterSticker}
           onReconcileItem={reconcileItem}
+          onMarkSampleChecked={markSampleChecked}
           onCompleteBag={handleComplete}
           onTransferTo3c={transferBagTo3c}
         />
@@ -297,13 +310,19 @@ export default function PddUnboxPage() {
         open={bindOpen}
         onOpenChange={(v) => {
           setBindOpen(v);
-          if (!v) setBindInitialTracking('');
+          if (!v) {
+            setBindInitialTracking('');
+            setUnencodedMatch(null);
+          }
         }}
         bindablePos={bindablePos}
         bagParcels={manifest?.parcels || []}
         busy={busy}
+        isManagement={isManagement}
         initialTrackingNo={bindInitialTracking}
         packageId={manifest?.package.id}
+        unencodedMatch={unencodedMatch}
+        onAttachSampleInBag={attachSampleInBag}
         onSearchPos={searchPos}
         onSearchProducts={searchProducts}
         onMatchOpenPos={matchOpenPosForProduct}

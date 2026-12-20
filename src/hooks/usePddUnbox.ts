@@ -6,32 +6,22 @@ import type {
   InnerBoxScanResult,
   UnboxBindablePo,
   UnboxManifest,
+  UnboxSampleInfo,
   UnboxWarehouseOption,
 } from '@/types';
 import {
-  addUnlinkedProductApi,
   fetchUnboxOverviewApi,
   lookupOrStartBagApi,
   matchOpenPosForProductApi,
   postUnboxRaw,
-  receiveOntoOpenPoApi,
-  receiveSplitBagItemApi,
   scanOuterStickerApi,
   searchBindablePosApi,
   searchProductsApi,
 } from './pddUnboxApi';
+import { buildInnerScanBanner, buildStickerScanBanner, type InnerScanBanner } from './pddUnboxBanners';
+import { usePddUnboxMutations } from './usePddUnboxMutations';
 
-export interface InnerScanBanner {
-  tone: 'green' | 'blue' | 'amber';
-  message: string;
-  checking?: boolean; // the box # was read and is being looked up (shows a spinner)
-  /** Box numbers read off the sticker that no open PO has yet: each gets a Link button. */
-  unlinkedCodes?: string[];
-}
-
-/** "Read as X → " prefix when the camera's code was matched to a slightly different box #. */
-const readAs = (r: InnerBoxScanResult) =>
-  r.matchedFrom ? `Read as ${r.matchedFrom} → matched box ${r.chinaTrackingNo}. ` : '';
+export type { InnerScanBanner };
 
 export function usePddUnbox() {
   const [packages, setPackages] = useState<InboundPackageSummary[]>([]);
@@ -45,6 +35,7 @@ export function usePddUnbox() {
   const [error, setError] = useState<string | null>(null);
   const [focusedParcelId, setFocusedParcelId] = useState<string | null>(null);
   const [lastInnerScanBanner, setLastInnerScanBanner] = useState<InnerScanBanner | null>(null);
+  const [unencodedMatch, setUnencodedMatch] = useState<(UnboxSampleInfo & { chinaTrackingNo: string }) | null>(null);
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -79,6 +70,7 @@ export function usePddUnbox() {
       if (manifest?.package.phTrackingNo && manifest.package.phTrackingNo !== trackingNo.trim()) {
         setFocusedParcelId(null);
         setLastInnerScanBanner(null);
+        setUnencodedMatch(null);
       }
       try {
         const nextManifest = (await lookupOrStartBagApi(
@@ -226,19 +218,17 @@ export function usePddUnbox() {
       setError(null);
       // Show at once that the camera read the box, so nobody scans it again while it's looked up.
       setLastInnerScanBanner({ tone: 'blue', checking: true, message: `Read ${chinaTrackingNo.trim()} · checking box…` });
+      setUnencodedMatch(null);
       try {
         const result = await postUnboxRaw<InnerBoxScanResult>(
           { action: 'scan_inner_parcel', packageId: manifest.package.id, chinaTrackingNo },
           'Failed to scan inner China box'
         );
         const found = result.outcome === 'in_bag' || result.outcome === 'auto_bound';
-        setLastInnerScanBanner(
-          result.outcome === 'in_bag'
-            ? { tone: 'green', message: `${readAs(result)}Matched in this bag (${result.chinaTrackingNo}) — ready to count below.` }
-            : result.outcome === 'auto_bound'
-              ? { tone: 'blue', message: `${readAs(result)}Auto-linked open PO (${result.chinaTrackingNo}) into this bag — ready to count below.` }
-              : { tone: 'amber', message: `Camera read "${result.chinaTrackingNo}": no open PO has this box #. Check the number matches the label, then pick the order below or log it as an Extra / Unexpected Box.` }
-        );
+        setLastInnerScanBanner(buildInnerScanBanner(result));
+        if (!found && result.unencodedMatch) {
+          setUnencodedMatch(result.unencodedMatch);
+        }
         if (found) {
           await refreshActiveBag(true);
           setFocusedParcelId(result.parcelId);
@@ -246,7 +236,11 @@ export function usePddUnbox() {
         return result;
       } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : 'Failed to scan inner China box';
-        setLastInnerScanBanner(null);
+        setLastInnerScanBanner({
+          tone: 'amber',
+          message: msg,
+          unlinkedCodes: /already in bag/i.test(msg) ? [chinaTrackingNo.trim()] : undefined,
+        });
         setError(msg);
         throw new Error(msg);
       } finally {
@@ -306,64 +300,21 @@ export function usePddUnbox() {
     }
   }, []);
 
-  const addUnlinkedProduct = useCallback(
-    (input: { chinaTrackingNo?: string | null; productId: string; qty: number; labelPhotoPath?: string | null; notes?: string | null }) =>
-      runBusy(async () => {
-        if (!manifest?.package.id) throw new Error('No active bag');
-        const result = await addUnlinkedProductApi({
-          packageId: manifest.package.id,
-          warehouseId: manifest.package.warehouseId || selectedWarehouseId || null,
-          ...input,
-        });
-        await refreshActiveBag();
-        setFocusedParcelId(result.parcelId);
-        setLastInnerScanBanner({
-          tone: 'green',
-          message: `Received ${input.qty} pc(s) directly into bag & stock${result.chinaTrackingNo ? ` (${result.chinaTrackingNo})` : ''}.`,
-        });
-        return result;
-      }, 'Failed to receive product'),
-    [manifest?.package.id, manifest?.package.warehouseId, refreshActiveBag, runBusy, selectedWarehouseId]
-  );
-
-  const receiveSplitBagItem = useCallback(
-    (input: { parcelItemId: string; chinaTrackingNo?: string | null; qty: number; labelPhotoPath?: string | null; notes?: string | null }) =>
-      runBusy(async () => {
-        if (!manifest?.package.id) throw new Error('No active bag');
-        const result = await receiveSplitBagItemApi({
-          warehouseId: manifest.package.warehouseId || selectedWarehouseId || null,
-          ...input,
-        });
-        await refreshActiveBag();
-        setFocusedParcelId(result.parcel_id);
-        setLastInnerScanBanner({
-          tone: 'green',
-          message: `Added +${input.qty} split box to bag item (${result.received_qty}/${result.expected_qty} received).`,
-        });
-        return result;
-      }, 'Failed to add split box'),
-    [manifest?.package.id, manifest?.package.warehouseId, refreshActiveBag, runBusy, selectedWarehouseId]
-  );
-
-  const receiveOntoOpenPo = useCallback(
-    (input: { poItemId: string; chinaTrackingNo?: string | null; qty: number; labelPhotoPath?: string | null; notes?: string | null }) =>
-      runBusy(async () => {
-        if (!manifest?.package.id) throw new Error('No active bag');
-        const result = await receiveOntoOpenPoApi({
-          packageId: manifest.package.id,
-          warehouseId: manifest.package.warehouseId || selectedWarehouseId || null,
-          ...input,
-        });
-        await refreshActiveBag();
-        setFocusedParcelId(result.parcel_id);
-        setLastInnerScanBanner({
-          tone: 'blue',
-          message: `Received +${input.qty} against matching open PO${result.china_tracking_no ? ` (${result.china_tracking_no})` : ''}.`,
-        });
-        return result;
-      }, 'Failed to receive onto open PO'),
-    [manifest?.package.id, manifest?.package.warehouseId, refreshActiveBag, runBusy, selectedWarehouseId]
-  );
+  const {
+    addUnlinkedProduct,
+    receiveSplitBagItem,
+    receiveOntoOpenPo,
+    attachSampleInBag,
+    markSampleChecked,
+  } = usePddUnboxMutations({
+    manifest,
+    selectedWarehouseId,
+    refreshActiveBag,
+    runBusy,
+    setFocusedParcelId,
+    setLastInnerScanBanner,
+    setUnencodedMatch,
+  });
 
   const scanOuterSticker = useCallback(
     (imageBase64: string) =>
@@ -371,18 +322,7 @@ export function usePddUnbox() {
         if (!manifest?.package.id) throw new Error('No active bag');
         const res = await scanOuterStickerApi(manifest.package.id, imageBase64);
         await refreshActiveBag();
-        const totalInBag = res.linkedCount + res.alreadyInBagCount;
-        const unknown = res.unknownCodes || [];
-        const unknownNote = unknown.length ? ` ${unknown.length} box number(s) on the sticker aren't linked to an order yet:` : '';
-        setLastInnerScanBanner({
-          tone: res.linkedCount > 0 ? 'green' : totalInBag > 0 ? 'blue' : 'amber',
-          message: (res.linkedCount > 0
-              ? `Sticker loaded ${res.linkedCount} China box(es) into this bag. Scan each box to confirm it.`
-              : totalInBag > 0
-                ? `Sticker matched ${totalInBag} box(es) already in this bag.`
-                : 'Sticker saved, but none of its box numbers match an open order.') + unknownNote,
-          unlinkedCodes: unknown,
-        });
+        setLastInnerScanBanner(buildStickerScanBanner(res));
         return res;
       }, 'Failed to read outer bag sticker'),
     [manifest?.package.id, refreshActiveBag, runBusy]
@@ -404,6 +344,8 @@ export function usePddUnbox() {
     setFocusedParcelId,
     lastInnerScanBanner,
     setLastInnerScanBanner,
+    unencodedMatch,
+    setUnencodedMatch,
     loadOverview,
     openBag,
     bindParcel,
@@ -420,5 +362,7 @@ export function usePddUnbox() {
     receiveSplitBagItem,
     receiveOntoOpenPo,
     scanOuterSticker,
+    attachSampleInBag,
+    markSampleChecked,
   };
 }

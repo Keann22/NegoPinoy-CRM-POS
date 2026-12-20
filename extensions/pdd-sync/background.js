@@ -51,15 +51,12 @@ function buildSyncChunks(sortedOrders, fingerprints) {
 
   const chunks = [];
   let current = [];
-  let total = 0;
   for (const g of groupList) {
-    if (total > 0 && total + g.length > 200) break; // CRM limit per request
     if (current.length > 0 && current.length + g.length > CHUNK_SIZE) {
       chunks.push(current);
       current = [];
     }
     current.push(...g);
-    total += g.length;
   }
   if (current.length > 0) chunks.push(current);
   return chunks;

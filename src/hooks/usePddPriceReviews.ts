@@ -92,6 +92,16 @@ export function usePddPriceReviews() {
     [postAction]
   );
 
+  const markSampleOrder = useCallback(
+    (reviewId: string) => postAction(reviewId, { action: 'mark_sample', reviewId }),
+    [postAction]
+  );
+
+  const undoSampleOrder = useCallback(
+    (reviewId: string) => postAction(reviewId, { action: 'undo_sample', reviewId }),
+    [postAction]
+  );
+
   const dismissReview = useCallback(
     (reviewId: string) => postAction(reviewId, { action: 'dismiss_review', reviewId }),
     [postAction]
@@ -117,6 +127,8 @@ export function usePddPriceReviews() {
     linkProduct,
     encodeMissingOrder,
     linkMissingOrderToPo,
+    markSampleOrder,
+    undoSampleOrder,
     dismissReview,
     searchProducts,
   };

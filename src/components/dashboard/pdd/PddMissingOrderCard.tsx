@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
-import { CheckCircle2, Link2, Loader2, Package, PlusCircle, Search, X } from 'lucide-react';
+import { CheckCircle2, Link2, Loader2, Package, PlusCircle, Search, Sparkles, X } from 'lucide-react';
 import { ZoomableImage } from '@/components/ui/zoomable-image';
 import { PlatformBadge } from './PlatformFilterPills';
 import type { PddPriceReviewRow, UnboxSearchProduct } from '@/types';
@@ -24,6 +24,7 @@ interface PddMissingOrderCardProps {
   }) => Promise<unknown>;
   /** The order is an open PO already encoded without the PDD order #: link, don't duplicate. */
   onLinkToPo: (input: { reviewId: string; poId: string; productId: string }) => Promise<unknown>;
+  onMarkSample: (reviewId: string) => Promise<unknown>;
   onDismiss: (reviewId: string) => Promise<unknown>;
 }
 
@@ -33,6 +34,7 @@ export function PddMissingOrderCard({
   onSearchProducts,
   onEncodeOrder,
   onLinkToPo,
+  onMarkSample,
   onDismiss,
 }: PddMissingOrderCardProps) {
   const [query, setQuery] = useState('');
@@ -121,16 +123,29 @@ export function PddMissingOrderCard({
               ) : null}
             </div>
           </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={busy}
-            onClick={() => onDismiss(row.id)}
-            className="h-8 text-xs text-muted-foreground shrink-0"
-          >
-            <X className="w-3.5 h-3.5 mr-1" /> Personal / Ignore
-          </Button>
+          <div className="flex flex-col sm:flex-row items-end sm:items-center gap-1 shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => onMarkSample(row.id)}
+              className="h-8 text-xs border-violet-300 text-violet-800 bg-white hover:bg-violet-50"
+              title="Track for live selling without creating a PO or adding CRM stock"
+            >
+              <Sparkles className="w-3.5 h-3.5 mr-1" /> Test / Live Sample
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() => onDismiss(row.id)}
+              className="h-8 text-xs text-muted-foreground"
+            >
+              <X className="w-3.5 h-3.5 mr-1" /> Personal / Ignore
+            </Button>
+          </div>
         </div>
 
         {row.candidates && row.candidates.length > 0 && (

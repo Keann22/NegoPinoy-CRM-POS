@@ -14,7 +14,7 @@ import type {
 export async function getPddPriceReviewOverview(
   supabase: SupabaseClient
 ): Promise<PddPriceReviewOverview> {
-  const [fxRate, { count: linksCount }, { data: rows, error }, { data: openPos }] = await Promise.all([
+  const [fxRate, { count: linksCount }, { data: rows, error }, { data: sampleRows, error: sampleErr }, { data: openPos }] = await Promise.all([
     getPddFxRate(supabase),
     supabase.from('pdd_product_links').select('id', { count: 'exact', head: true }),
     supabase
@@ -24,6 +24,13 @@ export async function getPddPriceReviewOverview(
       .order('created_at', { ascending: false })
       .limit(120),
     supabase
+      .from('pdd_sync_price_reviews')
+      .select('*, products(name, variant_name, images)')
+      .eq('kind', 'missing_order')
+      .eq('status', 'sample')
+      .order('updated_at', { ascending: false })
+      .limit(100),
+    supabase
       .from('purchase_order_items')
       .select('po_id, product_id, expected_qty, unit_cost, products(name, variant_name), purchase_orders!inner(tracking_route, notes, platform_order_no)')
       .eq('status', 'pending_receipt')
@@ -32,6 +39,28 @@ export async function getPddPriceReviewOverview(
   ]);
 
   if (error) throw error;
+  if (sampleErr) throw sampleErr;
+
+  const sampleIds = (sampleRows || []).map((r: any) => r.id).filter(Boolean);
+  const sampleParcelByRev = new Map<string, { status: any; scannedAt: string | null; bagPh: string | null }>();
+  if (sampleIds.length > 0) {
+    const { data: sParcels } = await supabase
+      .from('inbound_parcels')
+      .select('sample_review_id, status, scanned_at, inbound_packages(ph_tracking_no)')
+      .in('sample_review_id', sampleIds);
+    for (const sp of (sParcels || []) as any[]) {
+      if (!sp.sample_review_id) continue;
+      const pkg = Array.isArray(sp.inbound_packages) ? sp.inbound_packages[0] : sp.inbound_packages;
+      const prev = sampleParcelByRev.get(sp.sample_review_id);
+      if (!prev || sp.scanned_at || sp.status === 'unboxed') {
+        sampleParcelByRev.set(sp.sample_review_id, {
+          status: sp.status || null,
+          scannedAt: sp.scanned_at || null,
+          bagPh: pkg?.ph_tracking_no || null,
+        });
+      }
+    }
+  }
 
   // Open PDD PO lines with no PDD order # yet: the only POs a synced order can be linked to.
   const unlinkedPoIds = new Set<string>();
@@ -53,34 +82,11 @@ export async function getPddPriceReviewOverview(
       };
     });
 
-  const mapped: PddPriceReviewRow[] = (rows || []).map((r: any) => {
+  const mapRow = (r: any, candidates?: PddPriceCandidate[]): PddPriceReviewRow => {
     const prod = Array.isArray(r.products) ? r.products[0] : r.products;
     const rowPlatform: OnlinePlatform = r.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo';
     const unitPhp = r.unit_price_php !== null ? Number(r.unit_price_php) : null;
-    // A missed order: unlinked POs for its memorized product, or near its qty / price when
-    // the product isn't known, so the owner links instead of encoding a 2nd PO (2026-12-05).
-    const samePlatform = openPoCandidates.filter((c) => c.platform === rowPlatform);
-    const candidates =
-      r.kind === 'missing_order'
-        ? samePlatform
-            .filter((c) => unlinkedPoIds.has(c.poId))
-            .filter((c) =>
-              r.product_id
-                ? c.productId === r.product_id
-                : c.expectedQty === Number(r.qty || 1) ||
-                  (unitPhp && c.unitCostPhp > 0 && Math.abs(c.unitCostPhp - unitPhp) <= Math.max(30, unitPhp * 0.2))
-            )
-            .slice(0, 4)
-        : r.kind === 'unmatched_product'
-        ? samePlatform
-            .filter(
-              (c) =>
-                c.expectedQty === Number(r.qty || 1) ||
-                (unitPhp && c.unitCostPhp > 0 && Math.abs(c.unitCostPhp - unitPhp) <= Math.max(30, unitPhp * 0.2))
-            )
-            .slice(0, 4)
-        : undefined;
-
+    const spInfo = r.status === 'sample' ? sampleParcelByRev.get(r.id) : undefined;
     return {
       id: r.id,
       platform: rowPlatform,
@@ -110,8 +116,43 @@ export async function getPddPriceReviewOverview(
       orderPlacedAt: r.order_placed_at || null,
       createdAt: r.created_at,
       candidates,
+      sampleParcelStatus: spInfo?.status ?? null,
+      sampleScannedAt: spInfo?.scannedAt ?? null,
+      sampleBagPhTrackingNo: spInfo?.bagPh ?? null,
     };
+  };
+
+  const mapped: PddPriceReviewRow[] = (rows || []).map((r: any) => {
+    const rowPlatform: OnlinePlatform = r.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo';
+    const unitPhp = r.unit_price_php !== null ? Number(r.unit_price_php) : null;
+    // A missed order: unlinked POs for its memorized product, or near its qty / price when
+    // the product isn't known, so the owner links instead of encoding a 2nd PO (2026-12-05).
+    const samePlatform = openPoCandidates.filter((c) => c.platform === rowPlatform);
+    const candidates =
+      r.kind === 'missing_order'
+        ? samePlatform
+            .filter((c) => unlinkedPoIds.has(c.poId))
+            .filter((c) =>
+              r.product_id
+                ? c.productId === r.product_id
+                : c.expectedQty === Number(r.qty || 1) ||
+                  (unitPhp && c.unitCostPhp > 0 && Math.abs(c.unitCostPhp - unitPhp) <= Math.max(30, unitPhp * 0.2))
+            )
+            .slice(0, 4)
+        : r.kind === 'unmatched_product'
+        ? samePlatform
+            .filter(
+              (c) =>
+                c.expectedQty === Number(r.qty || 1) ||
+                (unitPhp && c.unitCostPhp > 0 && Math.abs(c.unitCostPhp - unitPhp) <= Math.max(30, unitPhp * 0.2))
+            )
+            .slice(0, 4)
+        : undefined;
+
+    return mapRow(r, candidates);
   });
+
+  const sampleOrders: PddPriceReviewRow[] = (sampleRows || []).map((r: any) => mapRow(r));
 
   return {
     fxRate,
@@ -119,6 +160,7 @@ export async function getPddPriceReviewOverview(
     priceDiffs: mapped.filter((m) => m.kind === 'price_diff'),
     unmatchedProducts: mapped.filter((m) => m.kind === 'unmatched_product'),
     missingOrders: mapped.filter((m) => m.kind === 'missing_order'),
+    sampleOrders,
   };
 }
 

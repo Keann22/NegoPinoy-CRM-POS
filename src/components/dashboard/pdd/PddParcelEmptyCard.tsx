@@ -2,15 +2,33 @@
 
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { PddSampleParcelCard } from './PddSampleParcelCard';
 import type { UnboxParcel } from '@/types';
 
 export function PddParcelEmptyCard({
   parcel,
+  isManagement,
+  busy,
+  onMarkSampleChecked,
   onOpenBindForTracking,
 }: {
   parcel: UnboxParcel;
+  isManagement?: boolean;
+  busy?: boolean;
+  onMarkSampleChecked?: (parcelId: string) => Promise<unknown>;
   onOpenBindForTracking: (chinaTrackingNo: string) => void;
 }) {
+  if (parcel.sampleInfo) {
+    return (
+      <PddSampleParcelCard
+        parcel={parcel}
+        isManagement={isManagement}
+        busy={busy}
+        onMarkSampleChecked={onMarkSampleChecked}
+        onOpenBindForTracking={onOpenBindForTracking}
+      />
+    );
+  }
   if (parcel.isExtraUnlinked) {
     return (
       <Card className="border-amber-300 bg-amber-50/50">

@@ -11,6 +11,7 @@ import { ZoomableImage } from '@/components/ui/zoomable-image';
 import { usePddPriceReviews } from '@/hooks/usePddPriceReviews';
 import { PddUnmatchedProductCard } from '@/components/dashboard/pdd/PddUnmatchedProductCard';
 import { PddMissingOrderCard } from '@/components/dashboard/pdd/PddMissingOrderCard';
+import { PddSampleOrderCard } from '@/components/dashboard/pdd/PddSampleOrderCard';
 import { PlatformBadge, PlatformFilterPills, type PlatformFilterValue } from '@/components/dashboard/pdd/PlatformFilterPills';
 import type { PddPriceReviewRow } from '@/types';
 
@@ -116,18 +117,21 @@ export default function PddPricesPage() {
     linkProduct,
     encodeMissingOrder,
     linkMissingOrderToPo,
+    markSampleOrder,
+    undoSampleOrder,
     dismissReview,
     searchProducts,
   } = usePddPriceReviews();
 
   const [fxInput, setFxInput] = useState('8.20');
-  const [activeTab, setActiveTab] = useState<'missing' | 'prices' | 'unmatched'>('prices');
+  const [activeTab, setActiveTab] = useState<'missing' | 'samples' | 'prices' | 'unmatched'>('prices');
   const [platformFilter, setPlatformFilter] = useState<PlatformFilterValue>('all');
 
   const filterRow = (r: PddPriceReviewRow) =>
     platformFilter === 'all' || (r.platform || 'Pinduoduo') === platformFilter;
   const allRows = [
     ...(overview?.missingOrders || []),
+    ...(overview?.sampleOrders || []),
     ...(overview?.priceDiffs || []),
     ...(overview?.unmatchedProducts || []),
   ];
@@ -137,6 +141,7 @@ export default function PddPricesPage() {
     Shopee: allRows.filter((r) => r.platform === 'Shopee').length,
   };
   const missingOrders = (overview?.missingOrders || []).filter(filterRow);
+  const sampleOrders = (overview?.sampleOrders || []).filter(filterRow);
   const priceDiffs = (overview?.priceDiffs || []).filter(filterRow);
   const unmatchedProducts = (overview?.unmatchedProducts || []).filter(filterRow);
 
@@ -220,10 +225,13 @@ export default function PddPricesPage() {
         </div>
       )}
 
-      <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as 'missing' | 'prices' | 'unmatched')}>
-        <TabsList className="grid w-full grid-cols-3">
+      <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as 'missing' | 'samples' | 'prices' | 'unmatched')}>
+        <TabsList className="grid w-full grid-cols-2 sm:grid-cols-4 h-auto">
           <TabsTrigger value="missing" className={missingOrders.length > 0 ? 'text-amber-800 font-semibold' : ''}>
             Missed Orders ({missingOrders.length})
+          </TabsTrigger>
+          <TabsTrigger value="samples" className={sampleOrders.length > 0 ? 'text-violet-800 font-semibold' : ''}>
+            Live Samples ({sampleOrders.length})
           </TabsTrigger>
           <TabsTrigger value="prices">
             Price Changes ({priceDiffs.length})
@@ -253,6 +261,31 @@ export default function PddPricesPage() {
                 onSearchProducts={searchProducts}
                 onEncodeOrder={encodeMissingOrder}
                 onLinkToPo={linkMissingOrderToPo}
+                onMarkSample={markSampleOrder}
+                onDismiss={dismissReview}
+              />
+            ))
+          )}
+        </TabsContent>
+
+        <TabsContent value="samples" className="space-y-3 mt-3">
+          {loading ? (
+            <div className="flex justify-center py-10">
+              <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
+            </div>
+          ) : sampleOrders.length === 0 ? (
+            <Card>
+              <CardContent className="p-8 text-center text-sm text-muted-foreground">
+                No active live-test samples. Tap &ldquo;Test / Live Sample&rdquo; on any Missed Order to track it in Scan-to-Unbox without creating a PO.
+              </CardContent>
+            </Card>
+          ) : (
+            sampleOrders.map((row) => (
+              <PddSampleOrderCard
+                key={row.id}
+                row={row}
+                busy={busyId === row.id}
+                onUndoSample={undoSampleOrder}
                 onDismiss={dismissReview}
               />
             ))

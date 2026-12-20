@@ -1,13 +1,17 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Editor } from '@/lib/services/receipt-correction-service';
+import { extractPddErrorMessage } from '@/lib/pdd-error-utils';
 import type {
   InnerBoxScanResult,
   UnboxBindablePo,
   UnboxOpenPoMatch,
-  UnboxSearchProduct,
 } from '@/types';
 
 import { loadBoxCandidates, logBoxScan, matchScannedCode, normalizeBoxCode } from './pdd-box-code-matcher';
+import { searchReceivableProducts } from './pdd-product-search-helper';
+import { enrichInnerScanWithSample } from './pdd-sample-service';
+
+export { searchReceivableProducts };
 
 const BUCKET = 'unboxing-proofs';
 
@@ -154,15 +158,26 @@ export async function scanInnerParcelInPackage(
   editor: Editor
 ): Promise<InnerBoxScanResult> {
   const scanned = input.chinaTrackingNo.trim();
-  let result = await callScanInnerRpc(supabase, input.packageId, scanned, editor.name);
+  const source = input.source || 'inner_scan';
+  let result: InnerBoxScanResult;
+  try {
+    result = await callScanInnerRpc(supabase, input.packageId, scanned, editor.name);
+  } catch (err: unknown) {
+    await logBoxScan(supabase, { packageId: input.packageId, scannedCode: scanned, matchedCode: null, outcome: 'error', source, staffName: editor.name });
+    throw new Error(extractPddErrorMessage(err, 'Failed to scan inner China box'));
+  }
   let matchedFrom: string | null = null;
 
   if (result.outcome === 'not_found') {
     const candidates = await loadBoxCandidates(supabase, input.packageId);
     const match = matchScannedCode(scanned, candidates);
     if (match && normalizeBoxCode(match.code) !== normalizeBoxCode(scanned)) {
-      result = await callScanInnerRpc(supabase, input.packageId, match.code, editor.name);
-      if (result.outcome !== 'not_found') matchedFrom = scanned;
+      try {
+        result = await callScanInnerRpc(supabase, input.packageId, match.code, editor.name);
+        if (result.outcome !== 'not_found') matchedFrom = scanned;
+      } catch {
+        // Fuzzy guess failed (e.g. locked in another bag); fall back to not_found so staff can link manually.
+      }
     }
   }
 
@@ -171,10 +186,10 @@ export async function scanInnerParcelInPackage(
     scannedCode: scanned,
     matchedCode: result.outcome === 'not_found' ? null : result.chinaTrackingNo,
     outcome: result.outcome,
-    source: input.source || 'inner_scan',
+    source,
     staffName: editor.name,
   });
-  return { ...result, matchedFrom };
+  return enrichInnerScanWithSample(supabase, { ...result, matchedFrom }, scanned, editor.isManagement);
 }
 
 export async function logExtraUnlinkedParcel(
@@ -205,61 +220,6 @@ export async function logExtraUnlinkedParcel(
     chinaTrackingNo: row.china_tracking_no,
     isExtraUnlinked: Boolean(row.is_extra_unlinked),
   };
-}
-
-export async function searchReceivableProducts(
-  supabase: SupabaseClient,
-  query: string
-): Promise<UnboxSearchProduct[]> {
-  // Characters that break PostgREST's or=(...) filter (e.g. "rice cooker, 1.8L") are dropped.
-  const tokens = query
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .map((t) => t.replace(/[,()*%\\:"']/g, ''))
-    .filter(Boolean);
-  let req = supabase
-    .from('products')
-    .select('id, name, variant_name, sku, images')
-    .not('name', 'ilike', '[DELETED]%')
-    .order('name', { ascending: true });
-
-  if (tokens.length > 0) {
-    const longest = [...tokens].sort((a, b) => b.length - a.length)[0];
-    req = req.or(`name.ilike.%${longest}%,variant_name.ilike.%${longest}%,sku.ilike.%${longest}%`).limit(120);
-  } else {
-    req = req.limit(40);
-  }
-
-  const { data: rows, error } = await req;
-  if (error) throw error;
-
-  const matched = (rows || []).filter((r: any) => {
-    if (tokens.length === 0) return true;
-    const hay = `${r.name || ''} ${r.variant_name || ''} ${r.sku || ''}`.toLowerCase();
-    return tokens.every((t) => hay.includes(t));
-  });
-
-  if (matched.length === 0) return [];
-  const candidateIds = matched.map((r: any) => r.id);
-  const { data: childRows, error: childErr } = await supabase
-    .from('products')
-    .select('parent_id')
-    .in('parent_id', candidateIds)
-    .not('name', 'ilike', '[DELETED]%');
-  if (childErr) throw childErr;
-
-  const parentIds = new Set((childRows || []).map((c: any) => c.parent_id).filter(Boolean));
-  return matched
-    .filter((r: any) => !parentIds.has(r.id))
-    .slice(0, 25)
-    .map((r: any) => ({
-      id: r.id,
-      name: r.name,
-      variantName: r.variant_name || null,
-      sku: r.sku || null,
-      imageUrl: Array.isArray(r.images) && r.images[0] ? r.images[0] : null,
-    }));
 }
 
 export async function addUnlinkedProductToPackage(

@@ -109,6 +109,53 @@ export function findKnownCodesInText(rawText: string, candidates: string[]): str
   return Array.from(found).map((n) => original.get(n) || n);
 }
 
+/** Pure filter that keeps only bindable box numbers (excluding parcels locked in another opened bag). */
+export function collectBindableBoxCandidates(
+  pos: { id: string; tracking_no: string | null }[],
+  parcels: {
+    po_id: string | null;
+    sample_review_id?: string | null;
+    china_tracking_no: string | null;
+    package_id: string | null;
+    inbound_packages?: { status?: string | null } | { status?: string | null }[] | null;
+  }[],
+  packageId: string | null
+): string[] {
+  const openPoIds = new Set(pos.map((p) => p.id));
+  const lockedPoCodes = new Set<string>();
+  for (const row of parcels) {
+    const code = String(row.china_tracking_no || '').trim();
+    if (!code) continue;
+    const pkg = Array.isArray(row.inbound_packages) ? row.inbound_packages[0] : row.inbound_packages;
+    const locked =
+      Boolean(row.package_id) &&
+      row.package_id !== packageId &&
+      !['in_transit', 'delivered'].includes(String(pkg?.status || ''));
+    if (locked && row.po_id) {
+      lockedPoCodes.add(`${row.po_id}:${normalizeBoxCode(code)}`);
+    }
+  }
+
+  const out = new Set<string>();
+  for (const p of pos) {
+    const t = String(p.tracking_no || '').trim();
+    if (t && isBoxLike(t) && !lockedPoCodes.has(`${p.id}:${normalizeBoxCode(t)}`)) {
+      out.add(t);
+    }
+  }
+  for (const row of parcels) {
+    const code = String(row.china_tracking_no || '').trim();
+    if (!code || !isBoxLike(code)) continue;
+    const pkg = Array.isArray(row.inbound_packages) ? row.inbound_packages[0] : row.inbound_packages;
+    const inThisBag = Boolean(packageId && row.package_id === packageId);
+    const free = !row.package_id || ['in_transit', 'delivered'].includes(String(pkg?.status || ''));
+    if (inThisBag || (free && ((row.po_id && openPoIds.has(row.po_id)) || Boolean(row.sample_review_id)))) {
+      out.add(code);
+    }
+  }
+  return Array.from(out);
+}
+
 /** Box numbers we know that a scan in this bag may refer to. */
 export async function loadBoxCandidates(
   supabase: SupabaseClient,
@@ -123,28 +170,14 @@ export async function loadBoxCandidates(
       .range(0, 4999),
     supabase
       .from('inbound_parcels')
-      .select('po_id, china_tracking_no, package_id, inbound_packages(status)')
+      .select('po_id, sample_review_id, china_tracking_no, package_id, inbound_packages(status)')
       .not('china_tracking_no', 'is', null)
       .range(0, 9999),
   ]);
   if (poErr) throw poErr;
   if (parErr) throw parErr;
 
-  const openPoIds = new Set((pos || []).map((p: any) => p.id));
-  const out = new Set<string>();
-  for (const p of pos || []) {
-    const t = String((p as any).tracking_no || '').trim();
-    if (t && isBoxLike(t)) out.add(t);
-  }
-  for (const row of (parcels || []) as any[]) {
-    const code = String(row.china_tracking_no || '').trim();
-    if (!code || !isBoxLike(code)) continue;
-    const pkg = Array.isArray(row.inbound_packages) ? row.inbound_packages[0] : row.inbound_packages;
-    const inThisBag = packageId && row.package_id === packageId;
-    const free = !row.package_id || ['in_transit', 'delivered'].includes(pkg?.status);
-    if (inThisBag || (free && row.po_id && openPoIds.has(row.po_id))) out.add(code);
-  }
-  return Array.from(out);
+  return collectBindableBoxCandidates(pos || [], parcels || [], packageId);
 }
 
 /** One row per inner-box / sticker scan, so "it didn't link" can be checked later. */

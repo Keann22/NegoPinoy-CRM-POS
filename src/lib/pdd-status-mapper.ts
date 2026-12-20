@@ -67,6 +67,10 @@ function stagesInEvent(text: string): string[] {
   if (!CN_WAREHOUSE_RE.test(text) && /(package has been delivered|parcel has been delivered|successfully delivered)/i.test(text)) {
     keys.push('delivered');
   }
+  // PDD marks the order itself "Transaction successful / Completed" only after buyer delivery completes.
+  if (!CN_WAREHOUSE_RE.test(text) && /(交易成功|交易已完成|订单已完成|transaction successful|order completed)/i.test(text)) {
+    keys.push('delivered');
+  }
   if (!CN_WAREHOUSE_RE.test(text) && /(out for delivery|with delivery rider)/i.test(text)) {
     keys.push('out_for_delivery');
   }

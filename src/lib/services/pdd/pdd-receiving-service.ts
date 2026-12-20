@@ -17,6 +17,11 @@ import {
   signUnboxPaths,
   uploadUnboxPhoto,
 } from './pdd-photo-and-po-helpers';
+import {
+  attachPendingOrderAsSampleInBag,
+  loadSampleInfoByParcelIds,
+  markSampleParcelChecked,
+} from './pdd-sample-service';
 import type {
   InboundPackageSummary,
   UnboxBindablePo,
@@ -27,10 +32,11 @@ import type {
 } from '@/types';
 
 export {
-  addUnlinkedProductToPackage, completePackageUnbox, findOpenPoMatchesForProduct,
-  logExtraUnlinkedParcel, receiveProductOntoOpenPo, receiveSplitBoxOntoBagItem,
-  scanInnerParcelInPackage, searchBindablePos, searchReceivableProducts,
-  signUnboxPaths, transferPackage4aTo3c, uploadUnboxPhoto,
+  addUnlinkedProductToPackage, attachPendingOrderAsSampleInBag, completePackageUnbox,
+  findOpenPoMatchesForProduct, logExtraUnlinkedParcel, markSampleParcelChecked,
+  receiveProductOntoOpenPo, receiveSplitBoxOntoBagItem, scanInnerParcelInPackage,
+  searchBindablePos, searchReceivableProducts, signUnboxPaths,
+  transferPackage4aTo3c, uploadUnboxPhoto,
 };
 
 export async function getUnboxOverview(
@@ -183,7 +189,9 @@ export async function lookupOrStartPackageUnbox(
   const allPaths: string[] = [];
   if (raw.package?.outer_photo_path) allPaths.push(raw.package.outer_photo_path);
 
+  const allParcelIds: string[] = [];
   for (const parcel of raw.parcels || []) {
+    if (parcel.id) allParcelIds.push(parcel.id);
     if (parcel.label_photo_path) allPaths.push(parcel.label_photo_path);
     for (const item of parcel.items || []) {
       if (item.product_id) allProductIds.push(item.product_id);
@@ -191,11 +199,12 @@ export async function lookupOrStartPackageUnbox(
     }
   }
 
-  const [pickerCounts, reservations, variantsMap, signedUrls, whRes] = await Promise.all([
+  const [pickerCounts, reservations, variantsMap, signedUrls, sampleMap, whRes] = await Promise.all([
     getRecentPickerCounts(supabase, allProductIds),
     getReservations(supabase, { productIds: allProductIds }),
     leafVariantsOf(supabase, allProductIds),
     signUnboxPaths(supabase, allPaths),
+    loadSampleInfoByParcelIds(supabase, allParcelIds, editor.isManagement),
     raw.package?.warehouse_id
       ? supabase.from('warehouses').select('code').eq('id', raw.package.warehouse_id).maybeSingle()
       : Promise.resolve({ data: null }),
@@ -214,6 +223,7 @@ export async function lookupOrStartPackageUnbox(
     scannedAt: p.scanned_at || null,
     isExtraUnlinked: Boolean(p.is_extra_unlinked),
     extraNotes: p.extra_notes || null,
+    sampleInfo: sampleMap.get(p.id) || null,
     items: (p.items || []).map((it: any): UnboxParcelItem => {
       const blindCount = !editor.isManagement && it.condition === 'pending';
       const res = reservations.get(it.product_id);

@@ -7,17 +7,16 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import {
   AlertTriangle,
-  ArrowRight,
   CheckCircle2,
   Link2,
   Loader2,
-  PackageCheck,
   PackageOpen,
   ScanBarcode,
   X,
 } from 'lucide-react';
 import type { UnboxManifest } from '@/types';
 import type { InnerScanBanner } from '@/hooks/usePddUnbox';
+import { PddBagFooterCard } from './PddBagFooterCard';
 import { PddPhotoCaptureButton } from './PddPhotoCaptureButton';
 import { PddParcelEmptyCard } from './PddParcelEmptyCard';
 import { PddStickerScanButton } from './PddStickerScanButton';
@@ -39,6 +38,7 @@ interface PddBagManifestViewProps {
   onSaveOuterPhoto: (path: string) => Promise<unknown>;
   onScanOuterSticker: (imageBase64: string) => Promise<unknown>;
   onReconcileItem: Parameters<typeof PddUnboxItemCard>[0]['onSave'];
+  onMarkSampleChecked: (parcelId: string) => Promise<unknown>;
   onCompleteBag: () => Promise<void>;
   onTransferTo3c: (packageId: string) => Promise<unknown>;
 }
@@ -58,6 +58,7 @@ export function PddBagManifestView({
   onSaveOuterPhoto,
   onScanOuterSticker,
   onReconcileItem,
+  onMarkSampleChecked,
   onCompleteBag,
   onTransferTo3c,
 }: PddBagManifestViewProps) {
@@ -160,9 +161,11 @@ export function PddBagManifestView({
           className={`flex items-start justify-between gap-2 rounded-lg border px-3 py-2.5 text-xs font-medium ${
             lastInnerScanBanner.tone === 'green'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : lastInnerScanBanner.tone === 'blue'
-                ? 'bg-blue-50 border-blue-200 text-blue-900'
-                : 'bg-amber-50 border-amber-200 text-amber-900'
+              : lastInnerScanBanner.tone === 'violet'
+                ? 'bg-violet-50 border-violet-200 text-violet-900'
+                : lastInnerScanBanner.tone === 'blue'
+                  ? 'bg-blue-50 border-blue-200 text-blue-900'
+                  : 'bg-amber-50 border-amber-200 text-amber-900'
           }`}
         >
           <div className="space-y-1.5">
@@ -275,6 +278,11 @@ export function PddBagManifestView({
                       Not yet scanned
                     </Badge>
                   ) : null}
+                  {parcel.sampleInfo && parcel.items.length === 0 && (
+                    <Badge className="bg-violet-100 text-violet-900 border-violet-300 text-[10px]">
+                      Live Test Sample · No PO
+                    </Badge>
+                  )}
                   {parcel.isExtraUnlinked && parcel.items.length === 0 && (
                     <Badge className="bg-amber-100 text-amber-900 border-amber-300 text-[10px]">
                       Extra / Unlinked Box
@@ -311,7 +319,13 @@ export function PddBagManifestView({
               </div>
 
               {parcel.items.length === 0 ? (
-                <PddParcelEmptyCard parcel={parcel} onOpenBindForTracking={onOpenBindForTracking} />
+                <PddParcelEmptyCard
+                  parcel={parcel}
+                  isManagement={isManagement}
+                  busy={busy}
+                  onMarkSampleChecked={onMarkSampleChecked}
+                  onOpenBindForTracking={onOpenBindForTracking}
+                />
               ) : (
                 parcel.items.map((item) => (
                   <PddUnboxItemCard
@@ -329,51 +343,15 @@ export function PddBagManifestView({
       )}
 
       {manifest.parcels.length > 0 && (
-        <Card className="border-slate-300">
-          <CardContent className="p-3 sm:p-4 space-y-2">
-            {pendingParcelsCount > 0 && (
-              <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded p-2">
-                <strong>{pendingParcelsCount} parcel(s)</strong> still have unverified items. Completing now will flag a box nobody opened as <strong>Missing from Bag</strong>, and lines nobody counted in an opened box as <strong>Short</strong>, for the 7-day Refund Guard.
-              </p>
-            )}
-            {manifest.package.handoffStatus !== 'transferred_to_3c' && (
-              <Button
-                type="button"
-                disabled={busy}
-                onClick={onCompleteBag}
-                variant={isClosed ? 'outline' : 'default'}
-                className={
-                  isClosed
-                    ? 'w-full h-10 text-sm font-semibold'
-                    : 'w-full h-12 text-base font-bold bg-emerald-600 hover:bg-emerald-700'
-                }
-              >
-                <PackageCheck className="w-5 h-5 mr-2" />
-                {isClosed
-                  ? 'Update Status (after changes)'
-                  : isShopee
-                    ? 'Complete Shopee Unbox (Receive into 3C)'
-                    : 'Complete Bag Unbox'}
-              </Button>
-            )}
-            {manifest.package.handoffStatus === 'ready_for_3c' && (
-              <Button
-                type="button"
-                disabled={busy}
-                onClick={() => onTransferTo3c(manifest.package.id)}
-                className="w-full h-11 font-bold bg-indigo-600 hover:bg-indigo-700"
-              >
-                <ArrowRight className="w-4 h-4 mr-2" />
-                Move Bag to 3C (4A → 3C)
-              </Button>
-            )}
-            {manifest.package.handoffStatus === 'transferred_to_3c' && (
-              <div className="rounded-md bg-emerald-50 border border-emerald-200 p-2 text-xs text-emerald-800 font-medium text-center">
-                Transferred to 3C{manifest.package.transferredTo3cByName ? ` by ${manifest.package.transferredTo3cByName}` : ''}.
-              </div>
-            )}
-          </CardContent>
-        </Card>
+        <PddBagFooterCard
+          manifest={manifest}
+          busy={busy}
+          pendingParcelsCount={pendingParcelsCount}
+          isClosed={isClosed}
+          isShopee={isShopee}
+          onCompleteBag={onCompleteBag}
+          onTransferTo3c={onTransferTo3c}
+        />
       )}
 
       {!isShopee && manifest.package.status !== 'completed' && (

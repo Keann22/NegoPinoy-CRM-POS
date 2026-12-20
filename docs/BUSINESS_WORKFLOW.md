@@ -201,6 +201,9 @@ Receipts:
   - **Split-box batch prefix matching & Consolidated Bag Sync (2026-12-07, extension v2.2.0):**
     - Bulky Pinduoduo orders often ship in multiple cartons sharing an 8–9 digit courier batch prefix (e.g. `98407544…`, `465826076…`, `465827488…`) while PDD only lists box #1. When an unknown inner box is scanned, **Likely orders** (`listLikelyOrdersForBox`) ranks **Batch prefix matches** first, then **Split waiting** POs, then **No box # yet** POs, and `bind_parcel_to_package` inserts a new split `inbound_parcels` row instead of overwriting box #1.
     - Opening a consolidated bag / logistics page in Pinduoduo passively captures bag-level PH waybills, inner China box #s, and customs/sea/PH port/J&T trace events (`extractConsolidatedBags`) and fans out forward stage updates to all matched open POs via `syncCapturedConsolidatedBags`. `orderFingerprint` also includes `traceEvents` so newly captured logistics traces always trigger auto-sync.
+  - **Live Test Samples — No PO (2026-12-20):**
+    - For trial items bought to test and live-sell first (no CRM product or PO yet), owners tap **Test / Live Sample** on Missed Orders (`/dashboard/inventory/pdd-prices?tab=missing`). This sets `pdd_sync_price_reviews.status = 'sample'` and creates a non-inventory `inbound_parcels` row (`po_id = NULL`, `sample_review_id` set) kept updated by PDD Sync.
+    - Scanning the inner China box (or outer J&T bag sticker) in **Scan-to-Unbox** (`/dashboard/inventory/pdd-unbox`) highlights a violet **Live Test Sample · No PO** card with zoomable photo, title, spec, qty, and **Mark Sample Checked ✓** — **never adding CRM stock or triggering Refund Guard shortage claims**. Staff see only photo, title, spec, and qty (never order # or prices). If an unmarked `pending` Missed Order's China box is scanned first, Scan-to-Unbox surfaces it as a 1-tap **Add to Bag as Live Test Sample (No Stock)** match.
 
 ## Unallocated stock (owner rule, 2026-10-30, do not change)
 
@@ -1587,6 +1590,15 @@ How it works (built 2026-11-20):
   - **Create Order from a chatbot draft follows the Out at Supplier rule** like New Order:
     stopped items are blocked above what's left, other flags ask "Does the customer know
     and agree?" first. One draft makes one order, even if tapped twice.
+  - **Live Pancake/Meta thread freshness check before take-back or send (built 2026-12-19):**
+    before the 30-minute auto take-back fires or the chatbot drafts/auto-sends on an
+    eligible thread (and again in `hasHumanInterventionDuringGeneration` if no local human
+    reply is seen), `syncThreadMessagesLive` (`src/lib/services/chatbot/chatbot-live-sync.ts`)
+    fetches the live conversation from Pancake (`getPancakeConversationMessages`, falling back
+    to Meta `sync_messages`) and inserts any missing messages into `conversation_logs` (with
+    `fb_mid` + ±120s echo dedup). `pickUnprocessedUnansweredCustomerLogs` also stops at the
+    latest real agent/bot reply so a missed human acknowledgment (like `"Sige po maam"`)
+    cancels take-back and prevents duplicate bot replies.
   - **Checked on real chats (2026-11-30, 40 questions from the past week, `scripts/chatbot-backtest.ts`):**
     policy answers (lay-away 20%, COD, installment requirements) were right. Fixed: it called
     every customer "Ma'am", men included, because `customers.preferred_honorific` defaulted to
@@ -1615,10 +1627,18 @@ How it works (built 2026-11-20):
     price questions (43%): it often finds the product and price, then still hands off. Of the
     handovers checked, 7-19% a month got no sales reply within 48 h; median reply 5.3 h.
     Reports contain real chats: they stay local in scripts/reports.
-  - **Installment terms FAQ (owner approved 2026-11-30):** half of the installment price as
+  - **Installment terms FAQ (owner approved 2026-11-30; repeat-installment rule confirmed 2026-12-19):** half of the installment price as
     down payment (COD when the items arrive), the rest monthly over 3 months by GCash. Taken
     from sales' own replies: 268 of 280 installment quotes since Aug had half down, 238 had
     3 months.
+    - **2nd+ / Repeat Installment = Cash Price (0% interest):** Once a customer has gotten and
+      **fully paid** their 1st `Installment` order, their next (2nd+) installment is at **cash
+      price (0% interest / walang tubo)**. Prior `COD` or `Lay-away` orders alone do **not**
+      qualify. **All installments** (both 1st and 2nd+ cash-price installments) still require
+      50% down payment (COD) + 3 months monthly via GCash. (`chatbot-customer-context.ts`
+      exposes `hasCompletedInstallment`, surfaced in `chatbot-persona-prompt.ts`,
+      `chatbot-answer-rules.ts`, `chatbot-answer-checker-prompt.ts`, `chatbot_settings`, and
+      verified FAQs.)
   - **Library of past answers (built 2026-12-01).** `chatbot_past_answers`: 15,669 customer
     question -> sales reply pairs from Messenger since Aug (`scripts/build-chatbot-answer-library.ts`;
     full rebuild with --from). **New chats are added automatically**: the daily cron
@@ -1711,6 +1731,7 @@ How it works (built 2026-11-20):
     - **Draft-only topics + Auto-Send (Claude review, 2026-12-12):** with **Hand Off Draft-Only Topics** ON (the default), every topic still on Draft & Copy Only gets the holding reply once Master Auto-Send is ON. While all topics are draft-only (all 6 were on 2026-12-12), turning on Auto-Send would make the bot answer nothing itself: every handed-over chat gets "Sandali lang po…" and the bot pauses 12 h. The settings card warns about this, and turning on Master Auto-Send asks a second time. Set topics to Auto-Send first, or turn the hand-off switch off.
     - **One handover alert per chat:** a chat Meta handed over and the chatbot then escalated keeps two watch rows (both are checked for a reply), but the owner pop-up shows one alert per chat, and dismissing it closes both rows.
   - **Answer Checker (2026-12-18; Shadow Mode active):** Before any chatbot draft is sent, a two-layer checker verifies facts: (1) free deterministic rules (`chatbot-answer-rules.ts` — catalog/FAQ/customer prices, lay-away 20% / installment 50%+3mo / warranty 7d / official GCash numbers, unauthorized payment/order/delivery/discount promises, stopped/waiting-restock items, overdue lay-away pitch, pure hand-off warn) and (2) one short Gemini 2.5 Flash call (`chatbot-answer-checker.ts`, `thinkingBudget: 0`, `temperature: 0`, 8s timeout, skipped when Layer 1 already holds, on fact-free replies, on fixed-text paths, or past the daily cap). Starts in **Shadow** (`answer_checker_mode = 'shadow'`): labels drafts in Shadow Queue and Live Chat without changing what is sent; owners switch Off / Shadow / On on `/dashboard/simulator` with 7-day accuracy and cost tracking. When **On (`enforce`)**, a held reply becomes a **soft escalation** (holding reply to customer, draft + `"Answer checker: ..."` reason on the agent card, never auto-sent).
+  - **Outbound Product Photo Sending (2026-12-20):** When a customer asks for a photo/picture/look of a matched catalog product that has an indexed image (`HasPhoto=yes`), the chatbot can attach up to 4 catalog product photos (`send_photo_product_ids`) instead of escalating to sales. Images over Pancake's 500 KB limit are resized via Supabase `/storage/v1/render/image/public/` and sent sequentially one per `sendPancakeInboxMedia` call (with Meta `send_image` fallback) before the text reply. If all photos fail to send, it falls back to a soft sales escalation instead of sending a broken photo promise. Video requests or missing catalog photos still escalate to sales.
   - **Reporting a bot mistake (owner, 2026-12-18: "they will just report, the easiest way possible").**
     Sales and owners tap **Report Bot** (header) or **Flag bot** wherever the bot's words show: Live Chat,
     a bot draft, a chatbot handoff card (reply box), and the 24-hour follow-up pop-up. Then **paste a
@@ -1828,8 +1849,18 @@ How it works (built 2026-12-01):
   12 by default, extended by each agent message). If the agent taps nothing, the bot takes the chat
   back once a customer message has waited **30 minutes** after the agent's last reply with no answer
   (owner: 12 hours was too long for a bot-first setup), and closes the card. Not on chats with an
-  open complaint, refund, cancel or payment card, or a chat Meta never handed to us. A card the agent
+  open complaint, refund, cancel or payment card (though an untouched `payment_proof` card stops
+  blocking auto take-back and bot replies once a real human agent has replied in Messenger after
+  the card was created — fresh unacknowledged `payment_proof`, `order_cancel`, `damage_or_complaint`,
+  and sensitive escalation cards still block), or a chat Meta never handed to us. A card the agent
   replied on but never answered closes after 12 hours.
+  - **2026-12-20 clarification (Bot-First / Human Tier-2):** Routine human replies only cool down
+    the bot for **30 minutes** (`HUMAN_REPLY_COOLDOWN_MINUTES = 30` in `meta-thread-state.ts`),
+    never locking out the bot for 12 hours. The longer `human_pause_hours` window now applies ONLY
+    when an agent explicitly taps **I'll keep this chat** (`Agent keeps chat: ...`), manually pauses
+    the bot, or on hard Tier-2 escalations until the sensitive card is closed. Business Suite
+    automated welcome greetings (`"Hi, Magandang Buhay!..."`, `"Hi <Name>! Mabuhay!..."`) are
+    treated as system noise (`META_NOISE_PATTERNS`) so they never trigger any pause.
 - **Soft handover while a question waits (built 2026-12-18; Shadow Mode active).** Unknown
   specs, unfound items, unclear photos, and draft-only topics are **soft** escalations: the bot
   does **not** pause the session, keeps answering other questions it knows, sends its draft +
@@ -2060,3 +2091,12 @@ How it works (built 2026-12-01):
 - **Full Notification History (`/dashboard/notifications`):** The Bell dropdown shows the latest 20 items (with the exact unread count) and a sticky **See all notifications** link at the bottom. `/dashboard/notifications` supports searching, filtering by status (`All`, `Unread`, `Action needed`, `Read`), category, and date range, opening full details, and a 1-click **Add to My Tasks** button.
 - **Discrete Owner Action Tasks (`owner_cancel_request`, `owner_refund`, `owner_action`):** When staff submit a **Paid order cancel request** or a discrete **Refund / Credit shortfall** alert that is not already tracked in `OwnerTodoCard`, the system creates a deduplicated shared task for the `Owners` team (`team = 'owners'`). It pops up in `StaffTaskPopup`, appears in the owner's **My tasks** (`Tasks` badge + top of `/dashboard/tasks`), exposes a 1-click **Decide Cancel (Store Credit / Refund)** button on cancel requests, and auto-closes as **Done** once the order is cancelled or the refund is recorded.
 
+
+## Customer Pick-up (owner, 2026-12-19)
+
+- **Separate from Courier Pick-up:** `For Pick-up` (`/dashboard/for-pick-up`, labeled **For Pick-up (Courier)**) remains exclusively for SPX-synced parcels waiting for the SPX rider. Prepared orders waiting for the customer or a buyer-booked rider use **`Customer Pick-up`** (`/dashboard/customer-pick-up`).
+- **Second Check required:** Every `Customer Pick-up` order must pass **Picker → Second Check (`Photo`)** first (`Checked → Customer Pick-up` on `/dashboard/verify`, or from `Photo`, `Packed`, `For Shipping`, `Order Detail`, or `Orders`). Picker and checker still cannot be the same person. Orders already carrying an SPX/courier waybill cannot switch to `Customer Pick-up` until the courier booking is cleared.
+- **Covers Walk-in & Lalamove/Grab + Expected Pick-up Date:** Staff pick the mode (`walk_in` or `lalamove_grab`), set `pickup_expected_date` (default today, with 1-tap Today/Tomorrow), and optionally add pick-up notes.
+- **Stock & Priority List:** Entering `Customer Pick-up` keeps pieces committed off `shelf_stock` (just like `Packed`), clears the order from the Priority List and Procurement Need-to-Buy, auto-releases active ship holds, and auto-completes prior open fulfillment tasks. Cancelling from `Customer Pick-up` returns pieces to `shelf_stock` and creates the put-back task.
+- **Release → `Completed` with Payment Gate:** Tapping **Mark Picked Up** runs `evaluateDispatchPaymentGate`: Walk-in orders require full payment (Cash via Cash Box or GCash/Bank) unless overridden by Owner/Admin; Lalamove/Grab orders allow rider COD/COP confirmation or Owner/Admin override. Online payments logged while in `Customer Pick-up` do not auto-complete the order before physical handoff.
+- **Overdue Reminders:** Daily cron (`remindOverdueCustomerPickups` in `/api/cron/recount-reminder`) creates one `customer_pickup_overdue` task for the customer's assigned Sales Agent (fallback: order's sales rep → Owners) once `pickup_expected_date < today` (PHT), stamped via `pickup_reminded_on` so it only alerts once per day and auto-closes when rescheduled, moved back, or picked up.

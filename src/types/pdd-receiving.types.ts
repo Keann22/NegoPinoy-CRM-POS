@@ -108,6 +108,19 @@ export interface UnboxParcelItem {
   reservedFor: { orderNumber: string; customerName: string } | null;
 }
 
+export interface UnboxSampleInfo {
+  reviewId: string;
+  platform: OnlinePlatform;
+  title: string;
+  spec: string | null;
+  thumbUrl: string | null;
+  qty: number;
+  statusText: string | null;
+  platformOrderNo: string | null;
+  unitPriceCny: number | null;
+  unitPricePhp: number | null;
+}
+
 export interface UnboxParcel {
   id: string;
   poId: string | null;
@@ -121,6 +134,7 @@ export interface UnboxParcel {
   scannedAt: string | null;
   isExtraUnlinked?: boolean;
   extraNotes?: string | null;
+  sampleInfo?: UnboxSampleInfo | null;
   items: UnboxParcelItem[];
 }
 
@@ -131,6 +145,9 @@ export interface InnerBoxScanResult {
   chinaTrackingNo: string;
   /** What the camera read, when it was matched to a slightly different known box #. */
   matchedFrom?: string | null;
+  isSample?: boolean;
+  sampleTitle?: string | null;
+  unencodedMatch?: (UnboxSampleInfo & { chinaTrackingNo: string }) | null;
 }
 
 export interface UnboxManifest {
@@ -375,13 +392,16 @@ export interface PddPriceReviewRow {
   productImageUrl: string | null;
   currentCrmPricePhp: number | null;
   kind: 'price_diff' | 'unmatched_product' | 'missing_order';
-  status: 'pending' | 'applied' | 'matched' | 'dismissed';
+  status: 'pending' | 'applied' | 'matched' | 'dismissed' | 'sample';
   chinaTrackingNos?: string[];
   phTrackingNos?: string[];
   statusText?: string | null;
   orderPlacedAt?: string | null;
   createdAt: string;
   candidates?: PddPriceCandidate[];
+  sampleParcelStatus?: InboundParcelStatus | null;
+  sampleScannedAt?: string | null;
+  sampleBagPhTrackingNo?: string | null;
 }
 
 export interface PddPriceReviewOverview {
@@ -390,4 +410,5 @@ export interface PddPriceReviewOverview {
   priceDiffs: PddPriceReviewRow[];
   unmatchedProducts: PddPriceReviewRow[];
   missingOrders: PddPriceReviewRow[];
+  sampleOrders: PddPriceReviewRow[];
 }

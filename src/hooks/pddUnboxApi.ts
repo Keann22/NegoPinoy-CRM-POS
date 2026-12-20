@@ -1,4 +1,10 @@
-import type { UnboxBindablePo, UnboxLikelyOrder, UnboxOpenPoMatch, UnboxSearchProduct } from '@/types';
+import type {
+  UnboxBindablePo,
+  UnboxLikelyOrder,
+  UnboxOpenPoMatch,
+  UnboxSampleInfo,
+  UnboxSearchProduct,
+} from '@/types';
 
 async function postUnboxAction<T>(body: Record<string, unknown>, fallbackMsg: string): Promise<T> {
   const res = await fetch('/api/inventory/pdd/unbox', {
@@ -147,6 +153,25 @@ export async function scanOuterStickerApi(packageId: string, imageBase64: string
   return postUnboxAction<OuterStickerScanResult>(
     { action: 'scan_outer_sticker', packageId, imageBase64 },
     'Failed to read outer bag sticker'
+  );
+}
+
+export async function attachSampleInBagApi(input: {
+  packageId: string;
+  reviewId: string;
+  chinaTrackingNo?: string | null;
+}) {
+  return postUnboxAction<{
+    parcelId: string;
+    chinaTrackingNo: string | null;
+    sampleInfo: UnboxSampleInfo;
+  }>({ action: 'attach_sample_in_bag', ...input }, 'Failed to add live test sample to bag');
+}
+
+export async function markSampleCheckedApi(parcelId: string) {
+  return postUnboxAction<{ parcelId: string; status: 'unboxed' }>(
+    { action: 'mark_sample_checked', parcelId },
+    'Failed to mark sample checked'
   );
 }
 
