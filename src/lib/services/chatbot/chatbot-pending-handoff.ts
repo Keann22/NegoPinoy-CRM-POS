@@ -139,6 +139,14 @@ export function extractPendingQuestionLabels(params: {
       const matched = unique.filter((q) => meaningfulTokens(q).some((t) => reasonTokens.has(t)));
       if (matched.length > 0) return matched.slice(0, 3);
     }
+    if (/price|catalog|₱|product|variant|stock|quote/i.test(params.escalationReason || '')) {
+      const priceOrProduct = unique.filter(
+        (q) =>
+          !/\b(where\s+are\s+you|located|location|office\s+hours)\b/i.test(q) &&
+          /\b(magkano|mag\s*kano|hm|how\s+much|price|presyo|pila|kawali|kawale|kawa|wok|set|size|sizes|stock|available|item|product)\b/i.test(q)
+      );
+      if (priceOrProduct.length > 0) return priceOrProduct.slice(0, 2);
+    }
     const specOrUnknown = unique.filter((q) =>
       /\b(sukat|size|height|taas|kapal|thick|diameter|lapad|steel|grade|watt|photo|picture|larawan|video|custom|wholesale)\b/i.test(q)
     );

@@ -558,4 +558,22 @@ const checkerPromptNotQualified = buildCheckerPrompt({
 });
 assert.equal(checkerPromptNotQualified.includes('Repeat installment: NOT yet qualified (no fully paid 1st installment)'), true);
 
+// 14. Expanded store policy facts, official Maya/BDO/BPI accounts, and "kawale" typo synonym
+assert.equal(policyFacts.includes('Columbian International Tower (Unit 3C), Santol St., Sampaloc, Manila'), true);
+assert.equal(policyFacts.includes('012900000463'), true);
+assert.equal(policyFacts.includes('3905842246'), true);
+assert.equal(policyFacts.includes('0923 290 2128 (Danna Ornos ONLY)'), true);
+
+const paymentAccountsOk = runChatbotAnswerRules({
+  draftReply:
+    'Tumatanggap po kami ng GCash (0917 186 9554 / 0923 290 2128), Maya (0923 290 2128 Danna Ornos), BDO (012900000463), at BPI (3905842246).',
+  matchedProducts: [],
+  matchedFaqs: [],
+  customerMessagesText: 'Ano po mode of payment ninyo?',
+});
+assert.equal(paymentAccountsOk.problems.length, 0);
+
+const kawaleKeywords = extractSearchKeywords('mag kano ang pinakamalaking kawale maam');
+assert.equal(kawaleKeywords.some((k) => k.namePatterns.some((pat) => pat.includes('wok') || pat.includes('kawali'))), true);
+
 console.log('CHATBOT_ANSWER_RULES_TESTS_PASSED');

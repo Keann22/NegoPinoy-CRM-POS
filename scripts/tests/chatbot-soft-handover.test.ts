@@ -595,6 +595,19 @@ async function run() {
     assert.equal(FORBIDDEN_RE.test(line), false, `Forbidden wording found in: ${line}`);
   }
 
+  // 6e. Price/catalog hold on a multi-line burst prefers the product/price question over "Where are you located?"
+  const vickyLabels = extractPendingQuestionLabels({
+    customerQuestions: [
+      'Where are you located?',
+      'Can you check the price of a product?',
+      'mag kano ang pinakamalaking kawale maam',
+    ],
+    escalationReason: 'Answer checker: Draft quotes ₱2,305 not found in matched catalog/FAQs.',
+    customerText: 'Where are you located?\nCan you check the price of a product?\nmag kano ang pinakamalaking kawale maam',
+  });
+  assert.equal(vickyLabels.includes('Where are you located'), false);
+  assert.equal(vickyLabels.some((l) => /kawale/i.test(l)), true);
+
   console.log('CHATBOT_SOFT_HANDOVER_TESTS_PASSED');
 }
 

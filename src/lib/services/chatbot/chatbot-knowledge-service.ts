@@ -1,6 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { GoldKnowledgeItem, MatchedFaqItem, PendingFaqItem } from '@/types';
 import { normalizeVector, toPgVector } from '@/lib/services/product-image-embedding-service';
+import { CORE_STORE_FAQS, scoreFaqKeywordMatch } from './chatbot-core-faqs';
+
+export { CORE_STORE_FAQS };
 
 export class ChatbotError extends Error {
   status: number;
@@ -86,32 +89,25 @@ export async function searchVerifiedFaqs(
     console.warn('[ChatbotKnowledge] Vector search skipped:', err);
   }
 
-  // Keyword fallback across verified FAQs (covers NULL embeddings or low-threshold queries).
-  const words = queryText
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .split(/\s+/)
-    .filter((w) => w.length >= 3)
-    .slice(0, 6);
-
+  // Keyword & intent fallback across verified FAQs (covers NULL embeddings or low-threshold queries).
   const { data: allVerified } = await supabase
     .from('gold_standard_knowledge')
     .select('id, question, answer')
     .eq('is_verified', true)
-    .limit(100);
+    .limit(150);
 
   for (const row of allVerified || []) {
     const id = String(row.id);
-    if (byId.has(id)) continue;
-    const hay = `${row.question || ''} ${row.answer || ''}`.toLowerCase();
-    const hits = words.filter((w) => hay.includes(w)).length;
-    if (hits >= 1) {
-      byId.set(id, {
-        id,
-        question: String(row.question || ''),
-        answer: String(row.answer || ''),
-        similarity: Math.min(0.89, 0.55 + hits * 0.1),
-      });
+    const question = String(row.question || '');
+    const answer = String(row.answer || '');
+    const score = scoreFaqKeywordMatch(queryText, { question, answer });
+    if (score < 0.58) continue;
+
+    const existing = byId.get(id);
+    if (existing) {
+      existing.similarity = Math.max(existing.similarity, score);
+    } else {
+      byId.set(id, { id, question, answer, similarity: score });
     }
   }
 
@@ -212,57 +208,6 @@ export async function deleteVerifiedFaq(supabase: SupabaseClient, id: string): P
   const { error } = await supabase.from('gold_standard_knowledge').delete().eq('id', id);
   if (error) throw error;
 }
-
-export const CORE_STORE_FAQS: Array<{ question: string; answer: string }> = [
-  {
-    question: 'Ano po ang official GCash numbers ninyo?',
-    answer: 'Ito lang po ang official GCash accounts ng Negosyanteng Pinoy: 0917 186 9554 (Keneth Ornos) at 0923 290 2128 (Danna Ornos). Huwag po magsend sa ibang number, at pakisend po ng screenshot ng receipt pagkatapos magbayad para ma-verify agad.',
-  },
-  {
-    question: 'Paano po ang Lay-away o Hulugan?',
-    answer: 'Sa Lay-away po, 20% down payment lang ang kailangan para ma-reserve ang item. Pagkatapos, kayo na po ang bahala kung kailan at magkano ang huhulugan, walang interes — ipapadala po namin ang items kapag fully paid na. Paalala po: no cancellation at non-refundable ang lay-away.',
-  },
-  {
-    question: 'Pwede po ba ang Cash on Delivery (COD) at gaano katagal ang delivery?',
-    answer: 'Opo, pwede ang COD nationwide via SPX Express! Metro Manila delivery ay usually 2-3 days, at Provincial ay 4-7 days. Paalala lang po na may "No Open Parcel" policy ang courier bago magbayad.',
-  },
-  {
-    question: 'Paano po ang Bus Shipping at sino ang nagbabayad ng shipping fee?',
-    answer: 'Para sa malalaking orders o rush provincial delivery, pwede po ang Bus Shipping (Victory Liner, Five Star, Partas, Florida, etc.). Kailangan po ay bayad muna ang items bago ipadala dahil walang COD sa bus, at ang actual terminal shipping fee ay ise-send namin sa inyo pagkabook.',
-  },
-  {
-    question: 'Ano ang requirements kung mag-aapply ng Installment?',
-    answer: 'Para sa Installment plan, kailangan lang po i-fill out ang form (Complete Name, Contact Number, Complete Address, FB Account, Birthday, Gmail, plus 2 Character References) at magsend ng photo ng valid ID.',
-  },
-  // 2026-12-01, from sales' standard replies in the answer library (shipping fee 256x, warranty).
-  {
-    question: 'Magkano ang shipping fee?',
-    answer: 'System generated po ang shipping fee ng courier, kaya makikita po ang exact amount pagka-book ng order ninyo (depende sa location at laki ng item). COD nationwide po, at sa rider na po babayaran ang shipping fee pagdating ng order.',
-  },
-  {
-    question: 'May warranty po ba ang mga items?',
-    answer: 'Opo, may 7 days replacement warranty po. Kung may sira o depekto pagdating, kunan lang po ng photo o video at i-message agad sa amin para maayos po namin.',
-  },
-  // Owner approved 2026-11-30; repeat-installment cash-price rule confirmed 2026-12-19.
-  {
-    question: 'Paano po ang Installment? Magkano ang down payment at ilang buwan?',
-    answer: 'Sa Installment po, makukuha niyo agad ang item. Sa 1st installment, may sariling installment price po ang bawat item (medyo mas mataas sa cash price). Kapag naka-avail at fully paid na po ang inyong unang installment, sa 2nd o susunod ninyong installment ay cash price na po (0% interest / walang tubo — hindi pa po kabilang ang dating COD o Lay-away order). Lahat po ng installment (1st man o 2nd+) ay may half (50%) down payment via COD pagdating ng items, at ang natitirang balance ay huhulugan monthly sa loob ng 3 buwan via GCash. Halimbawa (1st installment): installment price ₱6,500 → ₱3,250 down payment (COD), tapos mga ₱1,085 kada buwan for 3 months. Kailangan lang po munang ipasa ang installment requirements (complete details, 2 character references, valid ID).',
-  },
-  {
-    question: 'Sa susunod o 2nd installment po ba, walang interest na at same na sa cash price? Lahat po ba ng installment may down payment?',
-    answer: 'Opo! Sa unang installment lang po may maliit na interest (installment price). Kapag naka-avail at fully paid na po ang inyong unang installment, sa susunod (2nd+) ninyong installment ay cash price na po (0% interest / walang tubo). Paalala lang po na hindi pa kabilang ang dating COD o Lay-away order — kailangan pong matapos muna ang unang installment. At opo, lahat po ng installment (1st man o 2nd+) ay may 50% down payment (COD pagdating ng parcel), tapos ang natitirang kalahati ay huhulugan monthly sa loob ng 3 buwan via GCash.',
-  },
-  // From the staff's own order-confirmation message (2026-11-30): May test FAQs said
-  // "pwede buksan bago bayaran", which is wrong.
-  {
-    question: 'Pwede po bang buksan muna ang parcel bago magbayad?',
-    answer: 'Pasensya na po, hindi po pwede: "Strictly No Payment, No Unboxing" po ang policy ng courier, kaya bayaran muna po ang rider bago buksan. Kung may sira o kulang pagbukas, kunan po ng photo o video at i-message agad sa amin para maayos po namin.',
-  },
-  {
-    question: 'Anong oras po ang office hours ninyo?',
-    answer: 'Monday to Saturday po ang office hours namin, 8am-5pm. Pwede po kayong mag-message anytime; sasagutin po namin pagbalik ng office hours.',
-  },
-];
 
 export async function seedDefaultStoreFaqs(supabase: SupabaseClient): Promise<{ inserted: number; updatedEmbeddings: number }> {
   const { data: existing } = await supabase.from('gold_standard_knowledge').select('id, question, answer, embedding');

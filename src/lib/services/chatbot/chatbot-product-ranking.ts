@@ -69,6 +69,8 @@ const SYNONYMS: Record<string, string[]> = {
   kaldero: ['kaldero', 'casserole', 'cookware', 'pot'],
   kaserola: ['kaserola', 'casserole', 'cookware', 'vichelena'],
   kawali: ['kawali', 'wok', 'frying pan'],
+  kawale: ['kawali', 'wok', 'frying pan'],
+  kawaleng: ['kawali', 'wok', 'frying pan'],
   kawaling: ['kawali', 'wok', 'frying pan'],
   bigas: ['rice'],
   takure: ['kettle', 'takure'],
