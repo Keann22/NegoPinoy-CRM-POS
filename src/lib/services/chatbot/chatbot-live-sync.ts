@@ -13,6 +13,7 @@ import { prunePendingForOpenCard } from './chatbot-tier2-safety';
 import {
   classifyMetaThread,
   computeActiveHumanPause,
+  isAutoHumanReplyPauseReason,
   isMetaHandoffMessage,
   isMetaSystemOrNoise,
   isStickerImageUrl,
@@ -329,7 +330,9 @@ export async function prepareThreadWithLiveSync(
 
   const isManualPaused = Boolean(
     existingSess?.bot_paused ||
-      (sessionPausedUntil && new Date(String(sessionPausedUntil)).getTime() > Date.now())
+      (!isAutoHumanReplyPauseReason(manualResumeReason) &&
+        sessionPausedUntil &&
+        new Date(String(sessionPausedUntil)).getTime() > Date.now())
   );
   const effectiveHumanPauseActive = state.handBack.action === 'take_back' ? false : state.humanPause.active;
   const passesMetaGate =

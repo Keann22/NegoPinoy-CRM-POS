@@ -61,6 +61,9 @@ const META_NOISE_PATTERNS = [
   // Automated follow-up and a holiday broadcast (found 2026-12-01 in the answer library).
   /^hi [^,\n]{0,80},\s*meron po ba kayong additional questions?\??$/i,
   /click "get updates"/i,
+  // Automated Page welcome greetings (Business Suite), saved as 'agent' but not sales:
+  /^hi,\s+magandang buhay!\s+salamat po sa pagmessage\b/i,
+  /^hi [^!\n]{0,80}!\s+mabuhay!\s+thank you for your interest\b/i,
 ];
 
 const TRIVIAL_ACK_RE = /^(get started|ok|okay|oki|cge|sige|sge|ty|tysm|tnx|thanks|thank you|salamat|noted|copy|po|opo|kk|👍|🙏|❤️|😊|👌|\.+|!+|\[sent a sticker\]|\[thumbs up\])$/i;
@@ -282,10 +285,18 @@ export function parseManualResumeAtMs(reason: string | null | undefined): number
   return Number.isFinite(ms) ? ms : null;
 }
 
+export const HUMAN_REPLY_COOLDOWN_MINUTES = 30;
+
+export function isAutoHumanReplyPauseReason(reason: string | null | undefined): boolean {
+  return typeof reason === 'string' && reason.trim() === 'Human agent replied';
+}
+
 /**
- * Determines if a `human_taken_over` thread is still within its `humanPauseHours` window,
+ * Determines if a `human_taken_over` thread is still within its cooldown window,
  * anchored to the last human reply/takeover timestamp (not sliding on customer messages)
- * and respecting any manual Resume timestamp.
+ * and respecting any manual Resume timestamp. Routine human replies cool down in 30 min
+ * (Bot-First / Human Tier-2); `humanPauseHours` applies only when an agent explicitly
+ * taps "I'll keep this chat".
  */
 export function computeActiveHumanPause(params: {
   cls: Pick<MetaThreadClassification, 'state' | 'latestHumanReplyAt' | 'latestHumanTakeoverAt'>;
@@ -319,7 +330,12 @@ export function computeActiveHumanPause(params: {
     return { active: false, pauseUntilIso: null, lastHumanAtIso };
   }
 
-  const pauseMs = Math.max(1, params.humanPauseHours) * 3_600_000;
+  const agentKeeps =
+    typeof params.manualResumeReason === 'string' &&
+    params.manualResumeReason.trim().startsWith('Agent keeps chat');
+  const pauseMs = agentKeeps
+    ? Math.max(1, params.humanPauseHours) * 3_600_000
+    : Math.min(Math.max(1, params.humanPauseHours) * 3_600_000, HUMAN_REPLY_COOLDOWN_MINUTES * 60_000);
   const pauseUntilMs = lastHumanMs + pauseMs;
   const now = params.nowMs ?? Date.now();
   if (pauseUntilMs > now) {

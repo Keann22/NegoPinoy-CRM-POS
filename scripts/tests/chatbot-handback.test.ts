@@ -16,7 +16,12 @@ import {
   logIdsToMarkWhilePaused,
   shouldAutoResumeAfterSensitiveCard,
 } from '@/lib/services/chatbot/chatbot-handback';
-import { classifyMetaThread, computeActiveHumanPause, parseManualResumeAtMs } from '@/lib/services/chatbot/meta-thread-state';
+import {
+  classifyMetaThread,
+  computeActiveHumanPause,
+  isMetaSystemOrNoise,
+  parseManualResumeAtMs,
+} from '@/lib/services/chatbot/meta-thread-state';
 
 const base = Date.parse('2026-12-17T02:00:00.000Z'); // 10:00 AM PHT
 const at = (min: number) => new Date(base + min * 60_000).toISOString();
@@ -36,9 +41,24 @@ const cls = classifyMetaThread(logs);
 assert.equal(cls.state, 'human_taken_over');
 assert.equal(cls.latestHumanReplyAt, at(10));
 assert.ok(cls.transferAt);
-const pause = computeActiveHumanPause({ cls, humanPauseHours: 12, nowMs: base + 40 * 60_000 });
+const pause = computeActiveHumanPause({ cls, humanPauseHours: 12, nowMs: base + 25 * 60_000 });
 assert.equal(pause.active, true);
 assert.equal(pause.lastHumanAtIso, at(10));
+assert.equal(
+  computeActiveHumanPause({ cls, humanPauseHours: 12, nowMs: base + 41 * 60_000 }).active,
+  false,
+  'routine human reply cools down after 30 min (no 12h lockout)'
+);
+assert.equal(
+  computeActiveHumanPause({
+    cls,
+    humanPauseHours: 12,
+    manualResumeReason: formatAgentKeepsReason('Joan'),
+    nowMs: base + 4 * 3_600_000,
+  }).active,
+  true,
+  'explicit Agent keeps chat honors humanPauseHours'
+);
 
 // 2. The customer has waited since their first message after the agent's reply (not the newest one).
 assert.equal(firstCustomerMessageAfter(cls.cleanTranscript, at(10)), at(20));
@@ -78,7 +98,7 @@ assert.equal(parseManualResumeAtMs(takenBack), Date.parse(at(50)));
 assert.equal(parseManualResumeAtMs('Manually resumed at 2026-12-17T02:00:00.000Z by Keneth'), base);
 assert.equal(parseManualResumeAtMs('Human agent replied'), null);
 assert.equal(
-  computeActiveHumanPause({ cls, humanPauseHours: 12, manualResumeReason: handed, nowMs: base + 40 * 60_000 }).active,
+  computeActiveHumanPause({ cls, humanPauseHours: 12, manualResumeReason: handed, nowMs: base + 25 * 60_000 }).active,
   false
 );
 assert.equal(
@@ -86,7 +106,7 @@ assert.equal(
     cls,
     humanPauseHours: 12,
     manualResumeReason: formatHandBackReason('agent', at(5), 'Joan'),
-    nowMs: base + 40 * 60_000,
+    nowMs: base + 25 * 60_000,
   }).active,
   true,
   'an agent message after the hand-back pauses the bot again'
@@ -264,5 +284,21 @@ const clsStaleMetaAi = classifyMetaThread([
 assert.equal(clsStaleMetaAi.state, 'human_taken_over');
 assert.equal(clsStaleMetaAi.latestHumanReplyAt, at(25 * 60 + 2));
 assert.equal(computeActiveHumanPause({ cls: clsStaleMetaAi, humanPauseHours: 12, nowMs: base + (25 * 60 + 10) * 60_000 }).active, true);
+
+// 10. Automated Page welcome greetings never register as human replies or pause the bot.
+const welcomeGreetings = [
+  'Hi, \n\nMagandang Buhay!\n\nSalamat po sa pagmessage. Dito po sa Negosyanteng Pinoy, kami po ay nag-ooffer ng ibat-ibang products.',
+  'Hi Sky! \n\nMabuhay! Thank you for your interest in our 2-in-1 Stainless Steamer & Casserole!',
+];
+for (const greeting of welcomeGreetings) {
+  assert.equal(isMetaSystemOrNoise(greeting), true);
+  const clsGreeting = classifyMetaThread([
+    { id: 'g1', sender_type: 'customer', message_text: 'Magkano po?', created_at: at(0) },
+    { id: 'g2', sender_type: 'agent', message_text: greeting, created_at: at(1) },
+  ]);
+  assert.equal(clsGreeting.state, 'idle');
+  assert.equal(clsGreeting.latestHumanReplyAt, null);
+  assert.equal(computeActiveHumanPause({ cls: clsGreeting, humanPauseHours: 12, nowMs: base + 5 * 60_000 }).active, false);
+}
 
 console.log('CHATBOT_HANDBACK_TESTS_PASSED');

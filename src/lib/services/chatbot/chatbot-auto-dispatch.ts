@@ -4,6 +4,7 @@ import { sendMessengerReply } from './messenger-send-service';
 import { isAgentKeepsReason } from './chatbot-handback';
 import { syncThreadMessagesLive } from './chatbot-live-sync';
 import {
+  isAutoHumanReplyPauseReason,
   isHumanTakeoverMessage,
   isMetaHandoffMessage,
   isMetaSystemOrNoise,
@@ -23,12 +24,12 @@ export async function persistHumanTakeoverPause(
 ): Promise<void> {
   const existingPauseMs = params.existingPausedUntil ? Date.parse(String(params.existingPausedUntil)) : NaN;
   const targetPauseMs = Date.parse(params.targetPauseIso);
-  const effectivePauseIso =
-    Number.isFinite(existingPauseMs) && existingPauseMs > targetPauseMs
-      ? new Date(existingPauseMs).toISOString()
-      : params.targetPauseIso;
   // "I'll keep this chat" must survive the agent's next messages, or the 30-minute take-back would fire.
   const keepsChat = isAgentKeepsReason(params.existingPausedReason);
+  const effectivePauseIso =
+    keepsChat && Number.isFinite(existingPauseMs) && existingPauseMs > targetPauseMs
+      ? new Date(existingPauseMs).toISOString()
+      : params.targetPauseIso;
   await supabase.from('chatbot_sessions').upsert({
     psid: params.psid,
     meta_thread_state: params.metaThreadState,
@@ -99,14 +100,16 @@ export async function hasHumanInterventionDuringGeneration(
 ): Promise<boolean> {
   const { data: sess } = await supabase
     .from('chatbot_sessions')
-    .select('bot_paused, paused_until')
+    .select('bot_paused, paused_until, paused_reason')
     .eq('psid', psid)
     .maybeSingle();
 
-  if (
-    sess?.bot_paused ||
-    (sess?.paused_until && new Date(String(sess.paused_until)).getTime() > Date.now())
-  ) {
+  const existingPausedReason = typeof sess?.paused_reason === 'string' ? sess.paused_reason : null;
+  const explicitPausedUntil =
+    !isAutoHumanReplyPauseReason(existingPausedReason) &&
+    sess?.paused_until &&
+    new Date(String(sess.paused_until)).getTime() > Date.now();
+  if (sess?.bot_paused || explicitPausedUntil) {
     return true;
   }
 

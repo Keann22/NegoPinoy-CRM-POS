@@ -676,43 +676,63 @@ async function run() {
   ];
   const clsRecent = classifyMetaThread(recentLogs);
   assert.equal(clsRecent.state, 'human_taken_over');
-  const expectedPauseUntil = new Date(baseMs + 4 * 3_600_000).toISOString();
+  const expectedCooldownUntil = new Date(baseMs + 30 * 60_000).toISOString();
+  const expectedKeepUntil = new Date(baseMs + 4 * 3_600_000).toISOString();
 
-  // 8a. 1h after human reply with 4h pause -> active, anchored to humanReplyAt + 4h
-  const pauseAt1h = computeActiveHumanPause({
+  // 8a. 10m and 25m after routine human reply -> active, anchored to humanReplyAt + 30m
+  const pauseAt10m = computeActiveHumanPause({
     cls: clsRecent,
     humanPauseHours: 4,
-    nowMs: baseMs + 1 * 3_600_000,
+    nowMs: baseMs + 10 * 60_000,
   });
-  assert.equal(pauseAt1h.active, true);
-  assert.equal(pauseAt1h.pauseUntilIso, expectedPauseUntil);
+  assert.equal(pauseAt10m.active, true);
+  assert.equal(pauseAt10m.pauseUntilIso, expectedCooldownUntil);
 
-  // 8b. 2h later -> still exact same pauseUntilIso (never slides forward on customer messages)
-  const pauseAt3h = computeActiveHumanPause({
+  const pauseAt25m = computeActiveHumanPause({
     cls: clsRecent,
     humanPauseHours: 4,
-    nowMs: baseMs + 3 * 3_600_000,
+    nowMs: baseMs + 25 * 60_000,
   });
-  assert.equal(pauseAt3h.active, true);
-  assert.equal(pauseAt3h.pauseUntilIso, expectedPauseUntil);
+  assert.equal(pauseAt25m.active, true);
+  assert.equal(pauseAt25m.pauseUntilIso, expectedCooldownUntil);
 
-  // 8c. 5h after human reply (or 13h with 12h pause) -> expired so returning customer wakes bot up
-  const pauseAt5h = computeActiveHumanPause({
-    cls: clsRecent,
-    humanPauseHours: 4,
-    nowMs: baseMs + 5 * 3_600_000,
-  });
-  assert.equal(pauseAt5h.active, false);
-  assert.equal(pauseAt5h.pauseUntilIso, null);
-
-  const pauseAt13h = computeActiveHumanPause({
+  // 8b. 31m after routine human reply -> expired (no 12h lockout)
+  const pauseAt31m = computeActiveHumanPause({
     cls: clsRecent,
     humanPauseHours: 12,
-    nowMs: baseMs + 13 * 3_600_000,
+    nowMs: baseMs + 31 * 60_000,
   });
-  assert.equal(pauseAt13h.active, false);
+  assert.equal(pauseAt31m.active, false);
+  assert.equal(pauseAt31m.pauseUntilIso, null);
 
-  // 8d. Meta system takeover with no agent text reply -> sets latestHumanTakeoverAt and expires after window
+  // 8c. Explicit "Agent keeps chat" honors humanPauseHours (1h/3h active, 5h expired)
+  const pauseKeep1h = computeActiveHumanPause({
+    cls: clsRecent,
+    humanPauseHours: 4,
+    manualResumeReason: 'Agent keeps chat: Joan',
+    nowMs: baseMs + 1 * 3_600_000,
+  });
+  assert.equal(pauseKeep1h.active, true);
+  assert.equal(pauseKeep1h.pauseUntilIso, expectedKeepUntil);
+
+  const pauseKeep3h = computeActiveHumanPause({
+    cls: clsRecent,
+    humanPauseHours: 4,
+    manualResumeReason: 'Agent keeps chat: Joan',
+    nowMs: baseMs + 3 * 3_600_000,
+  });
+  assert.equal(pauseKeep3h.active, true);
+  assert.equal(pauseKeep3h.pauseUntilIso, expectedKeepUntil);
+
+  const pauseKeep5h = computeActiveHumanPause({
+    cls: clsRecent,
+    humanPauseHours: 4,
+    manualResumeReason: 'Agent keeps chat: Joan',
+    nowMs: baseMs + 5 * 3_600_000,
+  });
+  assert.equal(pauseKeep5h.active, false);
+
+  // 8d. Meta system takeover with no agent text reply -> sets latestHumanTakeoverAt and cools down after 30m
   const metaTakeoverAt = new Date(baseMs).toISOString();
   const clsTakeover = classifyMetaThread([
     { id: 't1', sender_type: 'customer', message_text: '[System] You took over this chat from your AI agent.', created_at: metaTakeoverAt },
@@ -720,35 +740,35 @@ async function run() {
   assert.equal(clsTakeover.state, 'human_taken_over');
   assert.equal(clsTakeover.latestHumanTakeoverAt, metaTakeoverAt);
   assert.equal(
-    computeActiveHumanPause({ cls: clsTakeover, humanPauseHours: 4, nowMs: baseMs + 2 * 3_600_000 }).active,
+    computeActiveHumanPause({ cls: clsTakeover, humanPauseHours: 4, nowMs: baseMs + 15 * 60_000 }).active,
     true
   );
   assert.equal(
-    computeActiveHumanPause({ cls: clsTakeover, humanPauseHours: 4, nowMs: baseMs + 5 * 3_600_000 }).active,
+    computeActiveHumanPause({ cls: clsTakeover, humanPauseHours: 4, nowMs: baseMs + 35 * 60_000 }).active,
     false
   );
 
   // 8e. Manual Resume overrides earlier human reply; newer human reply after Resume pauses again
-  const resumeReason = formatManualResumeReason(new Date(baseMs + 30 * 60_000).toISOString(), 'Keneth');
+  const resumeReason = formatManualResumeReason(new Date(baseMs + 10 * 60_000).toISOString(), 'Keneth');
   assert.equal(
     computeActiveHumanPause({
       cls: clsRecent,
       humanPauseHours: 4,
       manualResumeReason: resumeReason,
-      nowMs: baseMs + 1 * 3_600_000,
+      nowMs: baseMs + 20 * 60_000,
     }).active,
     false
   );
   const clsNewHumanAfterResume = classifyMetaThread([
     ...recentLogs,
-    { id: 'a2', sender_type: 'agent', message_text: 'Follow up po', created_at: new Date(baseMs + 45 * 60_000).toISOString(), metadata: { sent_by_staff: 'Joan' } },
+    { id: 'a2', sender_type: 'agent', message_text: 'Follow up po', created_at: new Date(baseMs + 15 * 60_000).toISOString(), metadata: { sent_by_staff: 'Joan' } },
   ]);
   assert.equal(
     computeActiveHumanPause({
       cls: clsNewHumanAfterResume,
       humanPauseHours: 4,
       manualResumeReason: resumeReason,
-      nowMs: baseMs + 1 * 3_600_000,
+      nowMs: baseMs + 25 * 60_000,
     }).active,
     true
   );

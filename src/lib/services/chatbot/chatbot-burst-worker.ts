@@ -32,6 +32,7 @@ import {
 import {
   chatContextForSearchWithMeta,
   earlierTranscriptText,
+  isAutoHumanReplyPauseReason,
   pickRecentCustomerImageUrl,
 } from './meta-thread-state';
 
@@ -167,8 +168,12 @@ export async function scanTransferredInquiries(
       }
     }
 
+    const existingPausedReason = typeof existingSess?.paused_reason === 'string' ? existingSess.paused_reason : null;
     const isManualPaused = Boolean(
-      existingSess?.bot_paused || (sessPausedUntil && new Date(String(sessPausedUntil)).getTime() > Date.now())
+      existingSess?.bot_paused ||
+        (!isAutoHumanReplyPauseReason(existingPausedReason) &&
+          sessPausedUntil &&
+          new Date(String(sessPausedUntil)).getTime() > Date.now())
     );
     const bypassMeta = settings.onlyAfterMetaTransfer && !botMayAnswerThread(cls, humanPause.active) && !opts.targetPsid;
     const bypassHuman = !opts.bypassPause && (humanPause.active || isManualPaused);

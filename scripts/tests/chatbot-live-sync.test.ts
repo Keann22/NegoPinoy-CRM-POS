@@ -458,7 +458,7 @@ async function run() {
         sender_type: 'customer',
         message_text: '32cm po',
         created_at: custIso,
-        chatbot_processed_at: custIso,
+        chatbot_processed_at: null,
         metadata: { fb_mid: 'm_32cm' },
       },
     ];
