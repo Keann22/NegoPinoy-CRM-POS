@@ -189,8 +189,7 @@ Receipts:
       delivered" or a completed order counts (Delivered can't be undone and starts the
       Refund Guard clock). A cancel the buyer only requested isn't a cancellation.
     - A tracking page seen before the order list no longer leaves a blank "missed order".
-    - The extension sends the 200 orders seen most recently (it used to send the first 200
-      ever captured, so new orders stopped syncing once 200 were stored).
+    - The extension (v2.2.3) keeps the 600 most-recently-seen orders and 100 bags in storage and sends all dirty orders in 25-order batches and dirty bags in 50-bag batches (fixing the old 200-order cap). `Awaiting review` / `待评价` / `交易成功` / `Order completed` (outside China warehouse events) are recognized as `delivered`.
   - **The exchange rate is set in one place at a time:** the extension sends its rate only
     right after the owner types it in the popup, so it never undoes a rate changed on
     PDD Prices & Match (reload the extension to get this).

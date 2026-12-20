@@ -8,7 +8,7 @@
   const PH_WAYBILL_RE = /^(91\d{10}|98\d{10}|(11|75|78|82)\d{9,11}|(SPEPH|PH)[A-Z0-9]{8,})$/i;
   const CHINA_EXPRESS_RE = /^((JT|YT|SF|ZT|ST|YD|JD|EMS|DPK|JDVA)[A-Z0-9]{9,18}|98\d{11,12}|\d{14,15})$/i;
   const TRACKING_KEY_RE = /(track|waybill|shipping_id|express|logistics|mail_no|bill_no)/i;
-  const DELIVERED_RE = /(已签收|签收成功|已送达|delivered|signed|completed)/i;
+  const DELIVERED_RE = /(已签收|签收成功|已送达|交易成功|交易已完成|订单已完成|待评价|delivered|signed|completed|transaction successful|awaiting review)/i;
   const CANCELLED_RE = /(已退款|退款成功|交易关闭|已取消|已关闭|refunded|cancelled|order closed)/i;
 
   function parseCnyAmount(raw, isFen) {

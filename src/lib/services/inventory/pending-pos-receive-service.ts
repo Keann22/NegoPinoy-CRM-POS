@@ -147,6 +147,7 @@ export async function receiveSinglePoLine(
 
   // Conditional update: refuse if another screen/account modified status,
   // expected_qty, or received_qty since we read it.
+  // Note: DB trigger trg_purchase_order_items_sync_header keeps purchase_orders.status in sync.
   let markQuery = supabase
     .from('purchase_order_items')
     .update({ received_qty: newReceivedQty, status: newStatus })
