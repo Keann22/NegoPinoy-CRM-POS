@@ -321,7 +321,10 @@ async function run() {
   assert.equal(namesAProduct('Are these items induction compatible?'), false);
   assert.equal(namesAProduct('Do you offer cash on delivery?'), false);
   assert.equal(namesAProduct('Is this available in other colors?'), false);
+  assert.equal(namesAProduct('Can I make a purchase?'), false);
   assert.equal(namesAProduct('glue stick'), true);
+  assert.equal(extractSearchKeywords('kawaling', 6)[0]?.namePatterns.includes('%wok%'), true);
+  assert.equal(extractSearchKeywords('kaserola', 6)[0]?.namePatterns.includes('%vichelena%'), true);
 
   // 2. buildAdSearchQuery retains customer sizes + ad metadata and drops question filler.
   const adQuery = buildAdSearchQuery('10L magkano? How many pieces are included?', {

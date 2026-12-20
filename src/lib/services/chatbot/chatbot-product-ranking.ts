@@ -57,6 +57,7 @@ const STOP_WORDS = new Set([
   'where', 'located', 'location', 'nationwide',
   'connected', 'someone', 'back', 'shortly', 'help', 'our', 'they', 'them', 'their',
   'transferred', 'naikonekta', 'ikinonekta', 'kita', 'member', 'agent', 'sasagutin', 'ipapasa',
+  'make', 'purchase', 'purchasing',
 ]);
 
 /** Words customers type vs how the catalog names things (kaldero → casserole / cookware). */
@@ -66,7 +67,9 @@ const SYNONYMS: Record<string, string[]> = {
   kawa: ['wok', 'kawa'],
   pangkawa: ['wok', 'pangkawa', 'syanse', 'sandok'],
   kaldero: ['kaldero', 'casserole', 'cookware', 'pot'],
+  kaserola: ['kaserola', 'casserole', 'cookware', 'vichelena'],
   kawali: ['kawali', 'wok', 'frying pan'],
+  kawaling: ['kawali', 'wok', 'frying pan'],
   bigas: ['rice'],
   takure: ['kettle', 'takure'],
   kalan: ['stove', 'kalan'],
