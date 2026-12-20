@@ -56,6 +56,37 @@ export function computeRealtimeWaitPlan(quietWindowSeconds: number): RealtimeWai
   };
 }
 
+export interface MetaSyncBackstopPlan {
+  shouldSync: boolean;
+  convLimit: number;
+  reason: 'deep_gap' | 'periodic_sweep' | 'normal' | 'fresh';
+}
+
+/**
+ * Decides whether the 1-minute cron should run the Meta `sync_messages` backstop
+ * and how many recent conversations to pull (20 after a >=3m gap or every 5 min
+ * to catch threads that scrolled past 8 during bursts; 8 otherwise).
+ */
+export function computeMetaSyncBackstopPlan(params: {
+  latestLogMs: number;
+  lastAutoScanMs: number;
+  nowMs: number;
+}): MetaSyncBackstopPlan {
+  const latestGapMs = params.latestLogMs > 0 ? Math.max(0, params.nowMs - params.latestLogMs) : Infinity;
+  const scanGapMs = params.lastAutoScanMs > 0 ? Math.max(0, params.nowMs - params.lastAutoScanMs) : Infinity;
+  const isPeriodicSweep = Math.floor(params.nowMs / 60_000) % 5 === 0;
+  if (scanGapMs >= 3 * 60_000) {
+    return { shouldSync: true, convLimit: 20, reason: 'deep_gap' };
+  }
+  if (isPeriodicSweep) {
+    return { shouldSync: true, convLimit: 20, reason: 'periodic_sweep' };
+  }
+  if (latestGapMs >= 45_000) {
+    return { shouldSync: true, convLimit: 8, reason: 'normal' };
+  }
+  return { shouldSync: false, convLimit: 0, reason: 'fresh' };
+}
+
 /**
  * Pure guard: returns a skip reason when a real-time webhook trigger has already
  * been processed or superseded by a newer customer message in the same thread.

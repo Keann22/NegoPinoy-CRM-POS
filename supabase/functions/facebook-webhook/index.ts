@@ -303,7 +303,10 @@ Deno.serve(async (req: Request) => {
 
         if (body.action === "sync_messages") {
           try {
-            const syncResult = await syncRecentConversations(supabase, pageToken, body.psid);
+            const convLimit = typeof body.convLimit === "number" && Number.isFinite(body.convLimit)
+              ? body.convLimit
+              : undefined;
+            const syncResult = await syncRecentConversations(supabase, pageToken, body.psid, convLimit);
             return new Response(JSON.stringify({ success: true, ...syncResult }), {
               status: 200,
               headers: { ...corsHeaders, "Content-Type": "application/json" },

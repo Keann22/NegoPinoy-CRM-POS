@@ -236,14 +236,19 @@ export interface SyncedCustomerEvent {
 export async function syncRecentConversations(
   supabase: SupabaseClient,
   pageToken: string,
-  targetPsid?: string
+  targetPsid?: string,
+  convLimit?: number
 ) {
-  // Background sync is a backstop for the webhook: keep it small (8 chats x 6 messages,
+  // Background sync is a backstop for the webhook: keep it small (8-20 chats x 6 messages,
   // the sizes that worked before 2026-11-12). Asking for 15 x 50 with attachment fields
   // made every background sync fail. So no attachment fields here: photo-only messages
   // are fetched one at a time in processConversations.
   const msgLimit = targetPsid ? 100 : 6;
-  const userFilter = targetPsid ? `user_id=${encodeURIComponent(targetPsid)}&` : "limit=8&";
+  const effectiveConvLimit = Math.min(
+    25,
+    Math.max(1, Math.floor(Number.isFinite(convLimit) ? Number(convLimit) : 8))
+  );
+  const userFilter = targetPsid ? `user_id=${encodeURIComponent(targetPsid)}&` : `limit=${effectiveConvLimit}&`;
   const url = `https://graph.facebook.com/v19.0/me/conversations?${userFilter}fields=participants,messages.limit(${msgLimit}){message,from,created_time,id}&access_token=${encodeURIComponent(pageToken)}`;
   const res = await fetch(url);
   const data = await res.json();

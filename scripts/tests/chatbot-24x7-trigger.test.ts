@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  computeMetaSyncBackstopPlan,
   computeRealtimeWaitPlan,
   shouldSkipRealtimeTrigger,
 } from '../../src/lib/services/chatbot/chatbot-webhook-trigger';
@@ -142,4 +143,55 @@ test('scanAndAnalyzeBursts initializes startedAt before gradePendingChecksFromSa
   assert.ok(fnIdx >= 0 && startedIdx > fnIdx && gradeIdx > startedIdx);
 });
 
-console.log(`\n${passed}/11 tests passed.`);
+test('computeMetaSyncBackstopPlan scales convLimit on gaps and 5-minute sweeps', () => {
+  const nonSweepNow = 60_000 * 101; // minute 101 (not divisible by 5)
+  const sweepNow = 60_000 * 100; // minute 100 (divisible by 5)
+
+  const deepGap = computeMetaSyncBackstopPlan({
+    latestLogMs: nonSweepNow - 10_000,
+    lastAutoScanMs: nonSweepNow - 3 * 60_000,
+    nowMs: nonSweepNow,
+  });
+  assert.deepEqual(deepGap, { shouldSync: true, convLimit: 20, reason: 'deep_gap' });
+
+  const periodicSweep = computeMetaSyncBackstopPlan({
+    latestLogMs: sweepNow - 10_000,
+    lastAutoScanMs: sweepNow - 60_000,
+    nowMs: sweepNow,
+  });
+  assert.deepEqual(periodicSweep, { shouldSync: true, convLimit: 20, reason: 'periodic_sweep' });
+
+  const normal = computeMetaSyncBackstopPlan({
+    latestLogMs: nonSweepNow - 50_000,
+    lastAutoScanMs: nonSweepNow - 60_000,
+    nowMs: nonSweepNow,
+  });
+  assert.deepEqual(normal, { shouldSync: true, convLimit: 8, reason: 'normal' });
+
+  const fresh = computeMetaSyncBackstopPlan({
+    latestLogMs: nonSweepNow - 15_000,
+    lastAutoScanMs: nonSweepNow - 60_000,
+    nowMs: nonSweepNow,
+  });
+  assert.deepEqual(fresh, { shouldSync: false, convLimit: 0, reason: 'fresh' });
+});
+
+test('sync.ts accepts convLimit (clamped to 25) and chatbot-scan passes convLimit and checks error', () => {
+  const syncSrc = fs.readFileSync(
+    path.join(process.cwd(), 'supabase/functions/facebook-webhook/sync.ts'),
+    'utf8'
+  );
+  assert.match(syncSrc, /convLimit\?:\s*number/);
+  assert.match(syncSrc, /Math\.min\(\s*25,/);
+  assert.match(syncSrc, /limit=\$\{effectiveConvLimit\}/);
+
+  const routeSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/app/api/cron/chatbot-scan/route.ts'),
+    'utf8'
+  );
+  assert.match(routeSrc, /computeMetaSyncBackstopPlan/);
+  assert.match(routeSrc, /convLimit:\s*syncPlan\.convLimit/);
+  assert.match(routeSrc, /if\s*\(res\.error\)/);
+});
+
+console.log(`\n${passed}/13 tests passed.`);

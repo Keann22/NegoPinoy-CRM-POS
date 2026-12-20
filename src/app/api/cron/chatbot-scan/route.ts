@@ -8,7 +8,10 @@ import { loadChatbotSettingsAndRules } from '@/lib/services/chatbot/chatbot-sett
 import { syncRecentPancakeComments } from '@/lib/services/pancake/pancake-comment-sync-service';
 import { runThrottledHandoverWatchScan } from '@/lib/services/chatbot/handover-watch-service';
 import { runThrottledFollowupScan } from '@/lib/services/chatbot/chat-followup-service';
-import { runRealtimeChatbotTrigger } from '@/lib/services/chatbot/chatbot-webhook-trigger';
+import {
+  computeMetaSyncBackstopPlan,
+  runRealtimeChatbotTrigger,
+} from '@/lib/services/chatbot/chatbot-webhook-trigger';
 import { runThrottledAutoScan } from '@/lib/services/messenger-ai/messenger-copilot-service';
 
 export const dynamic = 'force-dynamic';
@@ -41,9 +44,15 @@ export async function GET(req: Request) {
 
     const deadlineMs = Date.now() + 42_000;
     let metaSynced = false;
+    let metaSyncError: string | undefined;
+    let syncPlan: ReturnType<typeof computeMetaSyncBackstopPlan> = {
+      shouldSync: false,
+      convLimit: 0,
+      reason: 'fresh',
+    };
 
-    // Backstop for Meta Handover Protocol: if no conversation_log arrived recently,
-    // pull recent threads via Graph API so withheld messages enter the queue within ~1 min.
+    // Backstop for Meta Handover Protocol: pull recent threads via Graph API so withheld
+    // messages enter the queue within ~1 min (and 20-thread sweeps cover bursts/gaps).
     try {
       const { data: latestLog } = await supabase
         .from('conversation_logs')
@@ -52,21 +61,51 @@ export async function GET(req: Request) {
         .limit(1)
         .maybeSingle();
       const latestMs = latestLog?.created_at ? Date.parse(String(latestLog.created_at)) : 0;
-      if (!latestMs || Date.now() - latestMs >= 45_000) {
+      const lastAutoScanMs = settings.lastAutoScanAt ? Date.parse(settings.lastAutoScanAt) : 0;
+      syncPlan = computeMetaSyncBackstopPlan({
+        latestLogMs: Number.isFinite(latestMs) ? latestMs : 0,
+        lastAutoScanMs: Number.isFinite(lastAutoScanMs) ? lastAutoScanMs : 0,
+        nowMs: Date.now(),
+      });
+      if (syncPlan.shouldSync) {
         let timer: ReturnType<typeof setTimeout> | undefined;
+        const invokePromise = supabase.functions
+          .invoke('facebook-webhook', {
+            body: { action: 'sync_messages', convLimit: syncPlan.convLimit },
+          })
+          .then((res) => {
+            if (res.error) {
+              const msg = res.error instanceof Error ? res.error.message : String(res.error);
+              console.warn('[CronChatbotScan] meta sync backstop error:', msg);
+              return { ok: false as const, error: msg };
+            }
+            return { ok: true as const };
+          })
+          .catch((err: unknown) => {
+            const msg = err instanceof Error ? err.message : String(err);
+            console.warn('[CronChatbotScan] meta sync backstop exception:', msg);
+            return { ok: false as const, error: msg };
+          });
+
         try {
-          await Promise.race([
-            supabase.functions.invoke('facebook-webhook', { body: { action: 'sync_messages' } }),
-            new Promise<void>((resolve) => {
-              timer = setTimeout(resolve, 7_000);
+          const outcome = await Promise.race([
+            invokePromise,
+            new Promise<{ ok: true; timedOut: true }>((resolve) => {
+              timer = setTimeout(() => resolve({ ok: true, timedOut: true }), 7_000);
             }),
           ]);
-          metaSynced = true;
+          if (outcome.ok) {
+            metaSynced = true;
+          } else {
+            metaSynced = false;
+            metaSyncError = outcome.error;
+          }
         } finally {
           if (timer) clearTimeout(timer);
         }
       }
     } catch (syncErr) {
+      metaSyncError = syncErr instanceof Error ? syncErr.message : String(syncErr);
       console.warn('[CronChatbotScan] meta sync backstop failed:', syncErr);
     }
 
@@ -148,6 +187,9 @@ export async function GET(req: Request) {
     return NextResponse.json({
       ...(chatbotResult ?? chatbotSkipped),
       metaSynced,
+      metaSyncReason: syncPlan.reason,
+      metaSyncConvLimit: syncPlan.convLimit,
+      ...(metaSyncError ? { metaSyncError } : {}),
       handoverWatchRan,
       followupRan,
       copilotRan,
