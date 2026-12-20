@@ -72,6 +72,8 @@ async function triggerVercelChatbotScan(
     if (!res.ok) {
       const body = await res.text().catch(() => "");
       console.warn(`Vercel chatbot-scan trigger returned ${res.status}: ${body.slice(0, 200)}`);
+    } else {
+      await res.body?.cancel().catch(() => undefined);
     }
   } catch (err) {
     console.warn(`Vercel chatbot-scan trigger failed for PSID ${psid}:`, err);
@@ -462,9 +464,12 @@ async function processWebhookBody(body: any) {
 
       try {
         console.log(`Handling message for PSID: ${psid}, isEcho: ${isEcho}, text: "${text}"`);
-        const insertedCustomerMsg = await handleMessage(psid, text, senderName, isEcho, imageUrl, fbMid);
-        if (insertedCustomerMsg) {
-          triggeredPsids.set(psid, { messageId: fbMid, createdAt: new Date().toISOString() });
+        const msgRes = await handleMessage(psid, text, senderName, isEcho, imageUrl, fbMid);
+        if (msgRes.shouldTrigger) {
+          triggeredPsids.set(psid, {
+            messageId: isEcho ? null : fbMid,
+            createdAt: msgRes.createdAt ?? new Date().toISOString(),
+          });
         }
         console.log(`Successfully processed message for PSID: ${psid}`);
       } catch (err) {
@@ -603,7 +608,8 @@ async function handleMessage(
   isEcho: boolean = false,
   imageUrl: string | null = null,
   fbMid: string | null = null
-): Promise<boolean> {
+): Promise<{ shouldTrigger: boolean; createdAt: string | null }> {
+  const noTrigger = { shouldTrigger: false, createdAt: null };
   if (fbMid) {
     const { data: existingMid } = await supabase
       .from("conversation_logs")
@@ -612,7 +618,7 @@ async function handleMessage(
       .limit(1);
     if (existingMid && existingMid.length > 0) {
       console.log(`Skipping duplicate fb_mid=${fbMid} for PSID ${psid}.`);
-      return false;
+      return noTrigger;
     }
   }
 
@@ -671,7 +677,7 @@ async function handleMessage(
     );
     if (hasNonFailedOtherSource) {
       console.log(`Skipping duplicate echo for CRM-sent reply to PSID ${psid}.`);
-      return false;
+      return noTrigger;
     }
 
     console.log(`Logging Admin/Agent reply to conversation_logs for PSID ${psid}...`);
@@ -680,19 +686,30 @@ async function handleMessage(
       ...(fbMid ? { fb_mid: fbMid } : {}),
       ...(imageUrl ? { image_url: imageUrl } : {}),
     };
-    const { error: echoInsErr } = await supabase.from("conversation_logs").insert([
-      {
-        customer_psid: psid,
-        customer_name: customerName ?? existingCust?.full_name ?? null,
-        message_text: messageText,
-        sender_type: "agent",
-        metadata: echoMetadata,
-      },
-    ]);
-    if (echoInsErr && echoInsErr.code !== "23505") {
+    const { data: echoInserted, error: echoInsErr } = await supabase
+      .from("conversation_logs")
+      .insert([
+        {
+          customer_psid: psid,
+          customer_name: customerName ?? existingCust?.full_name ?? null,
+          message_text: messageText,
+          sender_type: "agent",
+          metadata: echoMetadata,
+        },
+      ])
+      .select("created_at")
+      .single();
+    if (echoInsErr) {
+      if (echoInsErr.code === "23505") return noTrigger;
       throw echoInsErr;
     }
-    return false; // Stop processing further AI/CRM extraction for admin outgoing messages
+    const isMetaTransferEcho = /^(?:\[system\]\s*)?your ai agent transferred this chat to you\b/i.test(
+      messageText.trim()
+    );
+    if (isMetaTransferEcho) {
+      return { shouldTrigger: true, createdAt: echoInserted?.created_at ?? new Date().toISOString() };
+    }
+    return noTrigger; // Stop processing further AI/CRM extraction for admin outgoing messages
   }
 
   // Cross-source customer dedup when Pancake webhook already ingested this message
@@ -715,7 +732,7 @@ async function handleMessage(
     );
     if (hasPancakeOrOtherMid) {
       console.log(`Skipping cross-source duplicate customer message for PSID ${psid}.`);
-      return false;
+      return noTrigger;
     }
   }
 
@@ -727,17 +744,21 @@ async function handleMessage(
     ...(fbMid ? { fb_mid: fbMid } : {}),
     ...(imageUrl ? { image_url: imageUrl } : {}),
   };
-  const { error: custInsErr } = await supabase.from("conversation_logs").insert([
-    {
-      customer_psid: psid,
-      customer_name: resolvedName,
-      message_text: messageText,
-      sender_type: "customer",
-      metadata: custMetadata,
-    },
-  ]);
+  const { data: custInserted, error: custInsErr } = await supabase
+    .from("conversation_logs")
+    .insert([
+      {
+        customer_psid: psid,
+        customer_name: resolvedName,
+        message_text: messageText,
+        sender_type: "customer",
+        metadata: custMetadata,
+      },
+    ])
+    .select("created_at")
+    .single();
   if (custInsErr) {
-    if (custInsErr.code === "23505") return false;
+    if (custInsErr.code === "23505") return noTrigger;
     throw custInsErr;
   }
 
@@ -772,7 +793,7 @@ async function handleMessage(
   } catch (searchErr) {
     console.error(`Non-fatal product search error for PSID ${psid}:`, searchErr);
   }
-  return true;
+  return { shouldTrigger: true, createdAt: custInserted?.created_at ?? new Date().toISOString() };
 }
 
 async function extractAndUpdateCRM(psid: string, message: string) {

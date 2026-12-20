@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { verifyCronBearer } from '@/lib/auth/cron-auth';
 import { remindUnfinishedRecounts } from '@/lib/services/inventory/recount-request-service';
 import { getTelegramConfig } from '@/lib/services/inventory/inventory-guardian-telegram-service';
 import { wakeDueHeldReturns } from '@/lib/services/customer-returns/customer-return-hold';
@@ -22,10 +23,8 @@ const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env
  */
 export async function GET(req: Request) {
   try {
-    const secret = process.env.CRON_SECRET;
-    if (secret && req.headers.get('authorization') !== `Bearer ${secret}`) {
-      return NextResponse.json({ error: 'Not allowed' }, { status: 401 });
-    }
+    const authErr = verifyCronBearer(req);
+    if (authErr) return authErr;
     if (new URL(req.url).searchParams.get('check')) {
       const cfg = getTelegramConfig();
       const result = await remindUnfinishedRecounts(supabase, new Date(), true);

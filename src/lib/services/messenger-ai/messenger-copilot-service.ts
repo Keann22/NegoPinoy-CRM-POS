@@ -63,7 +63,7 @@ async function markLogsAnalyzed(supabase: SupabaseClient, ids: string[]) {
 
 export async function scanAndAnalyzeBursts(
   supabase: SupabaseClient,
-  opts: { maxBursts?: number; quietSeconds?: number; lookbackHours?: number } = {}
+  opts: { maxBursts?: number; quietSeconds?: number; lookbackHours?: number; timeBudgetMs?: number } = {}
 ): Promise<{ scannedBursts: number; trivialSkipped: number; actionsCreated: number; noActionCount: number; creditError?: string }> {
   await gradePendingChecksFromSales(supabase, 'Auto-Scan').catch(() => undefined);
 
@@ -87,7 +87,9 @@ export async function scanAndAnalyzeBursts(
   let noActionCount = 0;
   let creditError: string | undefined;
 
+  const startedAt = Date.now();
   for (const burst of readyBursts) {
+    if (opts.timeBudgetMs && Date.now() - startedAt > opts.timeBudgetMs) break;
     if (!(await claimBurstLogs(supabase, burst.logIds).catch(() => false))) continue;
     try {
       const ctx = await buildBurstContext(supabase, burst, catalog);
@@ -254,18 +256,12 @@ export async function scanAndAnalyzeBursts(
     }
   }
 
-  return {
-    scannedBursts: readyBursts.length,
-    trivialSkipped: trivialLogIds.length,
-    actionsCreated,
-    noActionCount,
-    creditError,
-  };
+  return { scannedBursts: readyBursts.length, trivialSkipped: trivialLogIds.length, actionsCreated, noActionCount, creditError };
 }
 
-export async function runThrottledAutoScan(supabase: SupabaseClient): Promise<boolean> {
+export async function runThrottledAutoScan(supabase: SupabaseClient, opts?: { timeBudgetMs?: number }): Promise<boolean> {
   return maybeAutoScanBursts(supabase, () =>
-    scanAndAnalyzeBursts(supabase, { maxBursts: 3, quietSeconds: 60, lookbackHours: COPILOT_LOOKBACK_HOURS })
+    scanAndAnalyzeBursts(supabase, { maxBursts: 3, quietSeconds: 60, lookbackHours: COPILOT_LOOKBACK_HOURS, timeBudgetMs: opts?.timeBudgetMs })
   );
 }
 

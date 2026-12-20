@@ -12,19 +12,58 @@ export interface SkipRealtimeTriggerArgs {
   triggerCreatedAt?: string | null;
 }
 
+export interface RealtimeWaitPlan {
+  skipReason: 'quiet_window_too_long' | null;
+  waitMs: number;
+  quietGraceSeconds: number;
+  scanTimeBudgetMs: number;
+  leaseWaitMs: number;
+}
+
+/**
+ * Pure timing helper for real-time webhook triggers so `waitMs / 1000 + quietGraceSeconds`
+ * always covers `quietWindowSeconds` (up to 45s) without starving the 60s function budget.
+ */
+export function computeRealtimeWaitPlan(quietWindowSeconds: number): RealtimeWaitPlan {
+  if (quietWindowSeconds > 45) {
+    return {
+      skipReason: 'quiet_window_too_long',
+      waitMs: 0,
+      quietGraceSeconds: 2,
+      scanTimeBudgetMs: 0,
+      leaseWaitMs: 0,
+    };
+  }
+  const effectiveQuiet = Math.max(0, Math.floor(Number.isFinite(quietWindowSeconds) ? quietWindowSeconds : 0));
+  if (effectiveQuiet === 0) {
+    return {
+      skipReason: null,
+      waitMs: 0,
+      quietGraceSeconds: 2,
+      scanTimeBudgetMs: 42_000,
+      leaseWaitMs: 35_000,
+    };
+  }
+  const waitSec = Math.min(effectiveQuiet, 30);
+  const waitMs = waitSec * 1000 + 500;
+  const quietGraceSeconds = Math.max(2, effectiveQuiet - waitSec + 2);
+  return {
+    skipReason: null,
+    waitMs,
+    quietGraceSeconds,
+    scanTimeBudgetMs: Math.max(8_000, 48_000 - waitMs),
+    leaseWaitMs: Math.max(4_000, 40_000 - waitMs),
+  };
+}
+
 /**
  * Pure guard: returns a skip reason when a real-time webhook trigger has already
  * been processed or superseded by a newer customer message in the same thread.
  */
 export function shouldSkipRealtimeTrigger(args: SkipRealtimeTriggerArgs): string | null {
   if (args.latestProcessedAt) return 'already_processed';
-  if (
-    args.triggerMessageId &&
-    typeof args.latestFbMid === 'string' &&
-    args.latestFbMid &&
-    args.latestFbMid !== args.triggerMessageId
-  ) {
-    return 'superseded_by_newer_mid';
+  if (args.triggerMessageId && typeof args.latestFbMid === 'string' && args.latestFbMid) {
+    return args.latestFbMid !== args.triggerMessageId ? 'superseded_by_newer_mid' : null;
   }
   if (args.triggerCreatedAt && args.latestCreatedAt) {
     const latestMs = new Date(args.latestCreatedAt).getTime();
@@ -50,21 +89,19 @@ export async function runRealtimeChatbotTrigger(
     source: 'pancake_webhook' | 'meta_webhook';
   }
 ): Promise<{ skipped?: string; ran?: boolean }> {
-  let waitMs = 0;
+  const triggerStartedAt = Date.now();
   try {
     const { settings } = await loadChatbotSettingsAndRules(supabase);
     if (!settings.shadowScanEnabled && !settings.autoSendEnabled) {
       return { skipped: 'disabled' };
     }
-    if (settings.quietWindowSeconds > 45) {
-      return { skipped: 'quiet_window_too_long' };
+    const plan = computeRealtimeWaitPlan(settings.quietWindowSeconds);
+    if (plan.skipReason) {
+      return { skipped: plan.skipReason };
     }
 
-    waitMs =
-      Math.min(Math.max(settings.quietWindowSeconds, 0), 25) * 1000 +
-      (settings.quietWindowSeconds > 0 ? 500 : 0);
-    if (waitMs > 0) {
-      await new Promise((r) => setTimeout(r, waitMs));
+    if (plan.waitMs > 0) {
+      await new Promise((r) => setTimeout(r, plan.waitMs));
     }
 
     const { data: latest } = await supabase
@@ -88,12 +125,7 @@ export async function runRealtimeChatbotTrigger(
       return { skipped: skipReason };
     }
 
-    const lease = await acquireScanLeaseWithWait(
-      supabase,
-      45,
-      Math.max(4_000, 35_000 - waitMs),
-      2_500
-    );
+    const lease = await acquireScanLeaseWithWait(supabase, 45, plan.leaseWaitMs, 2_500);
     if (!lease) {
       return { skipped: 'lease_busy' };
     }
@@ -113,23 +145,23 @@ export async function runRealtimeChatbotTrigger(
       await scanTransferredInquiries(supabase, {
         maxThreads: 4,
         maxCandidates: 20,
-        timeBudgetMs: Math.max(8_000, 45_000 - waitMs),
+        timeBudgetMs: plan.scanTimeBudgetMs,
         prioritizePsid: input.psid,
-        quietGraceSeconds: 2,
+        quietGraceSeconds: plan.quietGraceSeconds,
       });
-
-      await supabase
-        .from('chatbot_settings')
-        .update({ last_auto_scan_at: new Date().toISOString() })
-        .eq('id', 1);
 
       return { ran: true };
     } finally {
       await releaseScanLease(supabase, lease);
     }
   } finally {
-    await runThrottledAutoScan(supabase).catch((err) => {
-      console.error(`[${input.source}] Copilot auto-scan failed:`, err);
-    });
+    const remainingForCopilot = 52_000 - (Date.now() - triggerStartedAt);
+    if (remainingForCopilot >= 6_000) {
+      await runThrottledAutoScan(supabase, {
+        timeBudgetMs: Math.min(12_000, remainingForCopilot - 2_000),
+      }).catch((err) => {
+        console.error(`[${input.source}] Copilot auto-scan failed:`, err);
+      });
+    }
   }
 }

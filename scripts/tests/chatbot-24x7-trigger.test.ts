@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { shouldSkipRealtimeTrigger } from '../../src/lib/services/chatbot/chatbot-webhook-trigger';
+import {
+  computeRealtimeWaitPlan,
+  shouldSkipRealtimeTrigger,
+} from '../../src/lib/services/chatbot/chatbot-webhook-trigger';
 
 let passed = 0;
 function test(name: string, fn: () => void) {
@@ -28,10 +31,21 @@ test('skips when superseded by a newer fb_mid', () => {
   assert.equal(res, 'superseded_by_newer_mid');
 });
 
-test('skips when superseded by a newer created_at timestamp', () => {
+test('ignores minor clock skew when fb_mid matches the triggering message', () => {
   const res = shouldSkipRealtimeTrigger({
     latestProcessedAt: null,
     latestFbMid: 'mid.1',
+    latestCreatedAt: '2026-12-20T04:05:00.000Z',
+    triggerMessageId: 'mid.1',
+    triggerCreatedAt: '2026-12-20T04:04:00.000Z',
+  });
+  assert.equal(res, null);
+});
+
+test('skips when fb_mid is absent and superseded by a newer created_at timestamp', () => {
+  const res = shouldSkipRealtimeTrigger({
+    latestProcessedAt: null,
+    latestFbMid: null,
     latestCreatedAt: '2026-12-20T04:05:00.000Z',
     triggerMessageId: 'mid.1',
     triggerCreatedAt: '2026-12-20T04:04:00.000Z',
@@ -61,9 +75,32 @@ test('proceeds when no latest row is present yet', () => {
   assert.equal(res, null);
 });
 
-test('middleware OPEN_PATHS covers /api/cron/chatbot-scan', () => {
-  const mw = fs.readFileSync(path.join(process.cwd(), 'src/middleware.ts'), 'utf8');
-  assert.match(mw, /OPEN_PATHS\s*=\s*\[[^\]]*'\/api\/cron\/'/);
+test('computeRealtimeWaitPlan covers quietWindowSeconds 0..45 without skipping and rejects > 45', () => {
+  for (const q of [0, 15, 25, 30, 45]) {
+    const plan = computeRealtimeWaitPlan(q);
+    assert.equal(plan.skipReason, null);
+    assert.ok(
+      plan.waitMs / 1000 + plan.quietGraceSeconds >= q,
+      `quiet=${q}: ${plan.waitMs / 1000} + ${plan.quietGraceSeconds} < ${q}`
+    );
+    assert.ok(
+      plan.waitMs + plan.scanTimeBudgetMs <= 50_000,
+      `quiet=${q}: waitMs+scanTimeBudgetMs=${plan.waitMs + plan.scanTimeBudgetMs} > 50_000`
+    );
+  }
+  const tooLong = computeRealtimeWaitPlan(60);
+  assert.equal(tooLong.skipReason, 'quiet_window_too_long');
 });
 
-console.log(`\n${passed}/6 tests passed.`);
+test('middleware OPEN_PATHS covers /api/cron/ and cron routes use fail-closed verifyCronBearer', () => {
+  const mw = fs.readFileSync(path.join(process.cwd(), 'src/middleware.ts'), 'utf8');
+  assert.match(mw, /OPEN_PATHS\s*=\s*\[[^\]]*'\/api\/cron\/'/);
+
+  for (const rel of ['src/app/api/cron/chatbot-scan/route.ts', 'src/app/api/cron/recount-reminder/route.ts']) {
+    const src = fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
+    assert.match(src, /from '@\/lib\/auth\/cron-auth'/, `${rel} must import verifyCronBearer`);
+    assert.match(src, /verifyCronBearer\(req\)/, `${rel} must call verifyCronBearer(req)`);
+  }
+});
+
+console.log(`\n${passed}/8 tests passed.`);
