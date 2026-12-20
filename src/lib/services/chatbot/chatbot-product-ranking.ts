@@ -52,9 +52,11 @@ const STOP_WORDS = new Set([
   // Contractions (post-apostrophe-strip), quick-reply media/location, & Meta handoff filler (2026-12-20)
   'wont', 'cant', 'wouldnt', 'couldnt', 'shouldnt', 'havent', 'hasnt', 'arent', 'werent', 'wasnt',
   'its', 'thats', 'heres', 'theres',
+  'ive', 'youre', 'youve', 'youll', 'theyre', 'theyve', 'weve', 'didnt', 'ill',
   'these', 'those', 'other', 'others', 'see', 'actual', 'offer', 'offers', 'photos', 'pictures', 'pics', 'videos',
   'where', 'located', 'location', 'nationwide',
   'connected', 'someone', 'back', 'shortly', 'help', 'our', 'they', 'them', 'their',
+  'transferred', 'naikonekta', 'ikinonekta', 'kita', 'member', 'agent', 'sasagutin', 'ipapasa',
 ]);
 
 /** Words customers type vs how the catalog names things (kaldero → casserole / cookware). */

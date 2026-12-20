@@ -13,6 +13,7 @@ import type {
   PancakePostCommentRecord,
   PancakePostDetail,
 } from '@/types';
+import { GENERIC_AD_NAMES } from '@/lib/services/chatbot/chatbot-ad-referral-service';
 import { getPancakeConfig, pancakeConversationId } from './pancake-client';
 import {
   getPancakeAdsByIds,
@@ -39,15 +40,6 @@ function recordPsidCooldown(psid: string, nowMs: number) {
   }
   psidCooldown.set(psid, nowMs);
 }
-
-const GENERIC_AD_NAMES = new Set([
-  'new engagement ad',
-  'new sales ad',
-  'new traffic ad',
-  'new leads ad',
-  'new awareness ad',
-  'new post',
-]);
 
 export function buildAdDisplayTitle(
   ad: PancakeAdDetail | null | undefined,

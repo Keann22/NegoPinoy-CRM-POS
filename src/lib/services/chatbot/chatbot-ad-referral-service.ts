@@ -29,21 +29,45 @@ export interface RecentPostCommentContext {
 /** Ads/comments older than this are probably not what the customer is asking about now. */
 const AD_MAX_AGE_DAYS = 7;
 
-export function buildAdSearchQuery(
-  searchText: string,
+export const GENERIC_AD_NAMES = new Set([
+  'new engagement ad',
+  'new sales ad',
+  'new traffic ad',
+  'new leads ad',
+  'new awareness ad',
+  'new post',
+]);
+
+function stripGenericAdLabels(raw: string | null | undefined): string {
+  const normalized = (raw || '').replace(/\s+/g, ' ').trim();
+  if (!normalized) return '';
+  return normalized
+    .split(/\s*[—–]\s*/)
+    .map((seg) => seg.trim())
+    .filter((seg) => seg && !GENERIC_AD_NAMES.has(seg.toLowerCase()))
+    .join(' ');
+}
+
+export function buildAdTextOnlyQuery(
   ad: Pick<AdReferralContext, 'campaignName' | 'adTitle' | 'postCaption'>
 ): string {
   const cleanCaption = ad.postCaption
     ? stripSizes(ad.postCaption.slice(0, 600)).replace(/\s+/g, ' ').trim().slice(0, 400)
     : '';
   return [
-    sizesIn(searchText),
-    ad.campaignName ? ad.campaignName.replace(/\s+/g, ' ').trim() : '',
-    ad.adTitle ? ad.adTitle.replace(/\s+/g, ' ').trim() : '',
+    stripGenericAdLabels(ad.campaignName),
+    stripGenericAdLabels(ad.adTitle),
     cleanCaption,
   ]
     .filter(Boolean)
     .join(' ');
+}
+
+export function buildAdSearchQuery(
+  searchText: string,
+  ad: Pick<AdReferralContext, 'campaignName' | 'adTitle' | 'postCaption'>
+): string {
+  return [sizesIn(searchText), buildAdTextOnlyQuery(ad)].filter(Boolean).join(' ');
 }
 
 export async function getRecentAdReferral(

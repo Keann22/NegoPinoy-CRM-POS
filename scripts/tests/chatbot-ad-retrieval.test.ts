@@ -9,7 +9,12 @@ import {
   extractSearchKeywords,
   namesAProduct,
 } from '@/lib/services/chatbot/chatbot-product-ranking';
-import { buildAdSearchQuery } from '@/lib/services/chatbot/chatbot-ad-referral-service';
+import {
+  buildAdSearchQuery,
+  buildAdTextOnlyQuery,
+} from '@/lib/services/chatbot/chatbot-ad-referral-service';
+import { retrieveCommentReplyProducts } from '@/lib/services/chatbot/chatbot-comment-reply-service';
+import { searchProductsForInquiry } from '@/lib/services/chatbot/chatbot-product-search';
 import { retrieveChatbotContext } from '@/lib/services/chatbot/chatbot-retrieval-service';
 import {
   chatContextForSearch,
@@ -17,6 +22,7 @@ import {
   isMetaSystemOrNoise,
 } from '@/lib/services/chatbot/meta-thread-state';
 import { retrieveCopilotCandidateVariants } from '@/lib/services/messenger-ai/messenger-product-retrieval';
+import { buildCopilotThreadContext } from '@/lib/services/messenger-ai/messenger-thread-context';
 
 type Row = Record<string, unknown>;
 
@@ -33,7 +39,9 @@ function makeFakeSupabase(seed: {
   products: Row[];
   referrals: Row[];
   comments?: Row[];
+  rpc?: (fn: string, args?: Record<string, unknown>) => Promise<{ data: unknown; error: null }>;
 }) {
+  const tableQueries: Record<string, number> = {};
   const tables: Record<string, Row[]> = {
     products: seed.products,
     messenger_product_aliases: [],
@@ -53,6 +61,7 @@ function makeFakeSupabase(seed: {
     let single = false;
 
     const run = () => {
+      tableQueries[table] = (tableQueries[table] ?? 0) + 1;
       let rows = (tables[table] ?? []).filter((r) => filters.every((fn) => fn(r)));
       if (orderCol) {
         const col = orderCol;
@@ -138,8 +147,11 @@ function makeFakeSupabase(seed: {
   };
 
   return {
+    tableQueries,
     from: (table: string) => makeChain(table),
-  } as unknown as SupabaseClient;
+    rpc: (fn: string, args?: Record<string, unknown>) =>
+      seed.rpc ? seed.rpc(fn, args) : Promise.resolve({ data: [], error: null }),
+  } as unknown as SupabaseClient & { tableQueries: Record<string, number> };
 }
 
 const sampleProducts: Row[] = [
@@ -269,6 +281,22 @@ const sampleProducts: Row[] = [
     installment_price: null,
     shelf_stock: 3,
     stock_level: 3,
+    images: null,
+  },
+  {
+    id: 'new-arrival-blender',
+    parent_id: null,
+    name: 'New Arrival Blender',
+    variant_name: null,
+    category: 'Appliances',
+    description: 'Heavy duty kitchen blender',
+    specs: null,
+    selling_price: 1200,
+    sale_price: null,
+    is_on_sale: false,
+    installment_price: null,
+    shelf_stock: 2,
+    stock_level: 2,
     images: null,
   },
 ];
@@ -660,6 +688,230 @@ async function run() {
     skipVisualSearch: true,
   });
   assert.equal(copilotRes.candidateVariants[0]?.id.startsWith('vichelena-'), true);
+
+  // 6. Generic Meta ad names ("New Sales Ad"), photo-only ads + customer sizes ("38cm"),
+  //    and vague-only captions must fall back to ad.photoUrl visual search even when
+  //    catalog has "New Arrival Blender" or 38cm/stainless items.
+  assert.equal(
+    buildAdTextOnlyQuery({
+      campaignName: 'New Sales Ad',
+      adTitle: 'New Engagement Ad — New Sales Ad',
+      postCaption: null,
+    }),
+    ''
+  );
+  const sbGenericCases = makeFakeSupabase({
+    products: sampleProducts,
+    referrals: [
+      {
+        id: 'ref_photo_size',
+        customer_psid: 'psid_photo_size',
+        ad_id: 'ad_photo_size',
+        campaign_name: null,
+        ad_title: null,
+        post_caption: null,
+        photo_url: 'https://example.invalid/photo-only-38cm.jpg',
+        source: 'pancake_api',
+        clicked_at: new Date().toISOString(),
+        created_at: new Date().toISOString(),
+      },
+      {
+        id: 'ref_vague_cap',
+        customer_psid: 'psid_vague_cap',
+        ad_id: 'ad_vague_cap',
+        campaign_name: 'New Sales Ad',
+        ad_title: 'New Sales Ad',
+        post_caption: 'HEAVY DUTY STAINLESS STEEL SET PROMO SALE',
+        photo_url: 'https://example.invalid/vague-caption.jpg',
+        source: 'pancake_api',
+        clicked_at: new Date().toISOString(),
+        created_at: new Date().toISOString(),
+      },
+    ],
+    comments: [
+      {
+        id: 'c_vague',
+        customer_psid: 'psid_vague_comment',
+        comment_text: 'hm po',
+        post_id: 'post_vague',
+        post_caption: 'HEAVY DUTY STAINLESS STEEL SET PROMO SALE',
+        post_image_url: 'https://example.invalid/vague-comment.jpg',
+        commented_at: new Date().toISOString(),
+      },
+    ],
+  });
+  let photoSizeFetches = 0;
+  let vagueCapFetches = 0;
+  let vagueCommentFetches = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const u = String(input);
+    if (u.includes('photo-only-38cm.jpg')) photoSizeFetches++;
+    if (u.includes('vague-caption.jpg')) vagueCapFetches++;
+    if (u.includes('vague-comment.jpg')) vagueCommentFetches++;
+    throw new Error('offline test fetch');
+  }) as typeof fetch;
+  try {
+    await retrieveChatbotContext(sbGenericCases, {
+      psid: 'psid_photo_size',
+      searchText: 'May 38cm po ba?',
+      hideOwnPastAnswers: true,
+      skipKnowledgeSearch: true,
+    });
+    await retrieveChatbotContext(sbGenericCases, {
+      psid: 'psid_vague_cap',
+      searchText: 'Hm po?',
+      hideOwnPastAnswers: true,
+      skipKnowledgeSearch: true,
+    });
+    await retrieveChatbotContext(sbGenericCases, {
+      psid: 'psid_vague_comment',
+      searchText: 'Hm po?',
+      hideOwnPastAnswers: true,
+      skipKnowledgeSearch: true,
+    });
+    assert.equal(photoSizeFetches, 1, 'Photo-only ad with 38cm query must fall back to visual search');
+    assert.equal(vagueCapFetches, 1, 'Vague-caption + New Sales Ad must fall back to visual search');
+    assert.equal(vagueCommentFetches, 1, 'Vague-caption postComment must fall back to visual search');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 7. retrieveCommentReplyProducts uses text-first + visual fallback (no thumbnail eviction).
+  let commentNamedFetches = 0;
+  let commentGenericFetches = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const u = String(input);
+    if (u.includes('comment-vichelena.jpg')) commentNamedFetches++;
+    if (u.includes('comment-generic.jpg')) commentGenericFetches++;
+    throw new Error('offline test fetch');
+  }) as typeof fetch;
+  try {
+    const namedCommentProds = await retrieveCommentReplyProducts(sbGenericCases, {
+      commentText: 'Hm po?',
+      adCampaignName: 'Vichelena 3 cookware set',
+      postCaption: 'GERMAN STAINLESS COOKWARE SETS FLEXING',
+      postImageUrl: 'https://example.invalid/comment-vichelena.jpg',
+    });
+    assert.equal(namedCommentProds[0]?.productId.startsWith('vichelena-'), true);
+    assert.equal(commentNamedFetches, 0, 'Named post comment must not fetch thumbnail for visual override');
+
+    await retrieveCommentReplyProducts(sbGenericCases, {
+      commentText: 'Hm po?',
+      adCampaignName: 'New Sales Ad',
+      postCaption: 'PROMO SALE HEAVY DUTY SET',
+      postImageUrl: 'https://example.invalid/comment-generic.jpg',
+    });
+    assert.equal(commentGenericFetches, 1, 'Generic post comment must fall back to visual search');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 8. Returning-customer fresh ad click beats 5-day-old chat history, while older ad still
+  //    defers to newer named chat history.
+  const fiveDaysAgoIso = new Date(Date.now() - 5 * 86400_000).toISOString();
+  const fiveMinsAgoIso = new Date(Date.now() - 5 * 60_000).toISOString();
+  const ctxFreshAdOverOldChat = await retrieveChatbotContext(sbStaleAdMultiVar, {
+    psid: 'psid_rb_fresh',
+    searchText: "What's the price of this set?",
+    contextText: 'Hm rice barrel',
+    contextLatestAt: fiveDaysAgoIso,
+    hideOwnPastAnswers: true,
+    skipKnowledgeSearch: true,
+  });
+  // Make sure sbFreshAdMultiVar (clickedAt = now) puts Vichelena ahead of 5-day-old rice barrel.
+  const ctxFreshAdReturning = await retrieveChatbotContext(sbFreshAdMultiVar, {
+    psid: 'psid_rb_fresh',
+    searchText: "What's the price of this set?",
+    contextText: 'Hm rice barrel',
+    contextLatestAt: fiveDaysAgoIso,
+    hideOwnPastAnswers: true,
+    skipKnowledgeSearch: true,
+  });
+  assert.equal(ctxFreshAdReturning.matchedProducts[0]?.productId.startsWith('vichelena-'), true);
+  void ctxFreshAdOverOldChat;
+
+  const ctxNewerChatOverOldAd = await retrieveChatbotContext(sbStaleAdMultiVar, {
+    psid: 'psid_rb',
+    searchText: 'Magkano po ito?',
+    contextText: 'Mickey Mug po sana',
+    contextLatestAt: fiveMinsAgoIso,
+    hideOwnPastAnswers: true,
+    skipKnowledgeSearch: true,
+  });
+  assert.equal(ctxNewerChatOverOldAd.matchedProducts[0]?.productId, 'mickey-mug');
+
+  // 9. buildCopilotThreadContext: 24h Meta AI stale guard, same-second bot vs Meta AI,
+  //    handoff line filtering in cleanTextForSearch, and Tagalog/English handoff stopwords.
+  assert.equal(namesAProduct("I've connected you with our team so they can help you."), false);
+  assert.equal(namesAProduct('Naikonekta na po kita sa aming team member.'), false);
+  const copilotThread = buildCopilotThreadContext(
+    [
+      {
+        id: 'm1',
+        sender_type: 'agent',
+        message_text: 'Your AI agent will respond.',
+        created_at: '2026-12-10T01:00:00.000Z',
+      },
+      {
+        id: 'm2',
+        sender_type: 'agent',
+        message_text: "I've connected you with our team so they can help you.",
+        created_at: '2026-12-10T01:01:00.000Z',
+      },
+      {
+        id: 'm3',
+        sender_type: 'agent',
+        message_text: 'Our bot reply',
+        created_at: '2026-12-10T01:01:00.000Z',
+        metadata: { sent_by_bot: true },
+      },
+      {
+        id: 'm4',
+        sender_type: 'agent',
+        message_text: 'Human Business Suite reply 30h later',
+        created_at: '2026-12-11T07:05:00.000Z',
+      },
+    ],
+    null
+  );
+  assert.equal(copilotThread.lines[0]?.speaker, 'meta_ai');
+  assert.equal(copilotThread.lines[1]?.speaker, 'bot', 'Same-second sent_by_bot must stay bot, not meta_ai');
+  assert.equal(copilotThread.lines[2]?.speaker, 'sales', '>24h reply after Meta AI must be sales, not meta_ai');
+  assert.equal(copilotThread.cleanTextForSearch.includes('connected you'), false);
+
+  // 10. Alias query efficiency: empty text skips alias table; retrieveChatbotContext queries it at most once.
+  const sbAliasCount = makeFakeSupabase({
+    products: sampleProducts,
+    referrals: [
+      {
+        id: 'ref_alias_cnt',
+        customer_psid: 'psid_alias_cnt',
+        ad_id: 'ad_alias_cnt',
+        campaign_name: 'Vichelena 3 cookware set',
+        ad_title: 'Vichelena 3 cookware set',
+        post_caption: 'GERMAN STAINLESS COOKWARE SETS',
+        photo_url: null,
+        source: 'pancake_api',
+        clicked_at: new Date().toISOString(),
+        created_at: new Date().toISOString(),
+      },
+    ],
+  });
+  await searchProductsForInquiry(sbAliasCount, '', undefined, 6);
+  assert.equal(sbAliasCount.tableQueries.messenger_product_aliases ?? 0, 0, 'Empty query must skip alias lookup');
+
+  await retrieveChatbotContext(sbAliasCount, {
+    psid: 'psid_alias_cnt',
+    searchText: 'Hm po?',
+    contextText: '24cm pan po',
+    hideOwnPastAnswers: true,
+    skipKnowledgeSearch: true,
+  });
+  assert.equal(
+    sbAliasCount.tableQueries.messenger_product_aliases ?? 0,
+    1,
+    'retrieveChatbotContext must load aliases at most once'
+  );
 
   console.log('All chatbot-ad-retrieval tests passed!');
 }

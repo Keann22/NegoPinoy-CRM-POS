@@ -52,11 +52,31 @@ interface RawSafeProduct {
 
 export const VISUAL_MATCH_THRESHOLD = 0.72;
 
+export interface ProductAliasRow {
+  phrase_normalized: string;
+  product_id: string;
+}
+
+export async function loadProductAliases(supabase: SupabaseClient): Promise<ProductAliasRow[]> {
+  const { data } = await supabase
+    .from('messenger_product_aliases')
+    .select('phrase_normalized, product_id') // column is phrase_normalized; 'phrase' never matched (fixed 2026-12-01)
+    .order('hit_count', { ascending: false })
+    .limit(120);
+  return (data || [])
+    .filter((a) => Boolean(a.phrase_normalized && a.product_id))
+    .map((a) => ({
+      phrase_normalized: String(a.phrase_normalized),
+      product_id: String(a.product_id),
+    }));
+}
+
 export async function searchProductsForInquiry(
   supabase: SupabaseClient,
   queryText: string,
   imageInput?: { url?: string | null; dataUri?: string | null },
-  maxKeywords = 6
+  maxKeywords = 6,
+  opts?: { aliases?: ProductAliasRow[] }
 ): Promise<MatchedProductContext[]> {
   const sourceById = new Map<
     string,
@@ -127,15 +147,12 @@ export async function searchProductsForInquiry(
   }
 
   // 2. Learned product aliases
-  const lowerQuery = queryText.toLowerCase();
-  const { data: aliases } = await supabase
-    .from('messenger_product_aliases')
-    .select('phrase_normalized, product_id') // column is phrase_normalized; 'phrase' never matched (fixed 2026-12-01)
-    .order('hit_count', { ascending: false })
-    .limit(120);
-  const aliasProductIds = (aliases || [])
-    .filter((a) => a.phrase_normalized && lowerQuery.includes(String(a.phrase_normalized).toLowerCase()))
-    .map((a) => String(a.product_id))
+  const trimmedQuery = queryText.trim();
+  const lowerQuery = trimmedQuery.toLowerCase();
+  const aliases = trimmedQuery ? (opts?.aliases ?? (await loadProductAliases(supabase))) : [];
+  const aliasProductIds = aliases
+    .filter((a) => lowerQuery.includes(a.phrase_normalized.toLowerCase()))
+    .map((a) => a.product_id)
     .slice(0, 8);
 
   if (aliasProductIds.length > 0) {

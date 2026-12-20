@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   classifyMetaThread,
+  isMetaHandoffMessage,
   isMetaSystemOrNoise,
   type ThreadLogRow,
 } from '@/lib/services/chatbot/meta-thread-state';
@@ -124,28 +125,9 @@ export function buildCopilotThreadContext(
     (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
   );
 
-  // Use Meta thread classifier for clean customer/agent/bot separation, and track Meta AI ownership per turn.
+  // Use Meta thread classifier for clean customer/agent/bot/Meta-AI separation (including 24h stale guard).
   const cls = classifyMetaThread(chronological);
   const cutoffMs = burstFirstAt ? new Date(burstFirstAt).getTime() : Infinity;
-
-  let metaAiActive = false;
-  const metaAiTimestamps = new Set<string>();
-  for (const row of chronological) {
-    const t = String(row.message_text || '').trim();
-    if (row.sender_type !== 'customer' && row.metadata?.delivery === 'failed') continue;
-    if (/^your ai agent will respond\.?$/i.test(t)) metaAiActive = true;
-    else if (/^(?:\[system\]\s*)?(?:your ai agent transferred this chat to you|you took over this chat from your ai agent)\b/i.test(t)) {
-      metaAiActive = false;
-    } else if (row.sender_type !== 'customer' && !isMetaSystemOrNoise(t)) {
-      const isBot = row.metadata?.sent_by_bot === true;
-      const isCrmStaff = typeof row.metadata?.sent_by_staff === 'string' && row.metadata.sent_by_staff.trim().length > 0;
-      if (isBot || isCrmStaff) {
-        metaAiActive = false;
-      } else if (metaAiActive) {
-        metaAiTimestamps.add(row.created_at);
-      }
-    }
-  }
 
   const lines: CopilotThreadLine[] = cls.cleanTranscript
     .filter((entry) => new Date(entry.createdAt).getTime() < cutoffMs)
@@ -154,7 +136,7 @@ export function buildCopilotThreadContext(
       const speaker: CopilotThreadLine['speaker'] =
         entry.sender === 'customer'
           ? 'customer'
-          : metaAiTimestamps.has(entry.createdAt)
+          : entry.isMetaAi
             ? 'meta_ai'
             : entry.sender === 'bot'
               ? 'bot'
@@ -204,6 +186,7 @@ export function buildCopilotThreadContext(
     : null;
 
   const cleanTextForSearch = lines
+    .filter((l) => l.speaker === 'customer' || !isMetaHandoffMessage(l.text))
     .slice(-28)
     .map((l) => l.text)
     .join('\n')

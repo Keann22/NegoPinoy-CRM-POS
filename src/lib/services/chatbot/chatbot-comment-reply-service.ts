@@ -5,6 +5,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
   ChatbotSettings,
+  MatchedProductContext,
   PancakeCommentIntent,
   PancakePostCommentRecord,
   PancakePostCommentStatus,
@@ -23,6 +24,9 @@ import { countTodayAiCalls } from './chatbot-dashboard-service';
 import { searchVerifiedFaqs } from './chatbot-knowledge-service';
 import { loadInlineImageFromUrl } from './chatbot-photo-guard';
 import { toMessengerText } from './chatbot-reply-engine';
+import { buildAdSearchQuery, buildAdTextOnlyQuery } from './chatbot-ad-referral-service';
+import { namesAProduct } from './chatbot-product-ranking';
+import { loadProductAliases } from './chatbot-product-search';
 import { searchProductsForInquiry } from './chatbot-retrieval-service';
 import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
 
@@ -86,6 +90,68 @@ async function callCommentAiJson(promptText: string, postImageUrl: string | null
   return json?.candidates?.[0]?.content?.parts?.[0]?.text ?? null;
 }
 
+/**
+ * Text-first product retrieval for FB post comments so a post thumbnail never evicts
+ * exact campaign/caption matches, falling back to `postImageUrl` only when text finds nothing.
+ */
+export async function retrieveCommentReplyProducts(
+  supabase: SupabaseClient,
+  comment: Pick<PancakePostCommentRecord, 'commentText' | 'postCaption' | 'adCampaignName' | 'postImageUrl'>
+): Promise<MatchedProductContext[]> {
+  const aliases = await loadProductAliases(supabase).catch(() => []);
+  const adObj = {
+    campaignName: comment.adCampaignName,
+    adTitle: null,
+    postCaption: comment.postCaption,
+  };
+  const postOnlyText = buildAdTextOnlyQuery(adObj);
+  const postNamesProduct = Boolean(postOnlyText && namesAProduct(postOnlyText));
+  const userNamesProduct = namesAProduct(comment.commentText);
+
+  const merge = (...lists: MatchedProductContext[][]): MatchedProductContext[] => {
+    const seen = new Set<string>();
+    const out: MatchedProductContext[] = [];
+    for (const list of lists) {
+      for (const p of list) {
+        if (seen.has(p.productId)) continue;
+        seen.add(p.productId);
+        out.push(p);
+        if (out.length >= 15) return out;
+      }
+    }
+    return out;
+  };
+
+  let matched: MatchedProductContext[] = [];
+  if (userNamesProduct) {
+    const own = await searchProductsForInquiry(supabase, comment.commentText, undefined, 6, { aliases });
+    if (postNamesProduct) {
+      const postQuery = buildAdSearchQuery(comment.commentText, adObj);
+      const viaPost = postQuery
+        ? await searchProductsForInquiry(supabase, postQuery, undefined, 10, { aliases })
+        : [];
+      matched = viaPost.length ? merge(own.slice(0, 10), viaPost.slice(0, 5), own) : own;
+    } else {
+      matched = own;
+    }
+  } else if (postNamesProduct) {
+    const postQuery = buildAdSearchQuery(comment.commentText, adObj);
+    matched = postQuery
+      ? await searchProductsForInquiry(supabase, postQuery, undefined, 10, { aliases })
+      : [];
+  }
+
+  if (matched.length === 0 && comment.postImageUrl) {
+    matched = await searchProductsForInquiry(supabase, '', { url: comment.postImageUrl }, 10, { aliases });
+  }
+
+  if (matched.length === 0 && comment.commentText.trim()) {
+    matched = await searchProductsForInquiry(supabase, comment.commentText, undefined, 6, { aliases });
+  }
+
+  return matched;
+}
+
 /** Generates & persists AI Public Comment + Private PM drafts for a `pancake_post_comments` row. */
 export async function generateCommentReplyDraft(
   supabase: SupabaseClient,
@@ -105,12 +171,9 @@ export async function generateCommentReplyDraft(
   }
 
   const settings = opts.settings ?? (await loadChatbotSettingsAndRules(supabase)).settings;
-  const searchQuery = [comment.commentText, comment.postCaption?.slice(0, 400) || '', comment.adCampaignName || '']
-    .filter(Boolean)
-    .join('\n');
 
   const [matchedProducts, matchedFaqs, customer] = await Promise.all([
-    searchProductsForInquiry(supabase, searchQuery, { url: comment.postImageUrl }),
+    retrieveCommentReplyProducts(supabase, comment),
     searchVerifiedFaqs(supabase, comment.commentText, 3),
     loadCustomerContext(supabase, comment.customerPsid, null).catch(() => null),
   ]);

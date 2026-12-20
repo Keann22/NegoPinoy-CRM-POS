@@ -8,6 +8,7 @@ import { ChatbotError, searchVerifiedFaqs } from './chatbot-knowledge-service';
 import { syncPancakeAdReferralForPsid } from '@/lib/services/pancake/pancake-ad-context-service';
 import {
   buildAdSearchQuery,
+  buildAdTextOnlyQuery,
   getRecentAdReferral,
   getRecentPostCommentContext,
   type AdReferralContext,
@@ -16,11 +17,12 @@ import {
 import { loadCustomerContext, type RetrievedCustomerProfile } from './chatbot-customer-context';
 import { searchPastAnswers } from './chatbot-past-answers-service';
 import {
+  extractSearchKeywords,
   namesAProduct,
   sizesIn,
   stripSizes,
 } from './chatbot-product-ranking';
-import { searchProductsForInquiry, VISUAL_MATCH_THRESHOLD } from './chatbot-product-search';
+import { loadProductAliases, searchProductsForInquiry, VISUAL_MATCH_THRESHOLD } from './chatbot-product-search';
 
 export { searchProductsForInquiry } from './chatbot-product-search';
 export type { CustomerOrderContextItem, RetrievedCustomerProfile } from './chatbot-customer-context';
@@ -41,7 +43,22 @@ const FRESH_AD_MS = 24 * 3_600_000;
 
 function isFreshAdReferral(ad: AdReferralContext): boolean {
   const ms = Date.parse(ad.clickedAt);
-  return !Number.isFinite(ms) || Date.now() - ms <= FRESH_AD_MS;
+  return Number.isFinite(ms) && Date.now() - ms <= FRESH_AD_MS;
+}
+
+function prioritizeRequestedSizes(products: MatchedProductContext[], searchText: string): MatchedProductContext[] {
+  const sizeQuery = sizesIn(searchText);
+  if (!sizeQuery || products.length <= 1) return products;
+  const unitKeywords = extractSearchKeywords(sizeQuery, 4).filter((k) => k.isUnit);
+  if (unitKeywords.length === 0) return products;
+  const matching: MatchedProductContext[] = [];
+  const rest: MatchedProductContext[] = [];
+  for (const p of products) {
+    const label = `${p.name} ${p.variantName || ''}`;
+    if (unitKeywords.some((k) => k.test.test(label))) matching.push(p);
+    else rest.push(p);
+  }
+  return matching.length > 0 ? [...matching, ...rest] : products;
 }
 
 export async function retrieveChatbotContext(
@@ -60,12 +77,15 @@ export async function retrieveChatbotContext(
      * the product is usually named earlier, by Meta's AI, an ad card or sales.
      */
     contextText?: string;
+    /** Timestamp of the newest product-naming line in `contextText`, so a newer ad click can win. */
+    contextLatestAt?: string | null;
     /** Skip FAQ & past-answer vector searches when the caller does not use them (saves 2 embedding calls). */
     skipKnowledgeSearch?: boolean;
   }
 ): Promise<RetrievedChatbotContext> {
   try {
     const imageInput = { url: input.attachmentUrl, dataUri: input.imageDataUri };
+    const aliasesPromise = loadProductAliases(supabase).catch(() => []);
     const adPromise = (async () => {
       if (!input.hideOwnPastAnswers) {
         await syncPancakeAdReferralForPsid(supabase, input.psid).catch(() => null);
@@ -76,7 +96,8 @@ export async function retrieveChatbotContext(
     // Customer's own words first; if they name nothing (or hit an unfamiliar word on an ad),
     // include the ad they clicked (title + photo) and/or product-naming chat context.
     const productSearch = (async () => {
-      const own = await searchProductsForInquiry(supabase, input.searchText, imageInput);
+      const aliases = await aliasesPromise;
+      const own = await searchProductsForInquiry(supabase, input.searchText, imageInput, 6, { aliases });
       // Fresh visual photo match wins over older chat context; never re-run image embedding below.
       const hasVisualMatch = own.some(
         (p) => p.matchSource === 'image' && (p.similarity ?? 0) >= VISUAL_MATCH_THRESHOLD
@@ -102,12 +123,17 @@ export async function retrieveChatbotContext(
         const ad = await adPromise;
         if (!ad) return { products: [], fresh: false };
         const fresh = isFreshAdReferral(ad);
-        const adQuery = buildAdSearchQuery(input.searchText, ad);
-        const byText = adQuery ? await searchProductsForInquiry(supabase, adQuery, undefined, 10) : [];
-        if (byText.length > 0) return { products: byText, fresh };
+        const adOnlyText = buildAdTextOnlyQuery(ad);
+        if (adOnlyText && namesAProduct(adOnlyText)) {
+          const adQuery = buildAdSearchQuery(input.searchText, ad);
+          const byText = adQuery
+            ? await searchProductsForInquiry(supabase, adQuery, undefined, 10, { aliases })
+            : [];
+          if (byText.length > 0) return { products: byText, fresh };
+        }
         if (withAdImage && !ownImage && ad.photoUrl) {
-          const byImage = await searchProductsForInquiry(supabase, '', { url: ad.photoUrl }, 10);
-          return { products: byImage, fresh };
+          const byImage = await searchProductsForInquiry(supabase, '', { url: ad.photoUrl }, 10, { aliases });
+          return { products: prioritizeRequestedSizes(byImage, input.searchText), fresh };
         }
         return { products: [], fresh };
       };
@@ -127,10 +153,28 @@ export async function retrieveChatbotContext(
           supabase,
           `${sizesIn(input.searchText)}\n${stripSizes(newestFirst)}`,
           undefined,
-          10
+          10,
+          { aliases }
         );
       };
       const ctxNamesProduct = Boolean(ctxText && namesAProduct(ctxText));
+      const ad = await adPromise;
+      const adMs = ad ? Date.parse(ad.clickedAt) : NaN;
+      const ctxMs = input.contextLatestAt ? Date.parse(input.contextLatestAt) : NaN;
+      const adNewerThanContext =
+        Boolean(ad) && Number.isFinite(adMs) && Number.isFinite(ctxMs) && adMs > ctxMs;
+
+      if (adNewerThanContext) {
+        const { products: viaAd } = await searchByAd(true);
+        if (viaAd.length) {
+          if (ctxNamesProduct) {
+            const viaChat = await searchByChat();
+            if (viaChat.length) return mergeLists(viaAd.slice(0, 10), viaChat.slice(0, 5), viaAd, own);
+          }
+          return mergeLists(viaAd, own);
+        }
+      }
+
       if (ctxNamesProduct) {
         const viaChat = await searchByChat();
         if (viaChat.length) {
@@ -146,16 +190,28 @@ export async function retrieveChatbotContext(
       }
       const postComment = await commentPromise;
       if (postComment && (postComment.postCaption || postComment.postImageUrl)) {
-        const commentQuery = buildAdSearchQuery(input.searchText, {
+        const commentAdObj = {
           campaignName: null,
           adTitle: null,
           postCaption: postComment.postCaption,
-        });
-        let viaComment = commentQuery
-          ? await searchProductsForInquiry(supabase, commentQuery, undefined, 10)
-          : [];
+        };
+        const commentOnlyText = buildAdTextOnlyQuery(commentAdObj);
+        let viaComment: MatchedProductContext[] = [];
+        if (commentOnlyText && namesAProduct(commentOnlyText)) {
+          const commentQuery = buildAdSearchQuery(input.searchText, commentAdObj);
+          viaComment = commentQuery
+            ? await searchProductsForInquiry(supabase, commentQuery, undefined, 10, { aliases })
+            : [];
+        }
         if (!viaComment.length && !ownImage && postComment.postImageUrl) {
-          viaComment = await searchProductsForInquiry(supabase, '', { url: postComment.postImageUrl }, 10);
+          const byCommentImg = await searchProductsForInquiry(
+            supabase,
+            '',
+            { url: postComment.postImageUrl },
+            10,
+            { aliases }
+          );
+          viaComment = prioritizeRequestedSizes(byCommentImg, input.searchText);
         }
         if (viaComment.length) return mergeLists(viaComment, own);
       }

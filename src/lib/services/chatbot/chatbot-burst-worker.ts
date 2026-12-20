@@ -30,7 +30,7 @@ import {
   tryVerifyShopOrderOnBypassedThread,
 } from './chatbot-shop-verifier';
 import {
-  chatContextForSearch,
+  chatContextForSearchWithMeta,
   earlierTranscriptText,
   pickRecentCustomerImageUrl,
 } from './meta-thread-state';
@@ -255,13 +255,15 @@ export async function scanTransferredInquiries(
       const openShopOrder = await findOpenShopOrderForThread(supabase, psid, latestCustomerText);
       const pendingShopOrderSummary = openShopOrder ? formatPendingShopOrderContext(openShopOrder) : null;
 
+      const searchCtx = chatContextForSearchWithMeta(cls.cleanTranscript, latestCustomerText, {
+        referenceAt: customerLines[customerLines.length - 1]?.created_at ?? null,
+      });
       const ctx = await retrieveChatbotContext(supabase, {
         psid,
         searchText: latestCustomerText,
         attachmentUrl,
-        contextText: chatContextForSearch(cls.cleanTranscript, latestCustomerText, {
-          referenceAt: customerLines[customerLines.length - 1]?.created_at ?? null,
-        }),
+        contextText: searchCtx.text,
+        contextLatestAt: searchCtx.latestAt,
       });
       const prevNeeds = (existingSess?.buyer_needs_json as BuyerNeedsMemory) || {};
       const prevDraft = (existingSess?.order_draft_json as ChatbotSession['orderDraft']) ?? null;
