@@ -243,11 +243,14 @@ export const CORE_STORE_FAQS: Array<{ question: string; answer: string }> = [
     question: 'May warranty po ba ang mga items?',
     answer: 'Opo, may 7 days replacement warranty po. Kung may sira o depekto pagdating, kunan lang po ng photo o video at i-message agad sa amin para maayos po namin.',
   },
-  // Owner approved 2026-11-30. Matches how sales quote it: since 2026-08, 268 of 280 installment
-  // quotes had down = half the installment price, 238 split the rest over 3 months.
+  // Owner approved 2026-11-30; repeat-installment cash-price rule confirmed 2026-12-19.
   {
     question: 'Paano po ang Installment? Magkano ang down payment at ilang buwan?',
-    answer: 'Sa Installment po, makukuha niyo agad ang item. May sariling installment price po ang bawat item (medyo mas mataas sa cash price). Half (50%) ng installment price ang down payment, babayaran po via COD pagdating ng items sa inyo. Ang natitirang balance po ay huhulugan monthly sa loob ng 3 buwan via GCash. Halimbawa: installment price ₱6,500 → ₱3,250 down payment (COD), tapos mga ₱1,085 kada buwan for 3 months. Kailangan lang po munang ipasa ang installment requirements (complete details, 2 character references, valid ID).',
+    answer: 'Sa Installment po, makukuha niyo agad ang item. Sa 1st installment, may sariling installment price po ang bawat item (medyo mas mataas sa cash price). Kapag naka-avail at fully paid na po ang inyong unang installment, sa 2nd o susunod ninyong installment ay cash price na po (0% interest / walang tubo — hindi pa po kabilang ang dating COD o Lay-away order). Lahat po ng installment (1st man o 2nd+) ay may half (50%) down payment via COD pagdating ng items, at ang natitirang balance ay huhulugan monthly sa loob ng 3 buwan via GCash. Halimbawa (1st installment): installment price ₱6,500 → ₱3,250 down payment (COD), tapos mga ₱1,085 kada buwan for 3 months. Kailangan lang po munang ipasa ang installment requirements (complete details, 2 character references, valid ID).',
+  },
+  {
+    question: 'Sa susunod o 2nd installment po ba, walang interest na at same na sa cash price? Lahat po ba ng installment may down payment?',
+    answer: 'Opo! Sa unang installment lang po may maliit na interest (installment price). Kapag naka-avail at fully paid na po ang inyong unang installment, sa susunod (2nd+) ninyong installment ay cash price na po (0% interest / walang tubo). Paalala lang po na hindi pa kabilang ang dating COD o Lay-away order — kailangan pong matapos muna ang unang installment. At opo, lahat po ng installment (1st man o 2nd+) ay may 50% down payment (COD pagdating ng parcel), tapos ang natitirang kalahati ay huhulugan monthly sa loob ng 3 buwan via GCash.',
   },
   // From the staff's own order-confirmation message (2026-11-30): May test FAQs said
   // "pwede buksan bago bayaran", which is wrong.

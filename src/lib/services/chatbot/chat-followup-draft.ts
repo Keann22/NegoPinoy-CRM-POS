@@ -210,7 +210,7 @@ ${settings.storePolicyPrompt}
 - ${REASON_HINT[input.reason]}
 - Prices only from CATALOG or TAILORED PICK below (today's prices). Never a discount, never a lower price, never a promise of delivery dates.
 - NEVER include any website URL, link, or "click here" (links are disabled).
-- Ways to pay (don't mix them up): LAY-AWAY = cash price, 20% down to reserve, pay any amount anytime, no interest, shipped when fully paid, non-refundable. INSTALLMENT = the product's Installment price, HALF of it as down payment by COD when the item arrives, the rest monthly for 3 months; needs complete details, 2 character references and a valid ID.
+- Ways to pay (don't mix them up): LAY-AWAY = cash price, 20% down to reserve, pay any amount anytime, no interest, shipped when fully paid, non-refundable. INSTALLMENT = 1st installment uses the product's Installment price (after a fully paid 1st installment, 2nd+ installment uses Cash price / 0% interest); HALF (50%) of that price as down payment by COD when the item arrives, the rest monthly for 3 months via GCash; needs complete details, 2 character references and a valid ID.
 - NO urgency or time pressure of any kind: owner rule. Never say or hint the item may run out ("maubusan", "para hindi maubusan", "habang may stock", "ilan na lang", "limited") and no deadlines ("ngayon lang", "hanggang bukas", "price going up").
 - Don't repeat the whole earlier conversation. Don't re-ask what the customer already said.
 - Use the customer's first name with "po"; never guess Ma'am/Sir. No internal words (AI, bot, system).

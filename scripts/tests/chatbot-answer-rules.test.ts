@@ -11,7 +11,7 @@ import {
   runChatbotAnswerRules,
 } from '@/lib/services/chatbot/chatbot-answer-rules';
 import { parseAnswerCheckerJson } from '@/lib/services/chatbot/chatbot-answer-checker';
-import { compactProductsBlock } from '@/lib/services/chatbot/chatbot-answer-checker-prompt';
+import { buildCheckerPrompt, compactProductsBlock } from '@/lib/services/chatbot/chatbot-answer-checker-prompt';
 import { extractSearchKeywords, namesAProduct } from '@/lib/services/chatbot/chatbot-product-ranking';
 import { pickSoftEscalationMessage } from '@/lib/services/chatbot/chatbot-assurance-lines';
 import { decideEscalationPath, isSensitiveEscalationCardReasoning } from '@/lib/services/chatbot/chatbot-handback';
@@ -516,5 +516,46 @@ assert.equal(namesAProduct('okie po thanks .. pa message po ako magkano shipping
 assert.equal(namesAProduct('May ibang brand po ba kayo?'), false);
 const lamesaKeywords = extractSearchKeywords('maliit n lamesa n stainless');
 assert.equal(lamesaKeywords.some((k) => k.namePatterns.some((pat) => pat.includes('table'))), true);
+
+// 13. Repeat-installment (2nd+ = cash price / 0% interest) policy & math rules
+assert.equal(policyFacts.includes('CASH PRICE (0% interest'), true);
+assert.equal(policyFacts.includes('ALL installments (1st and 2nd+) require 50%'), true);
+
+const v12 = makeProduct({
+  productId: 'prod-v12',
+  name: 'Vichelena 12pcs Cookware Set',
+  variantName: '12pcs',
+  sellingPrice: 3420,
+  effectivePrice: 3420,
+  installmentPrice: 3680,
+});
+const repeatInstallmentPass = runChatbotAnswerRules({
+  draftReply: 'Dahil tapos na po ang unang installment ninyo, cash price na po (0% interest): ₱3,420 total, ₱1,710 down payment (COD), tapos ₱570/month × 3 months via GCash.',
+  matchedProducts: [v12],
+  matchedFaqs: [],
+  customer: { hasCompletedInstallment: true },
+  customerMessagesText: 'Magkano po next installment ko sa V12?',
+});
+assert.equal(repeatInstallmentPass.problems.length, 0);
+
+const checkerPromptQualified = buildCheckerPrompt({
+  latestCustomerText: 'No interest na ba next installment ko?',
+  recentThreadLines: '',
+  draftReply: 'Opo, cash price na po.',
+  matchedProducts: [v12],
+  matchedFaqs: [],
+  customer: { fullName: 'Suki', hasCompletedInstallment: true },
+});
+assert.equal(checkerPromptQualified.includes('Repeat installment: QUALIFIED (cash price / 0% interest)'), true);
+
+const checkerPromptNotQualified = buildCheckerPrompt({
+  latestCustomerText: 'No interest na ba next installment ko?',
+  recentThreadLines: '',
+  draftReply: 'Sa 1st installment may maliit na tubo po.',
+  matchedProducts: [v12],
+  matchedFaqs: [],
+  customer: { fullName: 'First Timer', hasCompletedInstallment: false },
+});
+assert.equal(checkerPromptNotQualified.includes('Repeat installment: NOT yet qualified (no fully paid 1st installment)'), true);
 
 console.log('CHATBOT_ANSWER_RULES_TESTS_PASSED');

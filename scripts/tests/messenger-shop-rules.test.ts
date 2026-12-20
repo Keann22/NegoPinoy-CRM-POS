@@ -30,6 +30,10 @@ import {
   sanitizePostgrestSearch,
 } from '../../src/lib/services/shop/shop-order-access';
 import { getPublicShopOrderStatus } from '../../src/lib/services/shop/shop-order-session';
+import {
+  sanitizeCustomerFacingText,
+  toMessengerText,
+} from '../../src/lib/services/chatbot/chatbot-text-guards';
 import type { ChatbotSettings, MatchedProductContext } from '../../src/types';
 
 process.env.SHOP_LINK_SECRET = 'test-shop-secret-key-2026';
@@ -465,6 +469,43 @@ async function runAsyncTests() {
     { id: 'child-1', parent_id: 'parent-1' },
   ]);
   assert.equal(effFlags['child-1']?.status, 'stop_selling');
+
+  // 8. URL protection in chatbot text guards (regression for -crm- -> -team namin-)
+  const rawShopUrl =
+    'https://nego-pinoy-crm-pos.vercel.app/shop/p/52ed1c99-4f02-441e-bb30-252127f7ce77?t=abc__def__123';
+  const sanitizedWithUrl = sanitizeCustomerFacingText(
+    `Iche-check ng CRM at Sales Copilot.\n\nPwede nyo rin pong makita dito:\n${rawShopUrl}`
+  );
+  assert.ok(sanitizedWithUrl.includes(rawShopUrl), `Expected intact URL, got: ${sanitizedWithUrl}`);
+  assert.ok(sanitizedWithUrl.includes('Iche-check ng team namin at aming sales team.'));
+
+  const messengerFormatted = toMessengerText(
+    `**Bold** at __italic__ lang po, hindi kasama ang https://nego-pinoy-crm-pos.vercel.app/shop?t=a__b*c`
+  );
+  assert.ok(messengerFormatted.startsWith('Bold at italic lang po,'));
+  assert.ok(messengerFormatted.includes('https://nego-pinoy-crm-pos.vercel.app/shop?t=a__b*c'));
+
+  const inlinePunct = sanitizeCustomerFacingText(
+    'Tingnan sa https://nego-pinoy-crm-pos.vercel.app/shop. Salamat!'
+  );
+  assert.equal(inlinePunct, 'Tingnan sa https://nego-pinoy-crm-pos.vercel.app/shop. Salamat!');
+
+  const e2eReply = maybeAppendSignedShopLink('Hello po! Available po ito.', {
+    settings: { shopLinksEnabled: true, shopBaseUrl: 'https://nego-pinoy-crm-pos.vercel.app' },
+    attachShopProductId: '52ed1c99-4f02-441e-bb30-252127f7ce77',
+    matchedProducts: [
+      { productId: '52ed1c99-4f02-441e-bb30-252127f7ce77', name: 'Cosova Mattress' } as MatchedProductContext,
+    ],
+    psid: '29729107746721896',
+    customerId: 'cust-1',
+    shouldEscalate: false,
+  });
+  const e2eSanitized = sanitizeCustomerFacingText(e2eReply);
+  const urlMatch = e2eSanitized.match(/https:\/\/nego-pinoy-crm-pos\.vercel\.app\/shop\/p\/[^\s]+/);
+  assert.ok(urlMatch, `Expected default shop URL in sanitized reply, got: ${e2eSanitized}`);
+  const parsedToken = new URL(urlMatch[0]).searchParams.get('t');
+  const verifiedPayload = verifyShopToken(parsedToken);
+  assert.equal(verifiedPayload?.p, '29729107746721896');
 
   console.log('All messenger-shop-rules tests passed!');
 }

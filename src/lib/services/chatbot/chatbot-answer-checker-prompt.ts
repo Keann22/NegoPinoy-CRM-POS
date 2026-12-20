@@ -97,6 +97,9 @@ export function buildCheckerPrompt(params: {
   const custDetails = [
     cust?.fullName || '(name from Facebook/CRM profile)',
     `Overdue lay-away: ${cust?.hasOverdueLayaway ? 'YES (no product pitch allowed)' : 'no'}`,
+    cust?.hasCompletedInstallment
+      ? 'Repeat installment: QUALIFIED (cash price / 0% interest)'
+      : 'Repeat installment: NOT yet qualified (no fully paid 1st installment)',
     cust?.deliveryAddress ? `Addr: ${cust.deliveryAddress.slice(0, 120)}` : null,
     cust?.mobileNumber ? `Phone: ${cust.mobileNumber}` : null,
     cust?.storeCredit && cust.storeCredit > 0 ? `Store credit: ₱${Math.round(cust.storeCredit)}` : null,
@@ -147,6 +150,7 @@ Verdict rules:
 - Do NOT flag the customer's name/honorific — the bot sees their Facebook/CRM profile name.
 - Do NOT flag references to known customer CRM details, prior inquiries, or ad context listed in Store Facts.
 - Layer 1 already checked catalog prices and 20% lay-away / 50%+3-month installment math (±₱5 rounding); do NOT second-guess valid rounded lay-away/installment math.
+- Flag "unsupported_fact" ("hold") if the draft wrongly claims repeat/2nd+ installments after a fully paid 1st installment still have interest, or wrongly promises 0% interest on a customer's 1st installment when they are NOT yet qualified.
 - Never return "hold" solely because the draft hands off to the sales team ("ipapasa sa team" / "iche-check ng team"). Handing off to the team is NOT a contradiction. Use "ok" when the answer isn't in Store Facts, or "fix" at most.
 - When the customer asks an ambiguous size-only question (e.g. "magkano tong 38cm?") and same-day chat mentions a different product or no clear model, flag "wrong_product" ("hold") if the draft assumes one specific model from months ago without clarifying or listing alternatives.
 - Shortening a catalog product name so it collides with a differently priced catalog item (e.g. calling "Gas Stove Rack with LPG Stand ₱1,700" just "Gas Stove Rack ₱1,700" when "GAS STOVE RACK" is ₱2,150) counts as "wrong_product" ("hold"), not "other".

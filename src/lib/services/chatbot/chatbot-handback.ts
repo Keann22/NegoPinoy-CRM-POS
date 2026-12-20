@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { CopilotHandoffIntent, EscalationKind, MetaTransferReason } from '@/types';
-import type { MetaThreadClassification } from './meta-thread-state';
+import { isTrivialCustomerMessage, type MetaThreadClassification } from './meta-thread-state';
 
 /**
  * Bot first, agents step in (owner, 2026-12-17). After an agent steps into a chat, the bot stays
@@ -113,13 +113,18 @@ export function decideEscalationPath(params: {
   return { needsEscalation, cannotAnswer, draftOnlyOnly: needsEscalation && !cannotAnswer && !params.sensitiveStaged };
 }
 
-/** The first customer message after the agent's last message: how long the customer has waited. */
+/** The first non-trivial customer message after the agent's last message: how long the customer has waited. */
 export function firstCustomerMessageAfter(
   transcript: MetaThreadClassification['cleanTranscript'],
   afterIso: string
 ): string | null {
   const afterMs = Date.parse(afterIso);
-  const first = transcript.find((t) => t.sender === 'customer' && Date.parse(t.createdAt) > afterMs);
+  const first = transcript.find(
+    (t) =>
+      t.sender === 'customer' &&
+      Date.parse(t.createdAt) > afterMs &&
+      (t.hasImage || !isTrivialCustomerMessage(t.text))
+  );
   return first?.createdAt ?? null;
 }
 

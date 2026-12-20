@@ -13,7 +13,7 @@ import type {
 } from '@/types';
 import type { PancakeSendResult } from './pancake-client';
 import { getPancakeConfig, PANCAKE_API_V1_BASE } from './pancake-client';
-import { normalizePancakeTimestamp } from './pancake-webhook-parser';
+import { extractAttachmentInfo, normalizePancakeTimestamp } from './pancake-webhook-parser';
 
 export const PANCAKE_API_V2_BASE = 'https://pages.fm/api/public_api/v2';
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -98,18 +98,26 @@ function parseAdClickItem(raw: unknown): PancakeAdClick | null {
 
 function parseMessageText(msg: Record<string, unknown>): { text: string; attachmentUrl: string | null } {
   const rawList = Array.isArray(msg.attachments) ? msg.attachments : [];
-  let attachmentUrl: string | null = null;
+  let firstHttpUrl: string | null = null;
   for (const item of rawList) {
     const att = asObj(item);
     const url = asStr(att?.url) || asStr(att?.file_url) || asStr(asObj(att?.payload)?.url);
     if (url && /^https?:\/\//i.test(url)) {
-      attachmentUrl = url;
+      firstHttpUrl = url;
       break;
     }
   }
   const orig = asStr(msg.original_message);
   const plain = orig || (asStr(msg.message) || '').replace(/<\/?[a-z][^>]*>/gi, ' ').replace(/\s+/g, ' ').trim();
-  return { text: plain || (attachmentUrl ? '[Sent an attachment]' : ''), attachmentUrl };
+  const attInfo = extractAttachmentInfo(msg.attachments, msg);
+  if (attInfo.fallbackText === '[Sent a sticker]' && !plain) {
+    return { text: '[Sent a sticker]', attachmentUrl: null };
+  }
+  const attachmentUrl = attInfo.imageUrl ?? firstHttpUrl;
+  return {
+    text: plain || attInfo.fallbackText || (attachmentUrl ? '[Sent an attachment]' : ''),
+    attachmentUrl,
+  };
 }
 
 /** Lists conversations from Pancake v2 API (`GET /pages/{page_id}/conversations`). */

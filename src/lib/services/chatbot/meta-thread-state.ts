@@ -44,6 +44,15 @@ const META_NOISE_PATTERNS = [
 ];
 
 const TRIVIAL_ACK_RE = /^(get started|ok|okay|oki|cge|sige|sge|ty|tysm|tnx|thanks|thank you|salamat|noted|copy|po|opo|kk|👍|🙏|❤️|😊|👌|\.+|!+|\[sent a sticker\]|\[thumbs up\])$/i;
+const ACK_CORE_WORDS = new Set([
+  'ok', 'okay', 'oki', 'okie', 'cge', 'sige', 'sge',
+  'ty', 'tysm', 'tnx', 'thanks', 'thank', 'salamat', 'noted', 'copy', 'kk',
+]);
+const CLOSING_ACK_WORDS = new Set([
+  ...ACK_CORE_WORDS,
+  'you', 'maraming', 'po', 'opo', 'maam', "ma'am", 'mam', 'sir',
+]);
+const ACK_EMOJI_AND_PUNCT_RE = /[👍🙏❤️❤😊☺👌🥰😍😄😁💕💖🫶✨🤗🙂👋\uFE0F.,!~]+/g;
 
 export function isTransferTriggerMessage(text: string | null | undefined): boolean {
   if (!text) return false;
@@ -82,7 +91,13 @@ export function isTrivialCustomerMessage(text: string | null | undefined, imageU
   }
   if (!cleaned) return true;
   if (cleaned === '[Sent a photo]') return false;
-  return TRIVIAL_ACK_RE.test(cleaned);
+  if (TRIVIAL_ACK_RE.test(cleaned)) return true;
+  if (cleaned.includes('?')) return false;
+  const stripped = cleaned.replace(ACK_EMOJI_AND_PUNCT_RE, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!stripped) return true;
+  const words = stripped.split(' ');
+  if (words.length > 6) return false;
+  return words.every((w) => CLOSING_ACK_WORDS.has(w)) && words.some((w) => ACK_CORE_WORDS.has(w));
 }
 
 /** Meta's AI handing the chat over ("I've connected you with our team") answers nothing. */
@@ -299,6 +314,8 @@ export function chatContextForSearch(
     .slice(-900);
 }
 
+const META_AI_STALE_MS = 24 * 3_600_000;
+
 /**
  * Classifies a Messenger thread's current ownership based on chronological `conversation_logs`.
  * Separates Meta AI control messages, admin noise, bot messages (`sent_by_bot`), and real human replies.
@@ -312,6 +329,7 @@ export function classifyMetaThread(logsChronological: ThreadLogRow[]): MetaThrea
   let latestHumanReplyAt: string | null = null;
   let latestHumanTakeoverAt: string | null = null;
   let latestCustomerMessageAt: string | null = null;
+  let lastMetaAiActivityMs: number | null = null;
   const cleanTranscript: MetaThreadClassification['cleanTranscript'] = [];
 
   for (const row of logsChronological) {
@@ -326,6 +344,8 @@ export function classifyMetaThread(logsChronological: ThreadLogRow[]): MetaThrea
 
     if (META_AI_CLAIM_RE.test(text)) {
       state = 'meta_ai';
+      const ms = Date.parse(row.created_at);
+      lastMetaAiActivityMs = Number.isFinite(ms) ? ms : lastMetaAiActivityMs;
       continue;
     }
 
@@ -333,12 +353,14 @@ export function classifyMetaThread(logsChronological: ThreadLogRow[]): MetaThrea
       state = 'transferred_to_us';
       transferReason = extractTransferReason(text);
       transferAt = row.created_at;
+      lastMetaAiActivityMs = null;
       continue;
     }
 
     if (META_HUMAN_TAKEOVER_RE.test(text)) {
       state = 'human_taken_over';
       latestHumanTakeoverAt = row.created_at;
+      lastMetaAiActivityMs = null;
       continue;
     }
 
@@ -362,11 +384,28 @@ export function classifyMetaThread(logsChronological: ThreadLogRow[]): MetaThrea
     }
 
     if (isBot) {
+      if (state === 'meta_ai') {
+        state = 'idle';
+        lastMetaAiActivityMs = null;
+      }
       cleanTranscript.push({ sender: 'bot', text, createdAt: row.created_at, hasImage });
       continue;
     }
 
+    const isCrmStaff = typeof meta.sent_by_staff === 'string' && meta.sent_by_staff.trim().length > 0;
+    if (state === 'meta_ai' && !isCrmStaff) {
+      const rowMs = Date.parse(row.created_at);
+      const metaAiFresh =
+        lastMetaAiActivityMs === null || !Number.isFinite(rowMs) || rowMs - lastMetaAiActivityMs <= META_AI_STALE_MS;
+      if (metaAiFresh) {
+        if (Number.isFinite(rowMs)) lastMetaAiActivityMs = rowMs;
+        cleanTranscript.push({ sender: 'bot', text, createdAt: row.created_at, hasImage });
+        continue;
+      }
+    }
+
     // Real human agent reply (from Meta Business Suite or Live Chat).
+    lastMetaAiActivityMs = null;
     latestHumanReply = text;
     latestHumanReplyAt = row.created_at;
     state = 'human_taken_over';

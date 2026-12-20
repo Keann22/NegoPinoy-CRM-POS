@@ -1,15 +1,12 @@
 import { after, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { acquireScanLeaseWithWait, releaseScanLease } from '@/lib/services/chatbot/chatbot-auto-scan';
-import { scanTransferredInquiries } from '@/lib/services/chatbot/chatbot-burst-worker';
-import { loadChatbotSettingsAndRules } from '@/lib/services/chatbot/chatbot-settings-service';
+import { runRealtimeChatbotTrigger } from '@/lib/services/chatbot/chatbot-webhook-trigger';
 import {
   ingestPancakeWebhookEvent,
   verifyPancakeWebhookSecret,
 } from '@/lib/services/pancake/pancake-webhook-service';
 import { ingestPancakeCommentWebhookEvent } from '@/lib/services/pancake/pancake-comment-sync-service';
 import { processSingleCommentWithAi } from '@/lib/services/chatbot/chatbot-comment-reply-service';
-import { runThrottledAutoScan } from '@/lib/services/messenger-ai/messenger-copilot-service';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -75,67 +72,14 @@ export async function POST(req: Request) {
       const triggerCreatedAt = result.createdAt;
       after(async () => {
         try {
-          const { settings } = await loadChatbotSettingsAndRules(supabase);
-          if (!settings.shadowScanEnabled && !settings.autoSendEnabled) return;
-          if (settings.quietWindowSeconds > 45) return;
-
-          const waitMs =
-            Math.min(Math.max(settings.quietWindowSeconds, 0), 25) * 1000 +
-            (settings.quietWindowSeconds > 0 ? 500 : 0);
-          if (waitMs > 0) {
-            await new Promise((r) => setTimeout(r, waitMs));
-          }
-
-          const { data: latest } = await supabase
-            .from('conversation_logs')
-            .select('id, created_at, metadata, chatbot_processed_at')
-            .eq('customer_psid', triggerPsid)
-            .eq('sender_type', 'customer')
-            .order('created_at', { ascending: false })
-            .limit(1)
-            .maybeSingle();
-
-          if (latest?.chatbot_processed_at) return;
-          const latestMid = (latest?.metadata as Record<string, unknown> | null)?.fb_mid;
-          if (triggerMsgId && typeof latestMid === 'string' && latestMid !== triggerMsgId) {
-            return;
-          }
-          if (
-            triggerCreatedAt &&
-            latest?.created_at &&
-            new Date(String(latest.created_at)).getTime() > new Date(triggerCreatedAt).getTime()
-          ) {
-            return;
-          }
-
-          const lease = await acquireScanLeaseWithWait(supabase, 45, Math.max(4_000, 35_000 - waitMs), 2_500);
-          if (!lease) return;
-
-          try {
-            if (latest?.id) {
-              const { data: recheck } = await supabase
-                .from('conversation_logs')
-                .select('chatbot_processed_at')
-                .eq('id', latest.id)
-                .maybeSingle();
-              if (recheck?.chatbot_processed_at) return;
-            }
-            await scanTransferredInquiries(supabase, {
-              maxThreads: 4,
-              maxCandidates: 20,
-              timeBudgetMs: Math.max(8_000, 45_000 - waitMs),
-              prioritizePsid: triggerPsid,
-              quietGraceSeconds: 2,
-            });
-          } finally {
-            await releaseScanLease(supabase, lease);
-          }
+          await runRealtimeChatbotTrigger(supabase, {
+            psid: triggerPsid,
+            messageId: triggerMsgId,
+            createdAt: triggerCreatedAt,
+            source: 'pancake_webhook',
+          });
         } catch (err) {
           console.error('[PancakeWebhook] Background scan failed:', err);
-        } finally {
-          await runThrottledAutoScan(supabase).catch((err) => {
-            console.error('[PancakeWebhook] Copilot auto-scan failed:', err);
-          });
         }
       });
     }

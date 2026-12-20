@@ -29,11 +29,25 @@ export function withoutUrgency(text: string): string {
   return out.replace(/[ \t]+\n/g, '\n').trim();
 }
 
-/**
- * Messenger shows markdown as raw characters, so bold/italic markers are stripped
- * and "* " / "- " bullets become "• ".
- */
-export function toMessengerText(text: string): string {
+const URL_RE = /https?:\/\/[^\s<>()]+/gi;
+
+function withProtectedUrls(text: string, transform: (safeText: string) => string): string {
+  const urls: string[] = [];
+  const masked = text.replace(URL_RE, (raw) => {
+    const trailingMatch = raw.match(/[.,!?;:]+$/);
+    const trailing = trailingMatch ? trailingMatch[0] : '';
+    const cleanUrl = trailing ? raw.slice(0, -trailing.length) : raw;
+    if (!cleanUrl) return raw;
+    const idx = urls.length;
+    urls.push(cleanUrl);
+    return `\uE000URL${idx}\uE001${trailing}`;
+  });
+  const transformed = transform(masked);
+  if (urls.length === 0) return transformed;
+  return transformed.replace(/\uE000URL(\d+)\uE001/g, (_m, idx) => urls[Number(idx)] ?? '');
+}
+
+function applyMessengerText(text: string): string {
   return withoutUrgency(text)
     .replace(/\*\*(.+?)\*\*/g, '$1')
     .replace(/__(.+?)__/g, '$1')
@@ -42,11 +56,21 @@ export function toMessengerText(text: string): string {
     .trim();
 }
 
+/**
+ * Messenger shows markdown as raw characters, so bold/italic markers are stripped
+ * and "* " / "- " bullets become "• ".
+ */
+export function toMessengerText(text: string): string {
+  return withProtectedUrls(text, applyMessengerText);
+}
+
 /** Applies Messenger text + urgency guards and strips accidental internal tool terms. */
 export function sanitizeCustomerFacingText(text: string): string {
-  return toMessengerText(text)
-    .replace(/\b(?:Sales\s+)?Copilot\b/gi, 'aming sales team')
-    .replace(/\b(?:CRM|AI\s+agent|chatbot)\b/gi, 'team namin')
-    .replace(/[ \t]{2,}/g, ' ')
-    .trim();
+  return withProtectedUrls(text, (safe) =>
+    applyMessengerText(safe)
+      .replace(/\b(?:Sales\s+)?Copilot\b/gi, 'aming sales team')
+      .replace(/\b(?:CRM|AI\s+agent|chatbot)\b/gi, 'team namin')
+      .replace(/[ \t]{2,}/g, ' ')
+      .trim()
+  );
 }

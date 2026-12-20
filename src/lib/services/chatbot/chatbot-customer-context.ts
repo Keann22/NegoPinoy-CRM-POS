@@ -46,6 +46,7 @@ export interface RetrievedCustomerProfile {
   unboughtInquiries: string[];
   salesTips: string[];
   hasOverdueLayaway: boolean;
+  hasCompletedInstallment: boolean;
   orders: CustomerOrderContextItem[];
 }
 
@@ -74,7 +75,7 @@ export async function loadCustomerContext(
   if (!custRow?.id) return null;
   const customerId = String(custRow.id);
 
-  const [profileRes, ordersRes] = await Promise.all([
+  const [profileRes, ordersRes, completedInstRes] = await Promise.all([
     supabase
       .from('customer_profiles')
       .select('persona_type, persona_label, summary, interests, buying_style, life_clues, objections_and_pain_points, unbought_inquiries, sales_tips, next_action_type')
@@ -87,6 +88,14 @@ export async function loadCustomerContext(
       .neq('status', 'Cancelled')
       .order('order_date', { ascending: false })
       .limit(8),
+    supabase
+      .from('orders')
+      .select('id', { count: 'exact', head: true })
+      .eq('customer_id', customerId)
+      .eq('payment_method', 'Installment')
+      .not('status', 'in', '("Cancelled","Returned")')
+      .lte('balance_due', 0.01)
+      .gt('amount_paid', 0),
   ]);
 
   const today = phtToday();
@@ -124,6 +133,17 @@ export async function loadCustomerContext(
       o.nextDueDate < today &&
       !['Shipped', 'Completed', 'Delivered', 'Returned'].includes(o.status)
   );
+  // Owner 2026-12-19: Only customers who have gotten & fully paid a 1st Installment unlock cash-price (0% interest) on their next installment.
+  const hasCompletedInstallment =
+    Number(completedInstRes.count || 0) > 0 ||
+    orders.some(
+      (o) =>
+        o.paymentMethod === 'Installment' &&
+        o.status !== 'Cancelled' &&
+        o.status !== 'Returned' &&
+        o.balanceDue <= 0.01 &&
+        o.amountPaid > 0
+    );
 
   // Strip internal SPX rider reminder if address/note ever references it.
   const addressParts = [custRow.address_line, custRow.city, custRow.province]
@@ -185,6 +205,7 @@ export async function loadCustomerContext(
     unboughtInquiries,
     salesTips: toList(profileRes.data?.sales_tips, 3),
     hasOverdueLayaway,
+    hasCompletedInstallment,
     orders,
   };
 }

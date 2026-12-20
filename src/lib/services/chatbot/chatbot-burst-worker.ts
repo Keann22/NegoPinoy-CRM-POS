@@ -14,16 +14,14 @@ import { dispatchBurstReplyAndHandoff } from './chatbot-burst-dispatch';
 import { checkChatbotAnswer, countTodayCheckerAiCalls } from './chatbot-answer-checker';
 import {
   isNudgeAboutPending,
-  parsePendingHandoff,
 } from './chatbot-pending-handoff';
-import { prunePendingForOpenCard } from './chatbot-tier2-safety';
+import { prepareThreadWithLiveSync, type ThreadLogWithCustomerName } from './chatbot-live-sync';
 import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
 import {
   botMayAnswerThread,
   classifyEscalationKind,
   hasSensitiveOpenCard,
   logIdsToMarkWhilePaused,
-  runHandBackStep,
 } from './chatbot-handback';
 import {
   findOpenShopOrderForThread,
@@ -33,15 +31,8 @@ import {
 } from './chatbot-shop-verifier';
 import {
   chatContextForSearch,
-  classifyMetaThread,
-  computeActiveHumanPause,
   earlierTranscriptText,
-  isMetaSystemOrNoise,
   pickRecentCustomerImageUrl,
-  pickUnansweredCustomerLogs,
-  isTransferTriggerMessage,
-  isTrivialCustomerMessage,
-  type ThreadLogRow,
 } from './meta-thread-state';
 
 export async function scanTransferredInquiries(
@@ -126,12 +117,36 @@ export async function scanTransferredInquiries(
       .order('created_at', { ascending: false })
       .limit(45); // room for the 30-line earlier transcript (noise rows are skipped)
 
-    const logsChron = ((rawLogs || []) as Array<ThreadLogRow & { customer_name?: string | null }>).reverse();
-    if (logsChron.length === 0) continue;
+    const initialLogsChron = ((rawLogs || []) as ThreadLogWithCustomerName[]).reverse();
+    if (initialLogsChron.length === 0) continue;
 
-    const cls = classifyMetaThread(logsChron);
-    const unprocLogs = logsChron.filter((l) => !l.chatbot_processed_at);
-    const unprocIds = unprocLogs.map((l) => l.id);
+    const { data: existingSess } = await supabase
+      .from('chatbot_sessions')
+      .select('*')
+      .eq('psid', psid)
+      .maybeSingle();
+
+    const {
+      logsChron,
+      cls,
+      unprocLogs,
+      unprocIds,
+      activePending,
+      pendingCleared,
+      handBack,
+      humanPause,
+      sessionPausedUntil: sessPausedUntil,
+      customerLines,
+    } = await prepareThreadWithLiveSync(supabase, {
+      psid,
+      initialLogsChron,
+      existingSess: (existingSess as Record<string, unknown> | null) ?? null,
+      settings,
+      quietSec,
+      quietGraceSeconds: opts.quietGraceSeconds,
+      targetPsid: opts.targetPsid,
+      bypassPause: opts.bypassPause,
+    });
 
     // Shadow Mode pairing: if a human replied after our latest un-paired draft, record actual_staff_reply.
     if (cls.latestHumanReply && cls.latestHumanReplyAt) {
@@ -152,33 +167,6 @@ export async function scanTransferredInquiries(
       }
     }
 
-    const { data: existingSess } = await supabase
-      .from('chatbot_sessions')
-      .select('*')
-      .eq('psid', psid)
-      .maybeSingle();
-
-    const rawPending = parsePendingHandoff(existingSess?.pending_handoff_json);
-    const { activePending, pendingCleared } = await prunePendingForOpenCard(
-      supabase,
-      psid,
-      rawPending,
-      cls.latestHumanReplyAt
-    );
-
-    // Bot first (owner, 2026-12-17): an agent who stepped in and forgot to hand back gets 30 minutes.
-    const { decision: handBack, humanPause, sessionPausedUntil: sessPausedUntil } = await runHandBackStep(supabase, {
-      psid,
-      cls,
-      humanPause: computeActiveHumanPause({
-        cls,
-        humanPauseHours: settings.humanPauseHours,
-        manualResumeReason: typeof existingSess?.paused_reason === 'string' ? existingSess.paused_reason : null,
-      }),
-      session: existingSess,
-      onlyAfterMetaTransfer: settings.onlyAfterMetaTransfer,
-      bypassPause: opts.bypassPause,
-    });
     const isManualPaused = Boolean(
       existingSess?.bot_paused || (sessPausedUntil && new Date(String(sessPausedUntil)).getTime() > Date.now())
     );
@@ -249,23 +237,7 @@ export async function scanTransferredInquiries(
       if (elapsedSec + (opts.quietGraceSeconds ?? 0) < quietSec) continue;
     }
 
-    // What to answer: on a transfer, the customer's messages our page hasn't answered yet
-    // (incl. ones before Meta handed over); otherwise the new unprocessed ones.
-    const hasTransferInUnproc = unprocLogs.some((l) => isTransferTriggerMessage(l.message_text));
-    const customerLines =
-      hasTransferInUnproc || opts.targetPsid
-        ? pickUnansweredCustomerLogs(logsChron)
-        : unprocLogs
-            .filter((l) => {
-              const imgUrl = typeof l.metadata?.image_url === 'string' ? l.metadata.image_url : null;
-              return (
-                l.sender_type === 'customer' &&
-                !isMetaSystemOrNoise(l.message_text) &&
-                !isTrivialCustomerMessage(l.message_text, imgUrl)
-              );
-            })
-            .slice(-6);
-
+    // What to answer (already computed and live-verified in prepareThreadWithLiveSync).
     if (customerLines.length === 0) {
       await markLogsProcessed(supabase, unprocIds);
       continue;

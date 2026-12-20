@@ -26,6 +26,7 @@ export const CHATBOT_POLICY_CONSTANTS = {
 export interface AnswerRuleCustomerContext {
   fullName?: string | null;
   hasOverdueLayaway?: boolean;
+  hasCompletedInstallment?: boolean;
   deliveryAddress?: string | null;
   mobileNumber?: string | null;
   storeCredit?: number | null;
@@ -133,6 +134,14 @@ function buildAllowedAmounts(input: AnswerRuleInput): { allowed: AllowedAmount[]
       addAllowed(allowed, base * 0.01, 1);
       addAllowed(allowed, base * 1.01, 1);
       for (let q = 2; q <= 5; q++) addAllowed(allowed, base * q * 0.2, 5);
+      const cashDown50 = base * (CHATBOT_POLICY_CONSTANTS.installmentDownPct / 100);
+      const cashMonthly = (base - cashDown50) / CHATBOT_POLICY_CONSTANTS.installmentMonths;
+      addAllowed(allowed, cashDown50, 5);
+      addAllowed(allowed, cashMonthly, 5);
+      for (let q = 2; q <= 5; q++) {
+        addAllowed(allowed, cashDown50 * q, 5);
+        addAllowed(allowed, cashMonthly * q, 5);
+      }
     }
     if (p.installmentPrice && p.installmentPrice > 0) {
       const down50 = p.installmentPrice * (CHATBOT_POLICY_CONSTANTS.installmentDownPct / 100);

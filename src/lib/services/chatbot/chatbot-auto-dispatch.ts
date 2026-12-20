@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { BuyerNeedsMemory, ChatbotSettings } from '@/types';
 import { sendMessengerReply } from './messenger-send-service';
 import { isAgentKeepsReason } from './chatbot-handback';
+import { syncThreadMessagesLive } from './chatbot-live-sync';
 import {
   isHumanTakeoverMessage,
   isMetaHandoffMessage,
@@ -72,11 +73,29 @@ export async function enrichEmptyCustomerFields(
   }
 }
 
+function hasHumanAgentRow(
+  rows: Array<{ id?: unknown; message_text?: unknown; metadata?: unknown }> | null | undefined,
+  seenIds: Set<string> | null
+): boolean {
+  return (rows || []).some((row) => {
+    if (seenIds?.has(String(row.id))) return false;
+    const text = row.message_text as string | null;
+    if (isHumanTakeoverMessage(text)) return true;
+    const meta = (row.metadata as Record<string, unknown> | null) ?? null;
+    if (meta?.sent_by_bot === true || meta?.delivery === 'failed') return false;
+    return !isMetaSystemOrNoise(text) && !isMetaHandoffMessage(text);
+  });
+}
+
 export async function hasHumanInterventionDuringGeneration(
   supabase: SupabaseClient,
   psid: string,
   sinceIso: string,
-  classifiedLogIds?: string[]
+  classifiedLogIds?: string[],
+  opts?: {
+    skipLiveSync?: boolean;
+    liveSyncOpts?: Parameters<typeof syncThreadMessagesLive>[2];
+  }
 ): Promise<boolean> {
   const { data: sess } = await supabase
     .from('chatbot_sessions')
@@ -91,25 +110,32 @@ export async function hasHumanInterventionDuringGeneration(
     return true;
   }
 
-  const baseQuery = supabase
-    .from('conversation_logs')
-    .select('id, message_text, metadata')
-    .eq('customer_psid', psid)
-    .eq('sender_type', 'agent');
-  const rangedQuery = classifiedLogIds?.length
-    ? baseQuery.gte('created_at', sinceIso)
-    : baseQuery.gt('created_at', sinceIso);
-  const { data: recentAgents } = await rangedQuery.limit(10);
+  const queryRecentAgents = async () => {
+    const baseQuery = supabase
+      .from('conversation_logs')
+      .select('id, message_text, metadata')
+      .eq('customer_psid', psid)
+      .eq('sender_type', 'agent');
+    const rangedQuery = classifiedLogIds?.length
+      ? baseQuery.gte('created_at', sinceIso)
+      : baseQuery.gt('created_at', sinceIso);
+    const { data } = await rangedQuery.limit(10);
+    return data;
+  };
 
   const seenIds = classifiedLogIds?.length ? new Set(classifiedLogIds) : null;
-  return (recentAgents || []).some((row) => {
-    if (seenIds?.has(String(row.id))) return false;
-    const text = row.message_text as string | null;
-    if (isHumanTakeoverMessage(text)) return true;
-    const meta = (row.metadata as Record<string, unknown> | null) ?? null;
-    if (meta?.sent_by_bot === true || meta?.delivery === 'failed') return false;
-    return !isMetaSystemOrNoise(text) && !isMetaHandoffMessage(text);
-  });
+  if (hasHumanAgentRow(await queryRecentAgents(), seenIds)) {
+    return true;
+  }
+
+  if (!opts?.skipLiveSync) {
+    const syncRes = await syncThreadMessagesLive(supabase, psid, opts?.liveSyncOpts);
+    if (syncRes.insertedAgentCount > 0 || (syncRes.source === 'meta' && syncRes.insertedCount > 0)) {
+      return hasHumanAgentRow(await queryRecentAgents(), seenIds);
+    }
+  }
+
+  return false;
 }
 
 /**

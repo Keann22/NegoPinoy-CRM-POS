@@ -14,6 +14,70 @@ const VERIFY_TOKEN = () => Deno.env.get("META_VERIFY_TOKEN")!;
 const OWNER_PSID = () => Deno.env.get("OWNER_PSID") ?? "";
 const APP_SECRET = () => Deno.env.get("META_APP_SECRET") ?? "";
 
+let cachedCronConfig: { baseUrl: string; cronSecret: string; expiresAt: number } | null = null;
+let warnedMissingCronConfig = false;
+
+async function getCronTriggerConfig(): Promise<{ baseUrl: string; cronSecret: string } | null> {
+  const envUrl = Deno.env.get("CRM_APP_URL")?.trim() ?? "";
+  const envSecret = Deno.env.get("CRON_SECRET")?.trim() ?? "";
+  if (envUrl && envSecret) {
+    return { baseUrl: envUrl, cronSecret: envSecret };
+  }
+  const now = Date.now();
+  if (cachedCronConfig && cachedCronConfig.expiresAt > now) {
+    return { baseUrl: cachedCronConfig.baseUrl, cronSecret: cachedCronConfig.cronSecret };
+  }
+  try {
+    const { data, error } = await supabase.rpc("get_cron_trigger_config");
+    if (error) {
+      console.warn("get_cron_trigger_config RPC error:", error.message);
+      return null;
+    }
+    const row = Array.isArray(data) ? data[0] : data;
+    const baseUrl = String(envUrl || row?.base_url || "").trim();
+    const cronSecret = String(envSecret || row?.cron_secret || "").trim();
+    if (!baseUrl || !cronSecret) return null;
+    cachedCronConfig = { baseUrl, cronSecret, expiresAt: now + 5 * 60_000 };
+    return { baseUrl, cronSecret };
+  } catch (err) {
+    console.warn("getCronTriggerConfig failed:", err);
+    return null;
+  }
+}
+
+async function triggerVercelChatbotScan(
+  psid: string,
+  messageId: string | null,
+  createdAt: string
+): Promise<void> {
+  const cfg = await getCronTriggerConfig();
+  if (!cfg) {
+    if (!warnedMissingCronConfig) {
+      warnedMissingCronConfig = true;
+      console.warn("Cron trigger config missing (app_base_url / cron_secret); skipping Vercel ping.");
+    }
+    return;
+  }
+  try {
+    const endpoint = `${cfg.baseUrl.replace(/\/+$/, "")}/api/cron/chatbot-scan`;
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${cfg.cronSecret}`,
+      },
+      body: JSON.stringify({ psid, messageId, createdAt, source: "meta_webhook" }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      console.warn(`Vercel chatbot-scan trigger returned ${res.status}: ${body.slice(0, 200)}`);
+    }
+  } catch (err) {
+    console.warn(`Vercel chatbot-scan trigger failed for PSID ${psid}:`, err);
+  }
+}
+
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -322,6 +386,7 @@ Deno.serve(async (req: Request) => {
 async function processWebhookBody(body: any) {
   const entries = body.entry ?? [];
   let totalMessagingEvents = 0;
+  const triggeredPsids = new Map<string, { messageId: string | null; createdAt: string }>();
 
   for (const entry of entries) {
     if (Array.isArray(entry.changes) && entry.changes.length > 0) {
@@ -397,12 +462,24 @@ async function processWebhookBody(body: any) {
 
       try {
         console.log(`Handling message for PSID: ${psid}, isEcho: ${isEcho}, text: "${text}"`);
-        await handleMessage(psid, text, senderName, isEcho, imageUrl, fbMid);
+        const insertedCustomerMsg = await handleMessage(psid, text, senderName, isEcho, imageUrl, fbMid);
+        if (insertedCustomerMsg) {
+          triggeredPsids.set(psid, { messageId: fbMid, createdAt: new Date().toISOString() });
+        }
         console.log(`Successfully processed message for PSID: ${psid}`);
       } catch (err) {
         console.error(`handleMessage execution error for PSID ${psid}:`, err);
       }
     }
+  }
+
+  // Trigger Vercel real-time chatbot/Copilot scan immediately before Graph API sync pagination
+  if (triggeredPsids.size > 0) {
+    await Promise.allSettled(
+      Array.from(triggeredPsids.entries()).map(([psid, info]) =>
+        triggerVercelChatbotScan(psid, info.messageId, info.createdAt)
+      )
+    );
   }
 
   // Also sync recent conversations from Graph API whenever messaging webhook fires (skip for feed-only webhooks)
@@ -526,7 +603,7 @@ async function handleMessage(
   isEcho: boolean = false,
   imageUrl: string | null = null,
   fbMid: string | null = null
-) {
+): Promise<boolean> {
   if (fbMid) {
     const { data: existingMid } = await supabase
       .from("conversation_logs")
@@ -535,7 +612,7 @@ async function handleMessage(
       .limit(1);
     if (existingMid && existingMid.length > 0) {
       console.log(`Skipping duplicate fb_mid=${fbMid} for PSID ${psid}.`);
-      return;
+      return false;
     }
   }
 
@@ -594,7 +671,7 @@ async function handleMessage(
     );
     if (hasNonFailedOtherSource) {
       console.log(`Skipping duplicate echo for CRM-sent reply to PSID ${psid}.`);
-      return;
+      return false;
     }
 
     console.log(`Logging Admin/Agent reply to conversation_logs for PSID ${psid}...`);
@@ -615,7 +692,7 @@ async function handleMessage(
     if (echoInsErr && echoInsErr.code !== "23505") {
       throw echoInsErr;
     }
-    return; // Stop processing further AI/CRM extraction for admin outgoing messages
+    return false; // Stop processing further AI/CRM extraction for admin outgoing messages
   }
 
   // Cross-source customer dedup when Pancake webhook already ingested this message
@@ -638,7 +715,7 @@ async function handleMessage(
     );
     if (hasPancakeOrOtherMid) {
       console.log(`Skipping cross-source duplicate customer message for PSID ${psid}.`);
-      return;
+      return false;
     }
   }
 
@@ -660,7 +737,7 @@ async function handleMessage(
     },
   ]);
   if (custInsErr) {
-    if (custInsErr.code === "23505") return;
+    if (custInsErr.code === "23505") return false;
     throw custInsErr;
   }
 
@@ -695,6 +772,7 @@ async function handleMessage(
   } catch (searchErr) {
     console.error(`Non-fatal product search error for PSID ${psid}:`, searchErr);
   }
+  return true;
 }
 
 async function extractAndUpdateCRM(psid: string, message: string) {

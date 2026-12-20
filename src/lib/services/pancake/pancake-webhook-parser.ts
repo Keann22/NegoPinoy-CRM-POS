@@ -78,7 +78,7 @@ function stripBasicHtml(raw: string): string {
     .trim();
 }
 
-function extractAttachmentInfo(
+export function extractAttachmentInfo(
   attachments: unknown,
   msg: Record<string, unknown>
 ): { imageUrl: string | null; fallbackText: string | null } {

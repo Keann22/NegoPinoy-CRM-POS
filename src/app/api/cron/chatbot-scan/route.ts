@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { acquireScanLease, releaseScanLease } from '@/lib/services/chatbot/chatbot-auto-scan';
 import { scanTransferredInquiries } from '@/lib/services/chatbot/chatbot-burst-worker';
@@ -7,6 +7,8 @@ import { loadChatbotSettingsAndRules } from '@/lib/services/chatbot/chatbot-sett
 import { syncRecentPancakeComments } from '@/lib/services/pancake/pancake-comment-sync-service';
 import { runThrottledHandoverWatchScan } from '@/lib/services/chatbot/handover-watch-service';
 import { runThrottledFollowupScan } from '@/lib/services/chatbot/chat-followup-service';
+import { runRealtimeChatbotTrigger } from '@/lib/services/chatbot/chatbot-webhook-trigger';
+import { runThrottledAutoScan } from '@/lib/services/messenger-ai/messenger-copilot-service';
 import { verifyPancakeWebhookSecret } from '@/lib/services/pancake/pancake-webhook-parser';
 
 export const dynamic = 'force-dynamic';
@@ -17,6 +19,19 @@ const supabase = createClient(
   process.env.SUPABASE_SERVICE_ROLE_KEY!
 );
 
+function verifyCronBearer(req: Request): NextResponse | null {
+  const secret = process.env.CRON_SECRET?.trim();
+  if (!secret) {
+    return NextResponse.json({ error: 'CRON_SECRET not configured' }, { status: 503 });
+  }
+  const authHeader = req.headers.get('authorization') || '';
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+  if (!verifyPancakeWebhookSecret(bearer, secret)) {
+    return NextResponse.json({ error: 'Not allowed' }, { status: 401 });
+  }
+  return null;
+}
+
 /**
  * Scheduled scan for Meta-transferred customer inquiries.
  * Protected by CRON_SECRET (listed under OPEN_PATHS in src/middleware.ts).
@@ -24,15 +39,8 @@ const supabase = createClient(
  */
 export async function GET(req: Request) {
   try {
-    const secret = process.env.CRON_SECRET?.trim();
-    if (!secret) {
-      return NextResponse.json({ error: 'CRON_SECRET not configured' }, { status: 503 });
-    }
-    const authHeader = req.headers.get('authorization') || '';
-    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    if (!verifyPancakeWebhookSecret(bearer, secret)) {
-      return NextResponse.json({ error: 'Not allowed' }, { status: 401 });
-    }
+    const authErr = verifyCronBearer(req);
+    if (authErr) return authErr;
 
     const params = new URL(req.url).searchParams;
     const { settings } = await loadChatbotSettingsAndRules(supabase);
@@ -58,6 +66,7 @@ export async function GET(req: Request) {
       const deadlineMs = Date.now() + 50_000;
       const result = await scanTransferredInquiries(supabase, {
         maxThreads: Math.min(15, Math.max(1, Number(params.get('max')) || 8)),
+        maxCandidates: 40,
         lookbackHours: Math.min(168, Math.max(1, Number(params.get('hours')) || 48)),
         timeBudgetMs: 32_000,
       });
@@ -92,6 +101,12 @@ export async function GET(req: Request) {
           return undefined;
         });
       }
+      if (Date.now() < deadlineMs - 5_000) {
+        await runThrottledAutoScan(supabase).catch((err) => {
+          console.warn('[CronChatbotScan] copilot scan failed:', err);
+          return undefined;
+        });
+      }
 
       await supabase
         .from('chatbot_settings')
@@ -102,6 +117,49 @@ export async function GET(req: Request) {
     } finally {
       await releaseScanLease(supabase, lease);
     }
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      { status: 500 }
+    );
+  }
+}
+
+/**
+ * Real-time trigger called by Supabase `facebook-webhook` after saving a new
+ * incoming customer message. Schedules the scan in `after()` and returns <100ms.
+ */
+export async function POST(req: Request) {
+  try {
+    const authErr = verifyCronBearer(req);
+    if (authErr) return authErr;
+
+    const body = (await req.json().catch(() => null)) as {
+      psid?: unknown;
+      messageId?: unknown;
+      createdAt?: unknown;
+    } | null;
+    const psid = typeof body?.psid === 'string' ? body.psid.trim() : '';
+    if (!psid) {
+      return NextResponse.json({ error: 'Missing psid' }, { status: 400 });
+    }
+    const messageId = typeof body?.messageId === 'string' ? body.messageId.trim() || null : null;
+    const createdAt = typeof body?.createdAt === 'string' ? body.createdAt.trim() || null : null;
+
+    after(async () => {
+      try {
+        await runRealtimeChatbotTrigger(supabase, {
+          psid,
+          messageId,
+          createdAt,
+          source: 'meta_webhook',
+        });
+      } catch (err) {
+        console.error('[CronChatbotScan] Realtime trigger failed:', err);
+      }
+    });
+
+    return NextResponse.json({ ok: true, scheduled: true, psid });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : String(err) },

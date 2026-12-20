@@ -217,6 +217,61 @@ const TODAY = '2026-12-10';
     formatLifeClueForPrompt({ clue: 'Opening a small karinderya', evidence: 'x', kind: 'negosyo', relevantUntil: '2026-12-31' }),
     '[negosyo] Opening a small karinderya (until 2026-12-31)'
   );
+
+  // 7. buildChatbotPrompt surfaces REPEAT INSTALLMENT STATUS (QUALIFIED vs NOT YET QUALIFIED)
+  const baseCust = {
+    id: 'cust-1',
+    fullName: 'Maria Santos',
+    sukiTier: null,
+    stoveType: null,
+    familySize: null,
+    specialtyCuisine: null,
+    preferredPayment: null,
+    preferredHonorific: null,
+    mobileNumber: null,
+    deliveryAddress: null,
+    storeCredit: 0,
+    personaType: null,
+    personaLabel: null,
+    personaSummary: null,
+    interests: [],
+    priceTier: null,
+    shippingPreference: null,
+    paydayPattern: null,
+    lifeClues: [],
+    objectionsAndPainPoints: [],
+    unboughtInquiries: [],
+    salesTips: [],
+    hasOverdueLayaway: false,
+    orders: [],
+  };
+
+  const qualifiedPrompt = buildChatbotPrompt({
+    settings: fakeSettings,
+    enabledTopics: ['faq_policy'],
+    context: { customer: { ...baseCust, hasCompletedInstallment: true }, matchedProducts: [], matchedFaqs: [], pastAnswers: [], adReferral: null },
+    buyerNeeds: {},
+    orderDraft: null,
+    transferReason: null,
+    transcriptText: '',
+    latestCustomerText: 'No interest na po ba next installment?',
+    hasImage: false,
+  });
+  assert.ok(qualifiedPrompt.includes('REPEAT INSTALLMENT STATUS (0% INTEREST / CASH PRICE): QUALIFIED'));
+  assert.ok(qualifiedPrompt.includes('Down payment applies to ALL installments'));
+
+  const notQualifiedPrompt = buildChatbotPrompt({
+    settings: fakeSettings,
+    enabledTopics: ['faq_policy'],
+    context: { customer: { ...baseCust, hasCompletedInstallment: false }, matchedProducts: [], matchedFaqs: [], pastAnswers: [], adReferral: null },
+    buyerNeeds: {},
+    orderDraft: null,
+    transferReason: null,
+    transcriptText: '',
+    latestCustomerText: 'No interest na po ba next installment?',
+    hasImage: false,
+  });
+  assert.ok(notQualifiedPrompt.includes('REPEAT INSTALLMENT STATUS (0% INTEREST / CASH PRICE): NOT YET QUALIFIED'));
 }
 
 console.log('ALL_CHATBOT_LIFE_NOTES_TESTS_PASSED');

@@ -198,4 +198,71 @@ assert.equal(
 );
 assert.equal(isSensitiveCardBlockingBot(payCard, { excludeId: 'p1', latestHumanReplyAt: null }), false);
 
+// 9. Meta AI replies after "Your AI agent will respond." stay meta_ai (no false 12h human pause).
+const metaAiOnlyLogs = [
+  { id: 'm1', sender_type: 'customer', message_text: 'Magkano po?', created_at: at(0) },
+  { id: 'm2', sender_type: 'agent', message_text: 'Your AI agent will respond.', created_at: at(1) },
+  { id: 'm3', sender_type: 'agent', message_text: 'Hello po! ₱1,640 po ang 25kg.', created_at: at(2) },
+];
+const clsMetaAiOnly = classifyMetaThread(metaAiOnlyLogs);
+assert.equal(clsMetaAiOnly.state, 'meta_ai');
+assert.equal(clsMetaAiOnly.latestHumanReplyAt, null);
+assert.equal(computeActiveHumanPause({ cls: clsMetaAiOnly, humanPauseHours: 12, nowMs: base + 10 * 60_000 }).active, false);
+assert.equal(clsMetaAiOnly.cleanTranscript[1]?.sender, 'bot');
+
+// 9b. Second customer turn + unlabeled Meta AI reply within 24h stays meta_ai with no human pause.
+const metaAiMultiTurn = classifyMetaThread([
+  ...metaAiOnlyLogs,
+  { id: 'm4', sender_type: 'customer', message_text: 'May 15kg po?', created_at: at(120) },
+  { id: 'm5', sender_type: 'agent', message_text: 'Opo, ₱1,350 ang 15kg.', created_at: at(121) },
+]);
+assert.equal(metaAiMultiTurn.state, 'meta_ai');
+assert.equal(metaAiMultiTurn.latestHumanReplyAt, null);
+assert.equal(computeActiveHumanPause({ cls: metaAiMultiTurn, humanPauseHours: 12, nowMs: base + 130 * 60_000 }).active, false);
+
+// 9c. Takeover or transfer followed by unlabeled agent reply flips to human_taken_over and activates pause.
+for (const marker of [
+  'You took over this chat from your AI agent.',
+  'Your AI agent transferred this chat to you.',
+]) {
+  const clsTaken = classifyMetaThread([
+    ...metaAiOnlyLogs,
+    { id: 'm4', sender_type: 'customer', message_text: marker, created_at: at(5) },
+    { id: 'm5', sender_type: 'agent', message_text: 'Hello maam, available po.', created_at: at(6) },
+  ]);
+  assert.equal(clsTaken.state, 'human_taken_over');
+  assert.equal(clsTaken.latestHumanReplyAt, at(6));
+  assert.equal(computeActiveHumanPause({ cls: clsTaken, humanPauseHours: 12, nowMs: base + 10 * 60_000 }).active, true);
+}
+
+// 9d. CRM Live Chat staff reply (sent_by_staff) during meta_ai flips to human_taken_over and activates pause.
+const clsStaffInMetaAi = classifyMetaThread([
+  ...metaAiOnlyLogs,
+  { id: 'm4', sender_type: 'agent', message_text: 'Confirm ko lang po maam', created_at: at(10), metadata: { sent_by_staff: 'Czarina' } },
+]);
+assert.equal(clsStaffInMetaAi.state, 'human_taken_over');
+assert.equal(clsStaffInMetaAi.latestHumanReplyAt, at(10));
+assert.equal(computeActiveHumanPause({ cls: clsStaffInMetaAi, humanPauseHours: 12, nowMs: base + 20 * 60_000 }).active, true);
+
+// 9e. Our own bot replying (sent_by_bot) transitions meta_ai -> idle so a later unlabeled human reply pauses.
+const clsOurBotThenHuman = classifyMetaThread([
+  ...metaAiOnlyLogs,
+  { id: 'm4', sender_type: 'customer', message_text: 'COD po ba?', created_at: at(15) },
+  { id: 'm5', sender_type: 'agent', message_text: 'Opo, pwede COD!', created_at: at(16), metadata: { sent_by_bot: true } },
+  { id: 'm6', sender_type: 'agent', message_text: 'Paki-send address maam', created_at: at(20) },
+]);
+assert.equal(clsOurBotThenHuman.state, 'human_taken_over');
+assert.equal(clsOurBotThenHuman.latestHumanReplyAt, at(20));
+assert.equal(computeActiveHumanPause({ cls: clsOurBotThenHuman, humanPauseHours: 12, nowMs: base + 30 * 60_000 }).active, true);
+
+// 9f. Unlabeled agent reply >24h after last Meta AI activity is treated as a real human reply.
+const clsStaleMetaAi = classifyMetaThread([
+  ...metaAiOnlyLogs,
+  { id: 'm4', sender_type: 'customer', message_text: 'Available pa?', created_at: at(25 * 60) },
+  { id: 'm5', sender_type: 'agent', message_text: 'Yes po available', created_at: at(25 * 60 + 2) },
+]);
+assert.equal(clsStaleMetaAi.state, 'human_taken_over');
+assert.equal(clsStaleMetaAi.latestHumanReplyAt, at(25 * 60 + 2));
+assert.equal(computeActiveHumanPause({ cls: clsStaleMetaAi, humanPauseHours: 12, nowMs: base + (25 * 60 + 10) * 60_000 }).active, true);
+
 console.log('CHATBOT_HANDBACK_TESTS_PASSED');

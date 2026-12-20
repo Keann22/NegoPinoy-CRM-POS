@@ -34,9 +34,11 @@ export async function GET(req: Request) {
     const [recounts, heldReturns, profilesRefreshed, answerLibrary, copilotAutoScan, chatbotAutoScan, handoverWatch] = await Promise.all([
       remindUnfinishedRecounts(supabase),
       wakeDueHeldReturns(supabase),
-      refreshStaleCustomerProfiles(supabase, { limit: 35, concurrency: 5, timeBudgetMs: 42_000 }).catch((err) => ({
-        error: err instanceof Error ? err.message : String(err),
-      })),
+      process.env.CUSTOMER_PROFILE_CRON_AI === 'on'
+        ? refreshStaleCustomerProfiles(supabase, { limit: 35, concurrency: 5, timeBudgetMs: 42_000 }).catch((err) => ({
+            error: err instanceof Error ? err.message : String(err),
+          }))
+        : Promise.resolve({ skipped: true, reason: 'offloaded_to_antigravity_automation' }),
       // Chatbot: add yesterday's Messenger question -> sales reply pairs to the library.
       updateAnswerLibrary(supabase, { timeBudgetMs: 40_000 }).catch((err) => ({
         error: err instanceof Error ? err.message : String(err),
