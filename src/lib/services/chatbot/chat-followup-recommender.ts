@@ -68,6 +68,40 @@ function displayNameOf(p: CandidateCatalogProduct): string {
 
 const INACTIVE_PRODUCT_RE = /^\[(DELETED|ARCHIVED)\]/i;
 
+const GENERIC_FAMILY_STOP_WORDS = new Set([
+  'stainless', 'steel', 'premium', 'heavy', 'duty', 'set', 'sets', 'pcs', 'piece', 'pieces',
+  'with', 'and', 'for', 'the', 'new', 'big', 'small', 'medium', 'large', 'extra', 'size',
+  'color', 'silver', 'gold', 'black', 'white', 'red', 'blue', 'green', 'pink', 'classic',
+  'original', 'quality', 'kitchen', 'home', 'cute', 'mini', 'mega', 'super', 'pro', 'plus',
+  'non', 'stick', 'handle', 'lid', 'takip', 'cover', 'tray', 'inch', 'inches', 'liter',
+  'liters', 'layer', 'layers',
+]);
+
+function normalizeFamilyToken(token: string): string {
+  if (token === 'wok' || token === 'wokpan' || token === 'kawali' || token === 'kawa') return 'wok';
+  if (token === 'kaldero' || token === 'casserole') return 'casserole';
+  return token;
+}
+
+export function sharesProductFamily(nameA: string, nameB: string): boolean {
+  const tokenize = (s: string) =>
+    new Set(
+      s
+        .toLowerCase()
+        .replace(/[^a-z\s]/g, ' ')
+        .split(/\s+/)
+        .map((t) => normalizeFamilyToken(t))
+        .filter((t) => t.length >= 3 && !GENERIC_FAMILY_STOP_WORDS.has(t))
+    );
+  const a = tokenize(nameA);
+  if (a.size === 0) return false;
+  const b = tokenize(nameB);
+  for (const t of a) {
+    if (b.has(t)) return true;
+  }
+  return false;
+}
+
 /** Pure selector: filters shelf_stock > 0, active flags, recent purchases, and scores best pick. */
 export function selectTailoredFollowupProduct(params: {
   reason: ChatFollowupReason;
@@ -113,11 +147,16 @@ export function selectTailoredFollowupProduct(params: {
     pitchHint,
   });
 
-  // 1. Budget hesitation or high-ticket primary (> ₱1,500): cheaper in-stock alternative in same category
+  // 1. Budget hesitation or high-ticket primary (> ₱1,500): cheaper in-stock alternative in same product family
   if ((params.reason === 'budget' || primaryPrice > 1500) && primaryPrice > 0) {
     const cheaper = eligible
       .filter((c) => c.id !== primary?.productId && effectivePriceOf(c) < primaryPrice * 0.85)
       .filter((c) => !primary?.category || !c.category || c.category === primary.category)
+      .filter(
+        (c) =>
+          (Boolean(primary?.parentId) && c.parentId === primary?.parentId) ||
+          (Boolean(primary?.name) && sharesProductFamily(primary!.name, c.name))
+      )
       .sort((a, b) => withImageScore(b) - withImageScore(a) || effectivePriceOf(b) - effectivePriceOf(a));
     if (cheaper.length > 0) {
       return toResult(
@@ -157,13 +196,16 @@ export function selectTailoredFollowupProduct(params: {
     return null;
   }
 
-  // 4. Fallback: best in-stock variant or sibling with photo (excluding exact same out-of-stock primary)
-  const sorted = [...eligible].sort((a, b) => {
-    const diffPrimary = (a.id !== primary?.productId ? 1 : 0) - (b.id !== primary?.productId ? 1 : 0);
-    return withImageScore(b) - withImageScore(a) || diffPrimary * -1;
-  });
-  const pick = sorted.find((c) => c.id !== primary?.productId) ?? sorted[0];
-  return toResult(pick, 'size_fit', 'In-stock ready-to-ship pick matching their inquiry.');
+  // 4. Fallback: best in-stock variant or sibling in the same product family with photo
+  const familyEligible = eligible.filter(
+    (c) =>
+      c.id !== primary?.productId &&
+      ((Boolean(primary?.parentId) && c.parentId === primary?.parentId) ||
+        (Boolean(primary?.name) && sharesProductFamily(primary!.name, c.name)))
+  );
+  if (familyEligible.length === 0) return null;
+  const sorted = [...familyEligible].sort((a, b) => withImageScore(b) - withImageScore(a));
+  return toResult(sorted[0], 'size_fit', 'In-stock ready-to-ship pick matching their inquiry.');
 }
 
 const PRODUCT_COLS =
@@ -176,6 +218,8 @@ export async function pickTailoredFollowupProduct(
     reason: ChatFollowupReason;
     customerText: string;
     transcript: string;
+    contextText?: string;
+    contextLatestAt?: string | null;
     preloadedContext?: RetrievedChatbotContext;
   }
 ): Promise<{ product: TailoredFollowupProduct | null; context: RetrievedChatbotContext }> {
@@ -184,7 +228,8 @@ export async function pickTailoredFollowupProduct(
     (await retrieveChatbotContext(supabase, {
       psid: input.psid,
       searchText: input.customerText,
-      contextText: input.transcript.slice(-500),
+      contextText: input.contextText ?? input.transcript.slice(-500),
+      contextLatestAt: input.contextLatestAt,
       skipKnowledgeSearch: true,
     }));
   const primary = ctx.matchedProducts[0] ?? null;

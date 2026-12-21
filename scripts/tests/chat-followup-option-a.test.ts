@@ -4,9 +4,18 @@ import {
   isHighIntentReason,
   nextFollowupStage,
 } from '@/lib/services/chatbot/chat-followup-rules';
-import { sanitizeFollowupDraft } from '@/lib/services/chatbot/chat-followup-draft';
+import {
+  buildTemplateFollowupDraft,
+  sanitizeFollowupDraft,
+} from '@/lib/services/chatbot/chat-followup-draft';
+import {
+  hasRealPageReplyAfter,
+  isBlockingFollowupActionType,
+  stripMissingPhotoNote,
+} from '@/lib/services/chatbot/chat-followup-guards';
 import { selectTailoredFollowupProduct, type CandidateCatalogProduct } from '@/lib/services/chatbot/chat-followup-recommender';
 import { computeFollowupPerformanceMetrics } from '@/lib/services/chatbot/chat-followup-service';
+import type { ThreadLogRow } from '@/lib/services/chatbot/meta-thread-state';
 import type { MatchedProductContext } from '@/types';
 
 const pht = (isoLocal: string) => new Date(`${isoLocal}+08:00`).getTime();
@@ -395,6 +404,178 @@ const pht = (isoLocal: string) => new Date(`${isoLocal}+08:00`).getTime();
   assert.equal(summary.stages[1].orders7d, 0, 'Stage 2 should not get credit when Stage 3 touched last');
   assert.equal(summary.stages[2].orders7d, 2, 'Stage 3 gets last-touch attribution for both orders');
   assert.equal(summary.stages[2].conv7dPct, 100, 'Unique converted follow-ups should cap conv7dPct at 100%');
+}
+
+// 9. Follow-up auto-send guards: real page reply, recent human follow-up, missing photo note, blocking cards
+{
+  const lastCustMs = Date.parse('2026-12-21T01:00:00Z');
+  const nowMs = Date.parse('2026-12-21T04:00:00Z');
+
+  const onlyNoiseAndHolding: ThreadLogRow[] = [
+    { id: '1', sender_type: 'customer', message_text: 'How much?', created_at: '2026-12-21T01:00:00Z' },
+    {
+      id: '2',
+      sender_type: 'agent',
+      message_text: 'Hi Lyn! Magandang Buhay! Salamat po sa pag-message sa Negosyanteng Pinoy PH.',
+      created_at: '2026-12-21T01:00:05Z',
+    },
+    {
+      id: '3',
+      sender_type: 'agent',
+      message_text: 'Hello po! Sandali lang po, ipinasa ko na po ang inyong tanong sa aming sales team.',
+      created_at: '2026-12-21T01:01:00Z',
+      metadata: { sent_by_bot: true },
+    },
+    {
+      id: '4',
+      sender_type: 'agent',
+      message_text: 'Failed bot reply',
+      created_at: '2026-12-21T01:02:00Z',
+      metadata: { delivery: 'failed' },
+    },
+  ];
+  assert.deepEqual(
+    hasRealPageReplyAfter(onlyNoiseAndHolding, lastCustMs, nowMs),
+    { ok: false, reason: 'no_real_reply' },
+    'Welcome greetings, holding messages, and failed deliveries do not count as real replies'
+  );
+
+  const recentHumanFollowup: ThreadLogRow[] = [
+    ...onlyNoiseAndHolding,
+    {
+      id: '5',
+      sender_type: 'agent',
+      message_text: 'Hello po maam, ₱1,640 po ito',
+      created_at: '2026-12-21T01:05:00Z',
+      metadata: { sent_by_bot: true },
+    },
+    {
+      id: '6',
+      sender_type: 'agent',
+      message_text: 'Maam check in lang po if kukunin nyo na?',
+      created_at: '2026-12-21T03:15:00Z',
+    },
+  ];
+  assert.deepEqual(
+    hasRealPageReplyAfter(recentHumanFollowup, lastCustMs, nowMs),
+    { ok: false, reason: 'recent_human_followup' },
+    'Human follow-up sent >=1h after customer msg and within last 2h must pause auto follow-up'
+  );
+
+  const normalBotReply: ThreadLogRow[] = [
+    { id: '1', sender_type: 'customer', message_text: 'How much?', created_at: '2026-12-21T01:00:00Z' },
+    {
+      id: '2',
+      sender_type: 'agent',
+      message_text: '₱1,640 po ang 25kg rice barrel!',
+      created_at: '2026-12-21T01:02:00Z',
+      metadata: { sent_by_bot: true },
+    },
+  ];
+  assert.deepEqual(hasRealPageReplyAfter(normalBotReply, lastCustMs, nowMs), { ok: true });
+
+  assert.equal(
+    stripMissingPhotoNote('Baka magustuhan nyo ito (nasa taas po yung photo). Check out!', false),
+    'Baka magustuhan nyo ito. Check out!'
+  );
+  assert.equal(
+    stripMissingPhotoNote('Baka magustuhan nyo ito (nasa baba po yung photo).', false),
+    'Baka magustuhan nyo ito.'
+  );
+  assert.equal(
+    stripMissingPhotoNote('Baka magustuhan nyo ito (nasa taas po yung photo).', true),
+    'Baka magustuhan nyo ito (nasa taas po yung photo).'
+  );
+
+  assert.equal(isBlockingFollowupActionType('chatbot_escalation'), true);
+  assert.equal(isBlockingFollowupActionType('payment_proof'), true);
+  assert.equal(isBlockingFollowupActionType('delivery_promise'), false);
+}
+
+// 10. Recommender must never pitch unrelated product families + template wording uses nasa taas & strips internal terms
+{
+  const microwavePrimary: MatchedProductContext = {
+    productId: 'p-micro',
+    parentId: null,
+    name: 'Astron Digital Microwave Oven 20L',
+    variantName: '20L',
+    category: 'Appliances',
+    sellingPrice: 3500,
+    effectivePrice: 3500,
+    isOnSale: false,
+    installmentPrice: null,
+    shelfStock: 2,
+    availabilityStatus: 'in_stock',
+    supplierFlagStatus: null,
+    supplierFlagNote: null,
+    altProductNames: [],
+    newPrice: null,
+    checkAgainOn: null,
+    descriptionSnippet: null,
+    matchSource: 'text',
+  };
+  const unrelatedAppliance: CandidateCatalogProduct = {
+    id: 'p-blender',
+    parentId: null,
+    name: 'Eureka 1.25L Blender',
+    variantName: null,
+    category: 'Appliances',
+    sellingPrice: 1350,
+    salePrice: null,
+    isOnSale: false,
+    installmentPrice: null,
+    shelfStock: 5,
+    stockLevel: 5,
+    images: ['https://example.com/blender.jpg'],
+  };
+  const unrelatedTape: CandidateCatalogProduct = {
+    id: 'p-tape',
+    parentId: null,
+    name: 'Waterproof Tape - 5m',
+    variantName: null,
+    category: 'Hardware',
+    sellingPrice: 50,
+    salePrice: null,
+    isOnSale: false,
+    installmentPrice: null,
+    shelfStock: 10,
+    stockLevel: 10,
+    images: ['https://example.com/tape.jpg'],
+  };
+
+  assert.equal(
+    selectTailoredFollowupProduct({
+      reason: 'budget',
+      primaryMatches: [microwavePrimary],
+      candidates: [unrelatedAppliance, unrelatedTape],
+      flaggedProductIds: new Set(),
+      recentlyBoughtProductIds: new Set(),
+    }),
+    null,
+    'Budget/fallback must never pitch Eureka Blender or Waterproof Tape for a Microwave inquiry'
+  );
+
+  const tpl = buildTemplateFollowupDraft({
+    stage: 2,
+    reason: 'asked',
+    customerName: 'Lyn',
+    recommendedProduct: {
+      productId: 'p-1',
+      name: 'Stainless Sandok',
+      price: 180,
+      installmentPrice: null,
+      category: 'Accessories',
+      imageUrl: 'https://example.com/s.jpg',
+      angle: 'complementary_pairing',
+      pitchHint: 'pair',
+    },
+    willAttachPhoto: true,
+  });
+  assert.ok(tpl.includes('(nasa taas po yung photo)'), 'Stage 2 template must say nasa taas');
+  assert.ok(!tpl.includes('nasa baba'), 'Stage 2 template must never say nasa baba');
+
+  const cleanedInternal = sanitizeFollowupDraft('Our chatbot and CRM Copilot checked this for you.');
+  assert.ok(!/\b(?:chatbot|CRM|Copilot)\b/i.test(cleanedInternal), 'Must strip internal tool terms');
 }
 
 console.log('ALL_CHAT_FOLLOWUP_OPTION_A_TESTS_PASSED');

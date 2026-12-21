@@ -6,7 +6,9 @@ import {
   uploadPancakeMedia,
 } from '@/lib/services/pancake/pancake-client';
 import { sanitizeFollowupDraft } from './chat-followup-draft';
+import { checkFollowupSafetyBlock, stripMissingPhotoNote } from './chat-followup-guards';
 import { customerOrderedSince } from './chat-followup-order-check';
+import { syncThreadMessagesLive } from './chatbot-live-sync';
 import { META_AUTO_WINDOW_MS, sendMessengerReply } from './messenger-send-service';
 import { isMetaSystemOrNoise } from './meta-thread-state';
 
@@ -23,7 +25,13 @@ import { isMetaSystemOrNoise } from './meta-thread-state';
 
 export interface SendFollowupResult {
   ok: boolean;
-  skippedReason?: 'customer_replied' | 'customer_ordered' | 'agent_replied' | 'already_closed';
+  skippedReason?:
+    | 'customer_replied'
+    | 'customer_ordered'
+    | 'agent_replied'
+    | 'already_closed'
+    | 'session_paused'
+    | 'open_card';
   photoSent?: boolean;
   channel?: 'pancake' | 'meta';
   messageId?: string | null;
@@ -121,12 +129,17 @@ async function saveFollowupSentLogRow(
     .order('created_at', { ascending: false })
     .limit(10);
 
-  const echoRow = (recentEchoes ?? []).find((row) => {
-    const meta = (row.metadata as Record<string, unknown> | null) ?? null;
-    if (meta?.source === 'crm_followup' || meta?.delivery === 'failed') return false;
-    if (params.fbMid && meta?.fb_mid === params.fbMid) return true;
-    return String(row.message_text || '') === params.text;
-  });
+  const echoRow =
+    (params.fbMid
+      ? (recentEchoes ?? []).find((row) => {
+          const meta = (row.metadata as Record<string, unknown> | null) ?? null;
+          return meta?.source !== 'crm_followup' && meta?.delivery !== 'failed' && meta?.fb_mid === params.fbMid;
+        })
+      : undefined) ??
+    (recentEchoes ?? []).find((row) => {
+      const meta = (row.metadata as Record<string, unknown> | null) ?? null;
+      return meta?.source !== 'crm_followup' && meta?.delivery !== 'failed' && String(row.message_text || '') === params.text;
+    });
 
   if (echoRow) {
     const echoMeta = (echoRow.metadata as Record<string, unknown> | null) ?? null;
@@ -205,6 +218,18 @@ export async function sendFollowupViaPancake(
   if (!Number.isFinite(lastCustMs) || Date.now() - lastCustMs > META_AUTO_WINDOW_MS) {
     await supabase.from('chat_followups').update({ status: 'expired' }).eq('id', row.id).eq('status', 'open');
     return { ok: false, skippedReason: 'already_closed', error: 'Blocked by Meta 24-hour messaging window.' };
+  }
+
+  if (params.isAuto) {
+    await syncThreadMessagesLive(supabase, row.customer_psid, {
+      customerName: row.customer_name,
+      disableMetaFallback: true,
+    });
+    const safety = await checkFollowupSafetyBlock(supabase, row.customer_psid);
+    if (safety.blocked) {
+      await supabase.from('chat_followups').update({ status: 'skipped' }).eq('id', row.id).eq('status', 'open');
+      return { ok: false, skippedReason: safety.reason, error: safety.detail };
+    }
   }
 
   // Re-check newer customer replies
@@ -300,10 +325,11 @@ export async function sendFollowupViaPancake(
       }
     }
 
+    const finalText = stripMissingPhotoNote(text, photoSent);
     const textSendStartedMs = Date.now();
     const sendRes = await sendMessengerReply(supabase, {
       psid: row.customer_psid,
-      text,
+      text: finalText,
       isAutomated: true,
       lastCustomerMsgAt: row.customer_last_at,
     });
@@ -328,7 +354,7 @@ export async function sendFollowupViaPancake(
       .update({
         status: 'sent',
         sending_started_at: null,
-        draft: text,
+        draft: finalText,
         sent_via: params.isAuto ? 'pancake_auto' : 'pancake_manual',
         sent_at: nowIso,
         pancake_message_id: sendRes.messageId,
@@ -343,7 +369,7 @@ export async function sendFollowupViaPancake(
     await saveFollowupSentLogRow(supabase, {
       psid: row.customer_psid,
       customerName: row.customer_name,
-      text,
+      text: finalText,
       isAuto: params.isAuto,
       followupId: row.id,
       stage: row.stage,

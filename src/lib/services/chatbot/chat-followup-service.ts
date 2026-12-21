@@ -35,18 +35,24 @@ export function canCallerSeeDueFollowup(
 }
 
 /** Due follow-ups for this person: their own chats + unassigned ones for sales/management. */
-export async function listDueFollowups(supabase: SupabaseClient, caller: FollowupCaller): Promise<ChatFollowup[]> {
+export async function listDueFollowups(
+  supabase: SupabaseClient,
+  caller: FollowupCaller,
+  opts: { autoSendActive?: boolean } = {}
+): Promise<ChatFollowup[]> {
   await closeStaleFollowups(supabase, { backfillAttribution: false });
   const nowIso = new Date().toISOString();
   const sendableCutoffIso = new Date(Date.now() + 30 * 60_000).toISOString();
-  const { data, error } = await supabase
+  let query = supabase
     .from('chat_followups')
     .select(FOLLOWUP_SELECT)
     .eq('status', 'open')
     .lte('due_at', nowIso)
-    .gt('window_closes_at', sendableCutoffIso)
-    .order('window_closes_at', { ascending: true })
-    .limit(30);
+    .gt('window_closes_at', sendableCutoffIso);
+  if (opts.autoSendActive) {
+    query = query.not('delivery_error', 'is', null);
+  }
+  const { data, error } = await query.order('window_closes_at', { ascending: true }).limit(30);
   if (error) throw error;
   return (data ?? [])
     .filter((r) => canCallerSeeDueFollowup((r.assigned_user_ids as string[] | null) ?? [], caller))

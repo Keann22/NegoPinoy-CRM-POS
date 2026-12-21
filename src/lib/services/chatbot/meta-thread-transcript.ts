@@ -12,6 +12,11 @@ const META_HANDOFF_INLINE_RE =
 const BOT_HOLDING_OR_REASSURANCE_RE =
   /(?:sandali lang po,\s*(?:ipinasa|ipapasa) ko na po|hinihintay pa po namin ang sagot ng aming sales team|naipasa ko na po sa aming sales team|sandali lang po,\s*ipapasa ko lang sa aming sales team)/i;
 
+export function isBotHoldingOrReassuranceMessage(text: string | null | undefined): boolean {
+  if (!text) return false;
+  return BOT_HOLDING_OR_REASSURANCE_RE.test(text.trim());
+}
+
 /**
  * Messenger stickers (the thumbs-up included) come in as image attachments, so they are saved
  * as photos: 360 of 1,098 customer "photos" in the 30 days to 2026-12-09. Facebook serves them

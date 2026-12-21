@@ -30,6 +30,7 @@ interface SalesMessengerDeskTabsProps {
   urgentCount: number;
   followups: ChatFollowup[];
   defaultIncludePhoto: boolean;
+  followupAutoSendActive?: boolean;
   followupBusyId: string | null;
   cardProps: (a: MessengerAiAction) => Omit<React.ComponentProps<typeof MessengerAiActionCard>, 'action' | 'onOpenChat'>;
   onClose: () => void;
@@ -53,6 +54,7 @@ export function SalesMessengerDeskTabs({
   urgentCount,
   followups,
   defaultIncludePhoto,
+  followupAutoSendActive = false,
   followupBusyId,
   cardProps,
   onClose,
@@ -229,7 +231,9 @@ export function SalesMessengerDeskTabs({
         <div className="space-y-3 min-w-0">
           {followups.length === 0 ? (
             <p className="rounded-xl border border-dashed p-6 text-center text-xs text-muted-foreground">
-              No follow-ups due right now.
+              {followupAutoSendActive
+                ? 'Auto-send follow-ups is ON (8 AM–9 PM PHT). Follow-ups are sent automatically; only failed sends appear here.'
+                : 'No follow-ups due right now.'}
             </p>
           ) : (
             <ul className="space-y-3">

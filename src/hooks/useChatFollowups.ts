@@ -13,20 +13,23 @@ const API = '/api/chatbot/followups';
 export async function fetchDueFollowupsWithConfig(): Promise<{
   followups: ChatFollowup[];
   defaultIncludePhoto: boolean;
+  autoSendActive: boolean;
 }> {
   try {
     const res = await fetch(API, { cache: 'no-store' });
-    if (!res.ok) return { followups: [], defaultIncludePhoto: true };
+    if (!res.ok) return { followups: [], defaultIncludePhoto: true, autoSendActive: false };
     const json = (await res.json()) as {
       followups?: ChatFollowup[];
       defaultIncludePhoto?: boolean;
+      autoSendActive?: boolean;
     };
     return {
       followups: json.followups || [],
       defaultIncludePhoto: json.defaultIncludePhoto !== false,
+      autoSendActive: Boolean(json.autoSendActive),
     };
   } catch {
-    return { followups: [], defaultIncludePhoto: true };
+    return { followups: [], defaultIncludePhoto: true, autoSendActive: false };
   }
 }
 
@@ -84,12 +87,14 @@ const INITIAL_DELAY_MS = 2_000;
 interface DueFollowupsSnapshot {
   followups: ChatFollowup[];
   defaultIncludePhoto: boolean;
+  autoSendActive: boolean;
   loaded: boolean;
 }
 
 const EMPTY_DUE_SNAPSHOT: DueFollowupsSnapshot = {
   followups: [],
   defaultIncludePhoto: true,
+  autoSendActive: false,
   loaded: false,
 };
 
@@ -116,6 +121,7 @@ function fetchDueStore(): Promise<void> {
         setDueSnapshot({
           followups: res.followups,
           defaultIncludePhoto: res.defaultIncludePhoto,
+          autoSendActive: res.autoSendActive,
           loaded: true,
         });
       }
@@ -207,6 +213,7 @@ export function useDueFollowups(enabled = true) {
   return {
     followups: snapshot.followups,
     defaultIncludePhoto: snapshot.defaultIncludePhoto,
+    autoSendActive: snapshot.autoSendActive,
     loading: enabled && !snapshot.loaded,
     busyId,
     reload,

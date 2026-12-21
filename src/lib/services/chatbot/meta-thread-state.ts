@@ -3,6 +3,7 @@ import {
   chatContextForSearch,
   chatContextForSearchWithMeta,
   earlierTranscriptText,
+  isBotHoldingOrReassuranceMessage,
   isStickerImageUrl,
   pickRecentCustomerImageUrl,
 } from './meta-thread-transcript';
@@ -11,6 +12,7 @@ export {
   chatContextForSearch,
   chatContextForSearchWithMeta,
   earlierTranscriptText,
+  isBotHoldingOrReassuranceMessage,
   isStickerImageUrl,
   pickRecentCustomerImageUrl,
 };

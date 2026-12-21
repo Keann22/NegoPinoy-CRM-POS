@@ -41,6 +41,7 @@ export function SalesMessengerDeskPill() {
   const {
     followups,
     defaultIncludePhoto,
+    autoSendActive,
     busyId: followupBusyId,
     answer: answerFollowupStore,
     sendPancake: sendFollowupStore,
@@ -196,6 +197,7 @@ export function SalesMessengerDeskPill() {
             urgentCount={counts.urgent}
             followups={followups}
             defaultIncludePhoto={defaultIncludePhoto}
+            followupAutoSendActive={autoSendActive}
             followupBusyId={followupBusyId}
             cardProps={cardProps}
             onClose={() => setOpen(false)}

@@ -169,7 +169,7 @@ export async function GET(req: Request) {
       handoverWatchRan = Boolean(hw);
     }
     if (deadlineMs - Date.now() > 10_000) {
-      const remainingMs = Math.min(8_000, deadlineMs - Date.now() - 4_000);
+      const remainingMs = Math.min(12_000, deadlineMs - Date.now() - 4_000);
       const fu = await runThrottledFollowupScan(supabase, { timeBudgetMs: remainingMs }).catch((err) => {
         console.warn('[CronChatbotScan] follow-up scan failed:', err);
         return null;

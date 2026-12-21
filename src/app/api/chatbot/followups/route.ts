@@ -59,13 +59,15 @@ export async function GET(req: Request) {
       const days = Math.min(90, Math.max(7, Number(params.get('days')) || 30));
       return NextResponse.json({ summary: await getFollowupPerformanceSummary(supabase, days) });
     }
-    const [followups, settingsRes] = await Promise.all([
-      listDueFollowups(supabase, caller),
-      loadChatbotSettingsAndRules(supabase),
-    ]);
+    const settingsRes = await loadChatbotSettingsAndRules(supabase);
+    const autoSendActive = Boolean(
+      settingsRes.settings.autoSendEnabled && settingsRes.settings.followupAutoSendEnabled
+    );
+    const followups = await listDueFollowups(supabase, caller, { autoSendActive });
     return NextResponse.json({
       followups,
       defaultIncludePhoto: settingsRes.settings.followupIncludeProductPhoto,
+      autoSendActive,
     });
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 500 });

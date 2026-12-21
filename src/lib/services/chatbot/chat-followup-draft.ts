@@ -1,9 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { ChatFollowupReason, ChatFollowupStage } from '@/types/chat-followups.types';
 import type { TailoredFollowupProduct } from './chat-followup-recommender';
-import { toMessengerText } from './chatbot-reply-engine';
 import { retrieveChatbotContext, type RetrievedChatbotContext } from './chatbot-retrieval-service';
 import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
+import { sanitizeCustomerFacingText } from './chatbot-text-guards';
 
 /**
  * Writes the Option A follow-up message in Wais na Nanay voice (never urgency, never
@@ -36,7 +36,7 @@ export function sanitizeFollowupDraft(text: string): string {
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  return toMessengerText(withoutUrls);
+  return sanitizeCustomerFacingText(withoutUrls);
 }
 
 function safeFirstName(customerName: string | null | undefined): string {
@@ -71,7 +71,7 @@ export function buildTemplateFollowupDraft(input: {
   if (input.stage === 2) {
     const rec = input.recommendedProduct ?? null;
     if (rec) {
-      const photoNote = input.willAttachPhoto ? ' (nasa baba po yung photo)' : '';
+      const photoNote = input.willAttachPhoto ? ' (nasa taas po yung photo)' : '';
       const angleLine =
         rec.angle === 'budget_alternative'
           ? `Baka mas sakto sa budget itong ${rec.name} (${formatPeso(rec.price)})${photoNote} — pwede rin sa 20% Lay-away.`
@@ -155,6 +155,8 @@ export async function writeFollowupDraft(
     transcript: string;
     customerText: string;
     customerName?: string | null;
+    contextText?: string;
+    contextLatestAt?: string | null;
     recommendedProduct?: TailoredFollowupProduct | null;
     preloadedContext?: RetrievedChatbotContext;
     willAttachPhoto?: boolean;
@@ -168,7 +170,8 @@ export async function writeFollowupDraft(
       : retrieveChatbotContext(supabase, {
           psid: input.psid,
           searchText: input.customerText,
-          contextText: input.transcript.slice(-500),
+          contextText: input.contextText ?? input.transcript.slice(-500),
+          contextLatestAt: input.contextLatestAt,
           skipKnowledgeSearch: true,
         }),
   ]);
@@ -194,7 +197,11 @@ export async function writeFollowupDraft(
     .join('\n') || 'None found.';
 
   const recBlock = rec
-    ? `\n=== TAILORED PICK FOR TOUCH 2 (in-stock; ${attachPhoto ? 'photo will be attached separately' : 'text only — do NOT say a photo is attached'}) ===\n- Product: ${rec.name}\n- Price: ₱${rec.price}${rec.installmentPrice ? ` | Installment ₱${rec.installmentPrice}` : ''}\n- Angle: ${rec.pitchHint}\n`
+    ? `\n=== TAILORED PICK FOR TOUCH 2 (in-stock; ${attachPhoto ? 'photo will be sent right ABOVE this message — never say "nasa baba"; if referencing it, say "nasa taas po yung photo" or "ito po yung photo"' : 'text only — do NOT say a photo is attached'}) ===\n- Product: ${rec.name}\n- Price: ₱${rec.price}${rec.installmentPrice ? ` | Installment ₱${rec.installmentPrice}` : ''}\n- Angle: ${rec.pitchHint}\n`
+    : '';
+
+  const repeatInstallmentLine = cust?.hasCompletedInstallment
+    ? '\n- REPEAT INSTALLMENT STATUS: Qualified for Cash Price (0% interest) because they have a fully paid 1st installment.'
     : '';
 
   const prompt = `You are "${settings.personaName}"'s Buying Assistant on Facebook Messenger. Write the follow-up message our sales agent will send to a customer who stopped replying.
@@ -208,9 +215,10 @@ ${settings.storePolicyPrompt}
 === RULES ===
 - ${STAGE_HINT[input.stage]}
 - ${REASON_HINT[input.reason]}
+- ONLY mention a product or price from CATALOG if it clearly matches what the customer asked about in CHAT SO FAR. If they have not named a specific item yet (or asked about something not in CATALOG), do NOT guess or force an unrelated catalog item — send a warm general check-in asking which item they would like to check.
 - Prices only from CATALOG or TAILORED PICK below (today's prices). Never a discount, never a lower price, never a promise of delivery dates.
 - NEVER include any website URL, link, or "click here" (links are disabled).
-- Ways to pay (don't mix them up): LAY-AWAY = cash price, 20% down to reserve, pay any amount anytime, no interest, shipped when fully paid, non-refundable. INSTALLMENT = 1st installment uses the product's Installment price (after a fully paid 1st installment, 2nd+ installment uses Cash price / 0% interest); HALF (50%) of that price as down payment by COD when the item arrives, the rest monthly for 3 months via GCash; needs complete details, 2 character references and a valid ID.
+- Ways to pay (don't mix them up): LAY-AWAY = cash price, 20% down to reserve, pay any amount anytime, no interest, shipped when fully paid, non-refundable. INSTALLMENT = 1st installment uses the product's Installment price (after a fully paid 1st installment, 2nd+ installment uses Cash price / 0% interest); HALF (50%) of that price as down payment by COD when the item arrives, the rest over 2 months for ~₱1,000 items or 3 months for >₱1,000 items via GCash; needs complete details, 2 character references (spouse or same-household adult) and a valid govt ID.${repeatInstallmentLine}
 - NO urgency or time pressure of any kind: owner rule. Never say or hint the item may run out ("maubusan", "para hindi maubusan", "habang may stock", "ilan na lang", "limited") and no deadlines ("ngayon lang", "hanggang bukas", "price going up").
 - Don't repeat the whole earlier conversation. Don't re-ask what the customer already said.
 - Use the customer's first name with "po"; never guess Ma'am/Sir. No internal words (AI, bot, system).

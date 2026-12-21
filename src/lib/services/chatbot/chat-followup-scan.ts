@@ -3,13 +3,20 @@ import type { ChatFollowupStage } from '@/types/chat-followups.types';
 import { people } from '@/lib/services/staff-tasks/task-people';
 import { closeStaleFollowups } from './chat-followup-cleanup';
 import { writeFollowupDraft } from './chat-followup-draft';
+import { checkFollowupSafetyBlock, hasRealPageReplyAfter } from './chat-followup-guards';
 import { pickTailoredFollowupProduct } from './chat-followup-recommender';
 import { followupDueAt, followupReason, matchMetaAgent, nextFollowupStage, WINDOW_MS } from './chat-followup-rules';
 import { customerOrderedSince } from './chat-followup-order-check';
 import { sendFollowupViaPancake } from './chat-followup-sender';
 import { countTodayAiCalls } from './chatbot-dashboard-service';
 import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
-import { classifyMetaThread, earlierTranscriptText, isMetaSystemOrNoise, type ThreadLogRow } from './meta-thread-state';
+import {
+  chatContextForSearchWithMeta,
+  classifyMetaThread,
+  earlierTranscriptText,
+  isMetaSystemOrNoise,
+  type ThreadLogRow,
+} from './meta-thread-state';
 
 export { closeStaleFollowups };
 
@@ -90,10 +97,45 @@ export async function runFollowupScan(
   ]);
   if (error) throw error;
   const useAiForDrafts = opts.useAi ?? (settings.autoSendEnabled && settings.followupAutoSendEnabled);
+  const autoSendActive = !opts.dryRun && settings.autoSendEnabled && settings.followupAutoSendEnabled;
   const remainingAiBudget = opts.dryRun || !useAiForDrafts ? maxDrafts : Math.max(0, settings.maxDailyAiCalls - todayAiCalls);
   const candidates = ((cands ?? []) as Candidate[]).sort((a, b) => a.last_customer_at.localeCompare(b.last_customer_at));
 
-  if (candidates.length && remainingAiBudget > 0) {
+  const autoSendDueOpenFollowups = async (limitCount: number) => {
+    if (!autoSendActive || limitCount <= 0 || Date.now() >= deadline - 1_500) return;
+    const nowIso = new Date().toISOString();
+    const sendableCutoffIso = new Date(Date.now() + 30 * 60_000).toISOString();
+    const { data: dueOpen } = await supabase
+      .from('chat_followups')
+      .select('id')
+      .eq('status', 'open')
+      .is('delivery_error', null)
+      .lte('due_at', nowIso)
+      .gt('window_closes_at', sendableCutoffIso)
+      .order('due_at', { ascending: true })
+      .limit(limitCount);
+    for (const row of dueOpen ?? []) {
+      if (Date.now() > deadline - 1_500) break;
+      const sendRes = await sendFollowupViaPancake(supabase, {
+        followupId: String(row.id),
+        isAuto: true,
+        includePhoto: settings.followupIncludeProductPhoto,
+      }).catch((e) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }));
+      if (sendRes.ok) result.autoSent++;
+      else if (sendRes.error && !('skippedReason' in sendRes && sendRes.skippedReason)) {
+        result.errors.push(`auto-send: ${sendRes.error}`);
+      }
+    }
+  };
+
+  // Phase A: send existing due rows first so AI draft generation never starves auto-send
+  if (autoSendActive && Date.now() < deadline - 2_000) {
+    await autoSendDueOpenFollowups(maxAutoSends);
+  }
+
+  const draftDeadline = autoSendActive ? Math.max(Date.now() + 1_500, deadline - 3_500) : deadline;
+
+  if (candidates.length && remainingAiBudget > 0 && Date.now() <= draftDeadline) {
     const { data: existingRows } = await supabase
       .from('chat_followups')
       .select('id, customer_psid, customer_last_at, stage, status, due_at, sent_at')
@@ -103,7 +145,7 @@ export async function runFollowupScan(
     const salesPeople = (await people(supabase)).filter((p) => p.roles.some((r) => r.toLowerCase() === 'sales'));
 
     for (const c of candidates) {
-      if (result.created >= Math.min(maxDrafts, remainingAiBudget) || Date.now() > deadline) break;
+      if (result.created >= Math.min(maxDrafts, remainingAiBudget) || Date.now() > draftDeadline) break;
       const lastMs = new Date(c.last_customer_at).getTime();
       const rows = existing.filter((r) => r.customer_psid === c.customer_psid && new Date(r.customer_last_at).getTime() === lastMs);
 
@@ -116,6 +158,7 @@ export async function runFollowupScan(
           .order('created_at', { ascending: false })
           .limit(45);
         const chron = ((logs ?? []) as ThreadLogRow[]).reverse();
+        if (!hasRealPageReplyAfter(chron, lastMs).ok) continue;
         const windowStart = lastMs - WINDOW_MS;
         const customerMsgs = chron
           .filter((l) => l.sender_type === 'customer' && !isMetaSystemOrNoise(l.message_text) && new Date(l.created_at).getTime() >= windowStart)
@@ -151,11 +194,24 @@ export async function runFollowupScan(
           continue;
         }
 
+        const safety = await checkFollowupSafetyBlock(supabase, c.customer_psid);
+        if (safety.blocked) continue;
+
         const cls = classifyMetaThread(chron);
         const transcript = earlierTranscriptText(cls.cleanTranscript, null, { maxLines: 20, maxChars: 3000 });
         const customerText = customerMsgs.slice(-4).join('\n');
+        const searchCtx = chatContextForSearchWithMeta(cls.cleanTranscript, customerText, {
+          referenceAt: c.last_customer_at,
+        });
         const recRes = useStage === 2
-          ? await pickTailoredFollowupProduct(supabase, { psid: c.customer_psid, reason, customerText, transcript }).catch(() => null)
+          ? await pickTailoredFollowupProduct(supabase, {
+              psid: c.customer_psid,
+              reason,
+              customerText,
+              transcript,
+              contextText: searchCtx.text,
+              contextLatestAt: searchCtx.latestAt,
+            }).catch(() => null)
           : null;
         const recProduct = recRes?.product ?? null;
         const willAttachPhoto = Boolean(settings.followupIncludeProductPhoto && recProduct?.imageUrl);
@@ -169,6 +225,8 @@ export async function runFollowupScan(
             transcript,
             customerText,
             customerName: c.customer_name,
+            contextText: searchCtx.text,
+            contextLatestAt: searchCtx.latestAt,
             recommendedProduct: recProduct,
             preloadedContext: recRes?.context,
             willAttachPhoto,
@@ -262,31 +320,9 @@ export async function runFollowupScan(
     }
   }
 
-  // Controlled Pancake Auto-Send (only when BOTH Master Auto-Send & Follow-Up Auto-Send are ON)
-  if (!opts.dryRun && settings.autoSendEnabled && settings.followupAutoSendEnabled && Date.now() < deadline - 3_000) {
-    const nowIso = new Date().toISOString();
-    const sendableCutoffIso = new Date(Date.now() + 30 * 60_000).toISOString();
-    const { data: dueOpen } = await supabase
-      .from('chat_followups')
-      .select('id')
-      .eq('status', 'open')
-      .is('delivery_error', null)
-      .lte('due_at', nowIso)
-      .gt('window_closes_at', sendableCutoffIso)
-      .order('due_at', { ascending: true })
-      .limit(maxAutoSends);
-    for (const row of dueOpen ?? []) {
-      if (Date.now() > deadline - 1_500) break;
-      const sendRes = await sendFollowupViaPancake(supabase, {
-        followupId: String(row.id),
-        isAuto: true,
-        includePhoto: settings.followupIncludeProductPhoto,
-      }).catch((e) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }));
-      if (sendRes.ok) result.autoSent++;
-      else if (sendRes.error && !('skippedReason' in sendRes && sendRes.skippedReason)) {
-        result.errors.push(`auto-send: ${sendRes.error}`);
-      }
-    }
+  // Phase C: immediately send newly created due follow-ups in the same scan
+  if (autoSendActive && result.autoSent < maxAutoSends && Date.now() < deadline - 1_500) {
+    await autoSendDueOpenFollowups(maxAutoSends - result.autoSent);
   }
 
   return result;
