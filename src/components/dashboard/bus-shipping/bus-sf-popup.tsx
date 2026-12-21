@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { useToast } from '@/hooks/use-toast';
 import { usePopupSnooze } from '@/hooks/usePopupSnooze';
 import { answerBusSfPrompt, fetchBusSfPrompts } from '@/hooks/useBusShipping';
+import { startVisibilityPoll } from '@/lib/visibility-poll';
 import { FLOATING_PILL_PRIORITY, FloatingPill } from '@/components/dashboard/floating-pill-stack';
 import type { BusSfAnswer, BusSfPrompt } from '@/types/bus-shipping.types';
 
@@ -29,12 +30,7 @@ export function BusSfPopup() {
 
   const load = useCallback(() => fetchBusSfPrompts().then(setPrompts), []);
   useEffect(() => {
-    const initial = setTimeout(() => { void load(); }, 1800);
-    const t = setInterval(load, REFRESH_MS);
-    return () => {
-      clearTimeout(initial);
-      clearInterval(t);
-    };
+    return startVisibilityPoll(load, REFRESH_MS, { initialDelayMs: 1800, minResumeGapMs: 60_000 });
   }, [load]);
   const { minimized, setMinimized } = usePopupSnooze('bus-sf', load);
 

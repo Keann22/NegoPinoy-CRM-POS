@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { startVisibilityPoll } from '@/lib/visibility-poll';
 import type { RecountRequest } from '@/types/inventory-guardian.types';
 
 const API = '/api/inventory/recount-requests';
@@ -22,11 +23,7 @@ export function useRecountRequests() {
   }, []);
 
   useEffect(() => {
-    refresh();
-    const t = setInterval(refresh, POLL_MS);
-    const onFocus = () => refresh();
-    window.addEventListener('focus', onFocus);
-    return () => { clearInterval(t); window.removeEventListener('focus', onFocus); };
+    return startVisibilityPoll(refresh, POLL_MS, { immediate: true, onFocus: true, minResumeGapMs: 60_000 });
   }, [refresh]);
 
   const save = useCallback(async (id: string, unit1: number) => {

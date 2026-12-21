@@ -12,6 +12,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { ThreadActionBar } from '@/components/dashboard/thread-action-bar';
 import { parseShortDelivery } from '@/lib/utils/messages';
 import { showSystemNotification } from '@/lib/utils/system-notification';
+import { startVisibilityPoll } from '@/lib/visibility-poll';
 
 type Escalation = {
   messageId: string;
@@ -93,14 +94,9 @@ export function EscalationModal() {
     [myId, myName]
   );
 
-  useEffect(() => {
-    fetchEscalations();
-  }, [fetchEscalations]);
-
   // Periodic re-check so a lapsed snooze re-nags even without new messages.
   useEffect(() => {
-    const t = setInterval(() => fetchEscalations(), RECHECK_MS);
-    return () => clearInterval(t);
+    return startVisibilityPoll(() => fetchEscalations(), RECHECK_MS, { immediate: true, minResumeGapMs: 30_000 });
   }, [fetchEscalations]);
 
   // Refresh immediately when another dialog (e.g. NotificationDetailsDialog) resolves or replies.

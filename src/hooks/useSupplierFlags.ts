@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useToast } from '@/hooks/use-toast';
 import { createClient } from '@/lib/supabase/client';
+import { startVisibilityPoll } from '@/lib/visibility-poll';
 import { checkOrderAgainstFlags } from '@/lib/supplier-stock/order-flag-check';
 import type {
   OldProcurementIssue, SetSupplierFlagInput, SupplierFlag, SupplierFlagWithOrders, SupplierPrompt, SupplierPromptAnswer,
@@ -163,20 +164,18 @@ export function useSupplierPrompts(options?: { onAnswered?: () => void; onBefore
 
   useEffect(() => {
     let cancelled = false;
-    const initial = setTimeout(() => {
-      fetchSupplierPrompts().then((list) => {
-        if (cancelled) return;
-        setPrompts(list);
-        setLoading(false);
-      });
-    }, 2000);
-    const timer = setInterval(reload, PROMPT_REFRESH_MS);
+    const stopPoll = startVisibilityPoll(
+      () => {
+        if (!cancelled) void reload();
+      },
+      PROMPT_REFRESH_MS,
+      { initialDelayMs: 2000, minResumeGapMs: 60_000 }
+    );
     const onSync = () => { reload(); };
     window.addEventListener(PROMPTS_UPDATED_EVENT, onSync);
     return () => {
       cancelled = true;
-      clearTimeout(initial);
-      clearInterval(timer);
+      stopPoll();
       window.removeEventListener(PROMPTS_UPDATED_EVENT, onSync);
     };
   }, [reload]);

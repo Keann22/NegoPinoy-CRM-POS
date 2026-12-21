@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { usePopupSnooze } from '@/hooks/usePopupSnooze';
 import { useToast } from '@/hooks/use-toast';
 import { useUserProfile } from '@/hooks/useUserProfile';
+import { startVisibilityPoll } from '@/lib/visibility-poll';
 import { FLOATING_PILL_PRIORITY, FloatingPill } from '@/components/dashboard/floating-pill-stack';
 import type { HandoverAlertKind } from '@/lib/chatbot/handover-watch-clock';
 
@@ -65,16 +66,7 @@ export function HandoverWatchPopup() {
 
   useEffect(() => {
     if (!canSee) return;
-    void load();
-    const timer = setInterval(() => void load(), 120_000);
-    const onVis = () => {
-      if (document.visibilityState === 'visible') void load();
-    };
-    document.addEventListener('visibilitychange', onVis);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVis);
-    };
+    return startVisibilityPoll(load, 120_000, { immediate: true, minResumeGapMs: 30_000 });
   }, [canSee, load]);
 
   if (!canSee || (alerts.length === 0 && missed.length === 0)) return null;

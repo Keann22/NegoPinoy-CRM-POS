@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { startVisibilityPoll } from '@/lib/visibility-poll';
 import type { OrderChangeAction, OrderChangeNotice } from '@/types/order-changes';
 
 /** Open "order changed after printing" notices; refreshes every minute. */
@@ -24,9 +25,7 @@ export function useOrderChanges() {
   }, []);
 
   useEffect(() => {
-    load();
-    const t = window.setInterval(load, 60_000);
-    return () => window.clearInterval(t);
+    return startVisibilityPoll(load, 60_000, { immediate: true, minResumeGapMs: 30_000 });
   }, [load]);
 
   const handle = useCallback(async (orderIds: string[], how: OrderChangeAction) => {

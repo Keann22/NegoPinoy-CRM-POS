@@ -5,6 +5,7 @@ import { Bot, CheckCheck, ChevronRight, RefreshCw, Sparkles, Info, Power, Trash2
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
 import { useMessengerAiDashboard } from '@/hooks/useMessengerAiActions';
+import { startVisibilityPoll } from '@/lib/visibility-poll';
 import type { MessengerAiActionType } from '@/types';
 import { MessengerAiAccuracyPanel } from '@/components/dashboard/messenger-ai/messenger-ai-accuracy-panel';
 import {
@@ -38,8 +39,7 @@ export default function ApprovalQueuePage() {
 
   useEffect(() => {
     if (!data?.autoScanEnabled) return;
-    const t = setInterval(() => void reload(), 60_000);
-    return () => clearInterval(t);
+    return startVisibilityPoll(reload, 60_000, { minResumeGapMs: 30_000 });
   }, [data?.autoScanEnabled, reload]);
 
   const handleToggleAutoScan = async () => {

@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { useUserProfile } from '@/hooks/useUserProfile';
+import { startVisibilityPoll } from '@/lib/visibility-poll';
 import { SEND_TODAY, phtDate, phtHour, reminderSlot, type PriorityRow } from '@/lib/priority/priority-rules';
 import { PriorityActionDialog } from './priority-action-dialog';
 
@@ -78,15 +79,14 @@ export function SendTodayReminder() {
 
   useEffect(() => {
     if (!isWarehouse) return;
-    fetchRows();
-    const fetchTimer = setInterval(fetchRows, FETCH_MS);
+    const stopPoll = startVisibilityPoll(fetchRows, FETCH_MS, { immediate: true, minResumeGapMs: 60_000 });
     const clockTimer = setInterval(() => {
       const at = new Date();
       setNow(at);
       evaluate(rowsRef.current, at);
     }, CLOCK_MS);
     return () => {
-      clearInterval(fetchTimer);
+      stopPoll();
       clearInterval(clockTimer);
     };
   }, [isWarehouse, fetchRows, evaluate]);

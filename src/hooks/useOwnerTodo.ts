@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { startVisibilityPoll } from '@/lib/visibility-poll';
 import type { OwnerTodoResponse } from '@/types/owner-todo.types';
 import type { HeldPickerCount } from '@/types/inventory-guardian.types';
 
@@ -25,11 +26,7 @@ export function useOwnerTodo(enabled: boolean) {
 
   useEffect(() => {
     if (!enabled) return;
-    void Promise.resolve().then(reload);
-    const timer = window.setInterval(reload, REFRESH_MS);
-    const onFocus = () => { void reload(); };
-    window.addEventListener('focus', onFocus);
-    return () => { window.clearInterval(timer); window.removeEventListener('focus', onFocus); };
+    return startVisibilityPoll(reload, REFRESH_MS, { initialDelayMs: 0, onFocus: true, minResumeGapMs: 60_000 });
   }, [enabled, reload]);
 
   return { data, error, reload };

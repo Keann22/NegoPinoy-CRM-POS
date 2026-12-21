@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useState, useSyncExternalStore } from 'react';
+import { startVisibilityPoll } from '@/lib/visibility-poll';
 import type {
   ChatFollowup,
   ChatFollowupAnswer,
@@ -143,17 +144,10 @@ function fetchDueStore(): Promise<void> {
 function subscribeDueStore(listener: () => void) {
   dueListeners.add(listener);
   if (dueListeners.size === 1) {
-    const initial = setTimeout(() => { void fetchDueStore(); }, INITIAL_DELAY_MS);
-    const timer = setInterval(() => void fetchDueStore(), FOLLOWUP_REFRESH_MS);
-    const onVis = () => {
-      if (document.visibilityState === 'visible') void fetchDueStore();
-    };
-    document.addEventListener('visibilitychange', onVis);
-    dueStopPolling = () => {
-      clearTimeout(initial);
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVis);
-    };
+    dueStopPolling = startVisibilityPoll(fetchDueStore, FOLLOWUP_REFRESH_MS, {
+      initialDelayMs: INITIAL_DELAY_MS,
+      minResumeGapMs: 60_000,
+    });
   }
   return () => {
     dueListeners.delete(listener);

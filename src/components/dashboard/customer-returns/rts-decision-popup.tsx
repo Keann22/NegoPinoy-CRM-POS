@@ -9,6 +9,7 @@ import { useToast } from '@/hooks/use-toast';
 import { usePopupSnooze } from '@/hooks/usePopupSnooze';
 import { useUserProfile } from '@/hooks/useUserProfile';
 import { TASKS_CHANGED_EVENT } from '@/hooks/useStaffTasks';
+import { startVisibilityPoll } from '@/lib/visibility-poll';
 import { fetchRtsPrompts, patchCustomerReturn } from '@/hooks/useCustomerReturns';
 import { buildSendBackTaskDraft, type SendBackTaskDraft } from '@/lib/shipping/ship-hold-rules';
 import { AssignTaskDialog } from '@/components/dashboard/tasks/assign-task-dialog';
@@ -38,12 +39,10 @@ export function RtsDecisionPopup() {
   const load = useCallback(async () => setPrompts(await fetchRtsPrompts()), []);
 
   useEffect(() => {
-    const initial = setTimeout(load, 1500);
-    const t = setInterval(load, REFRESH_MS);
+    const stopPoll = startVisibilityPoll(load, REFRESH_MS, { initialDelayMs: 1500, minResumeGapMs: 60_000 });
     window.addEventListener(TASKS_CHANGED_EVENT, load);
     return () => {
-      clearTimeout(initial);
-      clearInterval(t);
+      stopPoll();
       window.removeEventListener(TASKS_CHANGED_EVENT, load);
     };
   }, [load]);

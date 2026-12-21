@@ -5,6 +5,7 @@ import type { NewOrderNote, NewStaffTask, NoteTarget, StaffTask, StaffTaskAction
 import type { OrderShipContext } from '@/lib/services/order-ship-context-service';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { createClient } from '@/lib/supabase/client';
+import { startVisibilityPoll } from '@/lib/visibility-poll';
 
 const API = '/api/tasks';
 /** Fired after any task change, so lists that load their own copy can reload. */
@@ -31,7 +32,7 @@ let mine: StaffTask[] = [];
 let sent: StaffTask[] = [];
 let loaded = false;
 const listeners = new Set<() => void>();
-let timer: number | null = null;
+let stopPoll: (() => void) | null = null;
 let live: RealtimeChannel | null = null;
 
 /*
@@ -68,17 +69,14 @@ async function loadMine() {
 function subscribe(listener: () => void) {
   listeners.add(listener);
   if (listeners.size === 1) {
-    void loadMine();
-    timer = window.setInterval(loadMine, POLL_MS);
-    window.addEventListener('focus', loadMine);
+    stopPoll = startVisibilityPoll(loadMine, POLL_MS, { immediate: true, onFocus: true, minResumeGapMs: 30_000 });
     void listenLive();
   }
   return () => {
     listeners.delete(listener);
     if (listeners.size === 0) {
-      if (timer) window.clearInterval(timer);
-      timer = null;
-      window.removeEventListener('focus', loadMine);
+      stopPoll?.();
+      stopPoll = null;
       if (live) void createClient().removeChannel(live);
       live = null;
     }

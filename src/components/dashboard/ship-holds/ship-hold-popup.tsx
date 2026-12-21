@@ -9,6 +9,7 @@ import { usePopupSnooze } from '@/hooks/usePopupSnooze';
 import { useUserProfile } from '@/hooks/useUserProfile';
 import { SHIP_HOLDS_CHANGED_EVENT, answerShipHold, fetchShipHoldPrompts } from '@/hooks/useShipHolds';
 import { TASKS_CHANGED_EVENT } from '@/hooks/useStaffTasks';
+import { startVisibilityPoll } from '@/lib/visibility-poll';
 import { answerPickSkip, fetchPickQuestions } from '@/hooks/usePickSkips';
 import { buildSendBackTaskDraft, shortPhtDate, type SendBackTaskDraft } from '@/lib/shipping/ship-hold-rules';
 import type { PickQuestion, PickSkipAnswer } from '@/types/pick-skips.types';
@@ -47,13 +48,11 @@ export function ShipHoldPopup() {
     fetchPickQuestions().then(setQuestions),
   ]).then(() => undefined), []);
   useEffect(() => {
-    const initial = setTimeout(() => { void load(); }, 2200);
-    const t = setInterval(load, REFRESH_MS);
+    const stopPoll = startVisibilityPoll(load, REFRESH_MS, { initialDelayMs: 2200, minResumeGapMs: 60_000 });
     window.addEventListener(SHIP_HOLDS_CHANGED_EVENT, load);
     window.addEventListener(TASKS_CHANGED_EVENT, load);
     return () => {
-      clearTimeout(initial);
-      clearInterval(t);
+      stopPoll();
       window.removeEventListener(SHIP_HOLDS_CHANGED_EVENT, load);
       window.removeEventListener(TASKS_CHANGED_EVENT, load);
     };

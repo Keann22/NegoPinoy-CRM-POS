@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useSyncExternalStore } from 'react';
+import { isTabVisible, startVisibilityPoll } from '@/lib/visibility-poll';
 import type {
   CopilotActionPayload,
   HandledReason,
@@ -88,18 +89,11 @@ export function useMessengerAiPopup(enabled = true) {
 
   useEffect(() => {
     if (!enabled) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- loads the pop-up list from the API on mount
-    void reload();
-    const timer = setInterval(() => void reload(), POPUP_REFRESH_MS);
+    const stopPoll = startVisibilityPoll(reload, POPUP_REFRESH_MS, { immediate: true, minResumeGapMs: 30_000 });
     const stop = onUpdateFromOthers('popup', () => void reload());
-    const onVis = () => {
-      if (document.visibilityState === 'visible') void reload();
-    };
-    document.addEventListener('visibilitychange', onVis);
     return () => {
-      clearInterval(timer);
+      stopPoll();
       stop();
-      document.removeEventListener('visibilitychange', onVis);
     };
   }, [reload, enabled]);
 
@@ -172,17 +166,11 @@ function fetchQueue(): Promise<void> {
 function subscribeQueue(listener: () => void) {
   queueListeners.add(listener);
   if (queueListeners.size === 1) {
-    void fetchQueue();
-    const timer = setInterval(() => void fetchQueue(), QUEUE_REFRESH_MS);
+    const stopPoll = startVisibilityPoll(fetchQueue, QUEUE_REFRESH_MS, { immediate: true, minResumeGapMs: 30_000 });
     const stop = onUpdateFromOthers('queue', () => void fetchQueue());
-    const onVis = () => {
-      if (document.visibilityState === 'visible') void fetchQueue();
-    };
-    document.addEventListener('visibilitychange', onVis);
     queueStopPolling = () => {
-      clearInterval(timer);
+      stopPoll();
       stop();
-      document.removeEventListener('visibilitychange', onVis);
     };
   }
   return () => {
@@ -257,9 +245,13 @@ export function useMessengerAiDashboard() {
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- loads the dashboard from the API on mount
     void reload();
+    let lastResumeAt = Date.now();
     const stop = onUpdateFromOthers('dashboard', () => void reload());
     const onVis = () => {
-      if (document.visibilityState === 'visible') void reload();
+      if (!isTabVisible()) return;
+      if (Date.now() - lastResumeAt < 30_000) return;
+      lastResumeAt = Date.now();
+      void reload();
     };
     document.addEventListener('visibilitychange', onVis);
     return () => {
