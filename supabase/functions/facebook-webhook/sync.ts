@@ -446,30 +446,33 @@ async function processConversations(
     const psid: string = customer.id;
     const fullName: string | null = customer.name ?? null;
 
-    // 1. Make sure the customer row exists (Facebook name only fills a missing name)
-    await ensureChatCustomer(supabase, psid, fullName);
+    // 1. Check existing recent messages for this PSID first to avoid redundant customer/PATCH writes on unchanged threads
+    const { data: existingLogs } = await supabase
+      .from("conversation_logs")
+      .select("id, sender_type, message_text, created_at, metadata, customer_name")
+      .eq("customer_psid", psid)
+      .order("created_at", { ascending: false })
+      .limit(200);
 
-    // 1b. Auto-link only when phone AND name match one account
-    await autoLinkChatCustomerIfExactMatch(supabase, psid, fullName, null);
+    const existingList = existingLogs ?? [];
+    const needsNameBackfill =
+      Boolean(fullName) &&
+      existingList.some((log: any) => !log.customer_name || String(log.customer_name).startsWith("Customer-"));
 
-    // 2. Backfill missing or placeholder customer_name in conversation_logs for this PSID
-    if (fullName) {
+    // 2. Only ensure/backfill customer when thread is new to conversation_logs or has missing/placeholder names
+    if (existingList.length === 0 || needsNameBackfill) {
+      await ensureChatCustomer(supabase, psid, fullName);
+    }
+    if (existingList.length === 0) {
+      await autoLinkChatCustomerIfExactMatch(supabase, psid, fullName, null);
+    }
+    if (needsNameBackfill && fullName) {
       await supabase
         .from("conversation_logs")
         .update({ customer_name: fullName })
         .eq("customer_psid", psid)
         .or("customer_name.is.null,customer_name.like.Customer-%");
     }
-
-    // 3. Check existing recent messages for this PSID
-    const { data: existingLogs } = await supabase
-      .from("conversation_logs")
-      .select("id, sender_type, message_text, created_at, metadata")
-      .eq("customer_psid", psid)
-      .order("created_at", { ascending: false })
-      .limit(200);
-
-    const existingList = existingLogs ?? [];
     const allRawMessages = [...(conv.messages?.data ?? [])];
 
     // If syncing a specific customer thread, paginate up to 3 pages (300 messages) from the start

@@ -104,7 +104,7 @@ test('middleware OPEN_PATHS covers /api/cron/ and cron routes use fail-closed ve
   }
 });
 
-test('facebook-webhook sync exports SyncedCustomerEvent and triggers synced customer events', () => {
+test('facebook-webhook triggers direct webhook messages and keeps sync_messages action without per-webhook sync storm', () => {
   const syncSrc = fs.readFileSync(
     path.join(process.cwd(), 'supabase/functions/facebook-webhook/sync.ts'),
     'utf8'
@@ -116,8 +116,9 @@ test('facebook-webhook sync exports SyncedCustomerEvent and triggers synced cust
     path.join(process.cwd(), 'supabase/functions/facebook-webhook/index.ts'),
     'utf8'
   );
-  assert.match(idxSrc, /syncRes\.insertedCustomerEvents/);
-  assert.match(idxSrc, /triggerVercelChatbotScan\(ev\.psid,\s*ev\.messageId,\s*ev\.createdAt\)/);
+  assert.match(idxSrc, /triggerVercelChatbotScan\(psid,\s*info\.messageId,\s*info\.createdAt\)/);
+  assert.match(idxSrc, /body\.action === "sync_messages"/);
+  assert.doesNotMatch(idxSrc, /syncRes\.insertedCustomerEvents/);
 });
 
 test('cron chatbot-scan includes Meta sync_messages backstop and keeps deadline <= 45s', () => {

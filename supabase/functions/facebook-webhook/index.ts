@@ -469,7 +469,6 @@ Deno.serve(async (req: Request) => {
 
 async function processWebhookBody(body: any) {
   const entries = body.entry ?? [];
-  let totalMessagingEvents = 0;
   const triggeredPsids = new Map<string, { messageId: string | null; createdAt: string }>();
 
   for (const entry of entries) {
@@ -485,7 +484,6 @@ async function processWebhookBody(body: any) {
       ...(entry.messaging ?? []),
       ...(entry.standby ?? [])
     ];
-    totalMessagingEvents += events.length;
     
     console.log(`Processing entry ${entry.id}, found ${events.length} messaging/standby events.`);
     
@@ -560,7 +558,7 @@ async function processWebhookBody(body: any) {
     }
   }
 
-  // Trigger Vercel real-time chatbot/Copilot scan immediately before Graph API sync pagination
+  // Trigger Vercel real-time chatbot/Copilot scan immediately
   if (triggeredPsids.size > 0) {
     await Promise.allSettled(
       Array.from(triggeredPsids.entries()).map(([psid, info]) =>
@@ -569,23 +567,7 @@ async function processWebhookBody(body: any) {
     );
   }
 
-  // Also sync recent conversations from Graph API whenever messaging webhook fires (skip for feed-only webhooks)
-  if (totalMessagingEvents > 0) {
-    try {
-      const syncRes = await syncRecentConversations(supabase, PAGE_TOKEN());
-      const syncedToTrigger = (syncRes.insertedCustomerEvents ?? [])
-        .filter((ev) => !triggeredPsids.has(ev.psid))
-        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-        .slice(0, 4);
-      if (syncedToTrigger.length > 0) {
-        await Promise.allSettled(
-          syncedToTrigger.map((ev) => triggerVercelChatbotScan(ev.psid, ev.messageId, ev.createdAt))
-        );
-      }
-    } catch (syncErr) {
-      console.error("Background conversation sync warning:", syncErr);
-    }
-  }
+  // Per-webhook syncRecentConversations removed (2026-12-21): handleMessage() already saves webhook messages directly and triggers Vercel; /api/cron/chatbot-scan handles the 1m/5m Graph API backstop.
 }
 
 /**
