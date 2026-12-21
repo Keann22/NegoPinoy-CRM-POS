@@ -83,6 +83,7 @@ export async function POST(req: Request) {
         qty: Number(body?.qty ?? 1),
         unitCostPhp: Number(body?.unitCostPhp ?? 0),
         updateSupplierPrice: Boolean(body?.updateSupplierPrice),
+        actorId: caller.editor.id,
         actorName: caller.editor.name,
       });
       return NextResponse.json(res);

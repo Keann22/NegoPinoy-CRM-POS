@@ -185,7 +185,7 @@ export function PddUnmatchedProductCard({
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <Checkbox checked={applyPrice} onCheckedChange={(v) => setApplyPrice(Boolean(v))} />
-                  <span>Also save {row.platform === 'Shopee' ? 'Shopee' : 'Pindoudou'} price in Procurement Sheet: ₱</span>
+                  <span>Also save {row.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo'} price in Procurement Sheet: ₱</span>
                 </label>
                 <Input
                   type="number"

@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Check, Link2, Loader2, PhilippinePeso, RefreshCw, Tag, X } from 'lucide-react';
 import { ZoomableImage } from '@/components/ui/zoomable-image';
+import { useToast } from '@/hooks/use-toast';
 import { usePddPriceReviews } from '@/hooks/usePddPriceReviews';
 import { PddUnmatchedProductCard } from '@/components/dashboard/pdd/PddUnmatchedProductCard';
 import { PddMissingOrderCard } from '@/components/dashboard/pdd/PddMissingOrderCard';
@@ -106,10 +107,11 @@ function PriceDiffCard({
 }
 
 export default function PddPricesPage() {
+  const { toast } = useToast();
   const {
     overview,
     loading,
-    busyId,
+    isBusy,
     error,
     reload,
     saveFxRate,
@@ -122,6 +124,49 @@ export default function PddPricesPage() {
     dismissReview,
     searchProducts,
   } = usePddPriceReviews();
+
+  const withFeedback = <TArgs extends unknown[], TRes = unknown>(
+    fn: (...args: TArgs) => Promise<TRes>,
+    successMsg: string | ((res: TRes) => { title: string; description?: string }),
+    rethrow = false
+  ) => async (...args: TArgs) => {
+    try {
+      const res = await fn(...args);
+      if (res === null) return res;
+      const msg = typeof successMsg === 'function' ? successMsg(res) : { title: successMsg };
+      toast(msg);
+      return res;
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'Action failed';
+      toast({ variant: 'destructive', title: 'Action failed', description: msg });
+      if (rethrow) throw e;
+      return undefined;
+    }
+  };
+
+  type EncodeRes = { alreadyExists?: boolean; itemAdded?: boolean; syncWarning?: string } | null | undefined;
+  const handleSaveFxRate = withFeedback(saveFxRate, 'Exchange rate saved');
+  const handleEncodeOrder = withFeedback(
+    encodeMissingOrder as (input: Parameters<typeof encodeMissingOrder>[0]) => Promise<EncodeRes>,
+    (res) => {
+      const title = res?.alreadyExists
+        ? res.itemAdded
+          ? 'Added item to existing PO'
+          : 'Already on PO — review closed'
+        : 'PO encoded into CRM';
+      return res?.syncWarning
+        ? { title, description: 'PO saved, but tracking sync had a warning — click Sync Now later.' }
+        : { title };
+    },
+    true
+  );
+  const handleLinkToPo = withFeedback(linkMissingOrderToPo, 'Linked to open PO', true);
+  const handleMarkSample = withFeedback(markSampleOrder, 'Moved to Live Samples', true);
+  const handleDismissMissing = withFeedback(dismissReview, 'Dismissed', true);
+  const handleUndoSample = withFeedback(undoSampleOrder, 'Moved back to Missed Orders');
+  const handleApplyPrice = withFeedback(applyPrice, 'Price updated');
+  const handleLinkProduct = withFeedback(linkProduct, 'Product linked');
+  const handleDismiss = withFeedback(dismissReview, 'Dismissed');
 
   const [fxInput, setFxInput] = useState('8.20');
   const [activeTab, setActiveTab] = useState<'missing' | 'samples' | 'prices' | 'unmatched'>('prices');
@@ -205,11 +250,11 @@ export default function PddPricesPage() {
           <Button
             type="button"
             size="sm"
-            disabled={busyId === 'fx' || !(Number(fxInput) > 0)}
-            onClick={() => saveFxRate(Number(fxInput))}
+            disabled={isBusy('fx') || !(Number(fxInput) > 0)}
+            onClick={() => handleSaveFxRate(Number(fxInput))}
             className="h-9 bg-indigo-600 hover:bg-indigo-700"
           >
-            {busyId === 'fx' ? <Loader2 className="w-3.5 h-3.5 animate-spin mr-1" /> : null}
+            {isBusy('fx') ? <Loader2 className="w-3.5 h-3.5 animate-spin mr-1" /> : null}
             Save Rate
           </Button>
           <span className="text-[11px] text-muted-foreground">
@@ -257,12 +302,12 @@ export default function PddPricesPage() {
               <PddMissingOrderCard
                 key={row.id}
                 row={row}
-                busy={busyId === row.id}
+                busy={isBusy(row.id)}
                 onSearchProducts={searchProducts}
-                onEncodeOrder={encodeMissingOrder}
-                onLinkToPo={linkMissingOrderToPo}
-                onMarkSample={markSampleOrder}
-                onDismiss={dismissReview}
+                onEncodeOrder={handleEncodeOrder}
+                onLinkToPo={handleLinkToPo}
+                onMarkSample={handleMarkSample}
+                onDismiss={handleDismissMissing}
               />
             ))
           )}
@@ -284,9 +329,9 @@ export default function PddPricesPage() {
               <PddSampleOrderCard
                 key={row.id}
                 row={row}
-                busy={busyId === row.id}
-                onUndoSample={undoSampleOrder}
-                onDismiss={dismissReview}
+                busy={isBusy(row.id)}
+                onUndoSample={handleUndoSample}
+                onDismiss={handleDismiss}
               />
             ))
           )}
@@ -308,9 +353,9 @@ export default function PddPricesPage() {
               <PriceDiffCard
                 key={row.id}
                 row={row}
-                busy={busyId === row.id}
-                onApply={applyPrice}
-                onDismiss={dismissReview}
+                busy={isBusy(row.id)}
+                onApply={handleApplyPrice}
+                onDismiss={handleDismiss}
               />
             ))
           )}
@@ -332,10 +377,10 @@ export default function PddPricesPage() {
               <PddUnmatchedProductCard
                 key={row.id}
                 row={row}
-                busy={busyId === row.id}
+                busy={isBusy(row.id)}
                 onSearchProducts={searchProducts}
-                onLinkProduct={linkProduct}
-                onDismiss={dismissReview}
+                onLinkProduct={handleLinkProduct}
+                onDismiss={handleDismiss}
               />
             ))
           )}

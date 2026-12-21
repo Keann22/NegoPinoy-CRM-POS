@@ -4,6 +4,7 @@ import {
   updateProductSupplierPrice,
 } from './platform-sync-helpers';
 import { getPddFxRate } from './pdd-price-match-service';
+import { closeBlankDuplicateMissingOrders } from './pdd-missing-order-helpers';
 import type {
   OnlinePlatform,
   PddPriceCandidate,
@@ -333,13 +334,28 @@ export async function dismissPriceReview(
   supabase: SupabaseClient,
   input: { reviewId: string; actorName: string }
 ) {
-  await supabase
+  const nowIso = new Date().toISOString();
+  const { data: updated } = await supabase
     .from('pdd_sync_price_reviews')
     .update({
       status: 'dismissed',
       resolved_by_name: input.actorName,
-      resolved_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+      resolved_at: nowIso,
+      updated_at: nowIso,
     })
-    .eq('id', input.reviewId);
+    .eq('id', input.reviewId)
+    .select('id, platform, platform_order_no, kind')
+    .maybeSingle();
+
+  if (updated?.kind === 'missing_order' && updated.platform_order_no) {
+    const platform: OnlinePlatform = updated.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo';
+    await closeBlankDuplicateMissingOrders(supabase, {
+      platform,
+      platformOrderNo: updated.platform_order_no,
+      excludeReviewId: updated.id,
+      status: 'dismissed',
+      actorName: input.actorName,
+      nowIso,
+    });
+  }
 }

@@ -56,6 +56,16 @@ export function PddMissingOrderCard({
   const [updateSupplierPrice, setUpdateSupplierPrice] = useState(
     Boolean(row.unitPricePhp && row.unitPricePhp > 0)
   );
+  const [cardError, setCardError] = useState<string | null>(null);
+
+  const runAction = async (fn: () => Promise<unknown>) => {
+    setCardError(null);
+    try {
+      await fn();
+    } catch (e: unknown) {
+      setCardError(e instanceof Error ? e.message : 'Action failed');
+    }
+  };
 
   useEffect(() => {
     if (!query.trim()) {
@@ -129,7 +139,7 @@ export function PddMissingOrderCard({
               variant="outline"
               size="sm"
               disabled={busy}
-              onClick={() => onMarkSample(row.id)}
+              onClick={() => runAction(() => onMarkSample(row.id))}
               className="h-8 text-xs border-violet-300 text-violet-800 bg-white hover:bg-violet-50"
               title="Track for live selling without creating a PO or adding CRM stock"
             >
@@ -140,7 +150,7 @@ export function PddMissingOrderCard({
               variant="ghost"
               size="sm"
               disabled={busy}
-              onClick={() => onDismiss(row.id)}
+              onClick={() => runAction(() => onDismiss(row.id))}
               className="h-8 text-xs text-muted-foreground"
             >
               <X className="w-3.5 h-3.5 mr-1" /> Personal / Ignore
@@ -176,7 +186,7 @@ export function PddMissingOrderCard({
                     variant="outline"
                     disabled={busy}
                     className="h-7 text-[11px] shrink-0 border-indigo-300 text-indigo-800"
-                    onClick={() => onLinkToPo({ reviewId: row.id, poId: c.poId, productId: c.productId })}
+                    onClick={() => runAction(() => onLinkToPo({ reviewId: row.id, poId: c.poId, productId: c.productId }))}
                   >
                     <Link2 className="w-3.5 h-3.5 mr-1" /> Link to this PO
                   </Button>
@@ -243,7 +253,7 @@ export function PddMissingOrderCard({
                   checked={updateSupplierPrice}
                   onCheckedChange={(v) => setUpdateSupplierPrice(Boolean(v))}
                 />
-                <span>Update {row.platform === 'Shopee' ? 'Shopee' : 'Pindoudou'} price in Sheet</span>
+                <span>Update {row.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo'} price in Sheet</span>
               </label>
             </div>
 
@@ -252,13 +262,15 @@ export function PddMissingOrderCard({
               size="sm"
               disabled={busy || !(Number(qtyInput) > 0)}
               onClick={() =>
-                onEncodeOrder({
-                  reviewId: row.id,
-                  productId: selected.id,
-                  qty: Math.max(1, Math.round(Number(qtyInput) || 1)),
-                  unitCostPhp: Math.max(0, Number(costInput) || 0),
-                  updateSupplierPrice,
-                })
+                runAction(() =>
+                  onEncodeOrder({
+                    reviewId: row.id,
+                    productId: selected.id,
+                    qty: Math.max(1, Math.round(Number(qtyInput) || 1)),
+                    unitCostPhp: Math.max(0, Number(costInput) || 0),
+                    updateSupplierPrice,
+                  })
+                )
               }
               className="h-9 bg-emerald-600 hover:bg-emerald-700 font-bold text-xs"
             >
@@ -313,6 +325,12 @@ export function PddMissingOrderCard({
               </div>
             )}
           </div>
+        )}
+
+        {cardError && (
+          <p className="text-xs font-medium text-red-600 bg-red-50 border border-red-200 rounded-md px-2.5 py-1.5">
+            {cardError}
+          </p>
         )}
       </CardContent>
     </Card>

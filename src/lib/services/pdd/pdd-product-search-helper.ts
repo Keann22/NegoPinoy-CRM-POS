@@ -14,7 +14,7 @@ export async function searchReceivableProducts(
     .filter(Boolean);
   let req = supabase
     .from('products')
-    .select('id, name, variant_name, sku, images')
+    .select('id, name, variant_name, sku, images, assembly_recipe')
     .not('name', 'ilike', '[DELETED]%')
     .order('name', { ascending: true });
 
@@ -45,7 +45,7 @@ export async function searchReceivableProducts(
 
   const parentIds = new Set((childRows || []).map((c: any) => c.parent_id).filter(Boolean));
   return matched
-    .filter((r: any) => !parentIds.has(r.id))
+    .filter((r: any) => !parentIds.has(r.id) && !(Array.isArray(r.assembly_recipe) && r.assembly_recipe.length > 0))
     .slice(0, 25)
     .map((r: any) => ({
       id: r.id,

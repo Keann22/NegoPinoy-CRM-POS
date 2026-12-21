@@ -1,12 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PddPriceReviewOverview, UnboxSearchProduct } from '@/types';
 
 export function usePddPriceReviews() {
   const [overview, setOverview] = useState<PddPriceReviewOverview | null>(null);
   const [loading, setLoading] = useState(true);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
+  const busyRef = useRef<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -30,7 +31,9 @@ export function usePddPriceReviews() {
 
   const postAction = useCallback(
     async (id: string, body: Record<string, unknown>) => {
-      setBusyId(id);
+      if (busyRef.current.has(id)) return null;
+      busyRef.current.add(id);
+      setBusyIds(new Set(busyRef.current));
       setError(null);
       try {
         const res = await fetch('/api/inventory/pdd/prices', {
@@ -46,7 +49,8 @@ export function usePddPriceReviews() {
         setError(e instanceof Error ? e.message : 'Action failed');
         throw e;
       } finally {
-        setBusyId(null);
+        busyRef.current.delete(id);
+        setBusyIds(new Set(busyRef.current));
       }
     },
     [load]
@@ -116,10 +120,12 @@ export function usePddPriceReviews() {
     return (data.products || []) as UnboxSearchProduct[];
   }, []);
 
+  const isBusy = useCallback((id: string) => busyIds.has(id), [busyIds]);
+
   return {
     overview,
     loading,
-    busyId,
+    isBusy,
     error,
     reload: load,
     saveFxRate,

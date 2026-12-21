@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Editor } from '@/lib/services/receipt-correction-service';
 import type { InnerBoxScanResult, OnlinePlatform, UnboxSampleInfo } from '@/types';
 import { matchScannedCode, normalizeBoxCode } from './pdd-box-code-matcher';
+import { closeBlankDuplicateMissingOrders } from './pdd-missing-order-helpers';
 
 const cleanCnList = (raw: unknown): string[] => {
   if (!Array.isArray(raw)) return [];
@@ -139,6 +140,15 @@ export async function markMissingOrderAsSample(
     .eq('id', rev.id);
   if (updErr) throw updErr;
 
+  const platform: OnlinePlatform = rev.platform === 'Shopee' ? 'Shopee' : 'Pinduoduo';
+  await closeBlankDuplicateMissingOrders(supabase, {
+    platform,
+    platformOrderNo: rev.platform_order_no,
+    excludeReviewId: rev.id,
+    status: 'sample',
+    actorName: input.actorName,
+    nowIso,
+  });
   await closeMatchingUnmatchedAsSample(supabase, rev, input.actorName, nowIso);
   await syncSampleParcelsForReview(supabase, rev);
   return { reviewId: rev.id, status: 'sample' };
