@@ -3,9 +3,21 @@ import type { ChatFollowupStage } from '@/types/chat-followups.types';
 import { people } from '@/lib/services/staff-tasks/task-people';
 import { closeStaleFollowups } from './chat-followup-cleanup';
 import { writeFollowupDraft } from './chat-followup-draft';
-import { checkFollowupSafetyBlock, hasRealPageReplyAfter } from './chat-followup-guards';
+import {
+  checkFollowupSafetyBlock,
+  draftMentionsRecommendedProduct,
+  hasRealPageReplyAfter,
+  stripMissingPhotoNote,
+} from './chat-followup-guards';
 import { pickTailoredFollowupProduct } from './chat-followup-recommender';
-import { followupDueAt, followupReason, matchMetaAgent, nextFollowupStage, WINDOW_MS } from './chat-followup-rules';
+import {
+  followupDueAt,
+  followupReason,
+  isFollowupSeriesClosed,
+  matchMetaAgent,
+  nextFollowupStage,
+  WINDOW_MS,
+} from './chat-followup-rules';
 import { customerOrderedSince } from './chat-followup-order-check';
 import { sendFollowupViaPancake } from './chat-followup-sender';
 import { countTodayAiCalls } from './chatbot-dashboard-service';
@@ -133,21 +145,28 @@ export async function runFollowupScan(
     await autoSendDueOpenFollowups(maxAutoSends);
   }
 
-  const draftDeadline = autoSendActive ? Math.max(Date.now() + 1_500, deadline - 3_500) : deadline;
+  const draftDeadline = autoSendActive ? deadline - 3_500 : deadline;
 
   if (candidates.length && remainingAiBudget > 0 && Date.now() <= draftDeadline) {
-    const { data: existingRows } = await supabase
-      .from('chat_followups')
-      .select('id, customer_psid, customer_last_at, stage, status, due_at, sent_at')
-      .in('customer_psid', candidates.map((c) => c.customer_psid))
-      .gte('customer_last_at', new Date(Date.now() - WINDOW_MS - 3600_000).toISOString());
-    const existing = (existingRows ?? []) as ExistingRow[];
+    const existing: ExistingRow[] = [];
+    const candPsids = candidates.map((c) => c.customer_psid);
+    const minExistingAtIso = new Date(Date.now() - WINDOW_MS - 3600_000).toISOString();
+    for (let i = 0; i < candPsids.length; i += 50) {
+      const { data: existingChunk } = await supabase
+        .from('chat_followups')
+        .select('id, customer_psid, customer_last_at, stage, status, due_at, sent_at')
+        .in('customer_psid', candPsids.slice(i, i + 50))
+        .gte('customer_last_at', minExistingAtIso)
+        .limit(1000);
+      if (existingChunk?.length) existing.push(...(existingChunk as ExistingRow[]));
+    }
     const salesPeople = (await people(supabase)).filter((p) => p.roles.some((r) => r.toLowerCase() === 'sales'));
 
     for (const c of candidates) {
       if (result.created >= Math.min(maxDrafts, remainingAiBudget) || Date.now() > draftDeadline) break;
       const lastMs = new Date(c.last_customer_at).getTime();
       const rows = existing.filter((r) => r.customer_psid === c.customer_psid && new Date(r.customer_last_at).getTime() === lastMs);
+      if (isFollowupSeriesClosed(rows, settings.followupStage3Enabled)) continue;
 
       try {
         const { data: logs } = await supabase
@@ -243,6 +262,12 @@ export async function runFollowupScan(
           throw e;
         }
 
+        let effectiveRecProduct = recProduct;
+        if (useStage === 2 && effectiveRecProduct && !draftMentionsRecommendedProduct(draft, effectiveRecProduct.name)) {
+          effectiveRecProduct = null;
+          draft = stripMissingPhotoNote(draft, false);
+        }
+
         const { data: custOwner } = await supabase
           .from('customers')
           .select('id, assigned_agent_id, assigned_agent_name')
@@ -282,7 +307,7 @@ export async function runFollowupScan(
             reason,
             customerSaid: customerText,
             draft,
-            recommendedProduct: recProduct?.name ?? null,
+            recommendedProduct: effectiveRecProduct?.name ?? null,
             metaAgent,
             assignedTo: assignedName,
           });
@@ -303,11 +328,11 @@ export async function runFollowupScan(
             reason,
             customer_said: customerText.slice(0, 600),
             draft,
-            recommended_product_id: recProduct?.productId ?? null,
-            recommended_product_name: recProduct?.name ?? null,
-            recommended_product_price: recProduct?.price ?? null,
-            recommended_image_url: recProduct?.imageUrl ?? null,
-            recommendation_angle: recProduct?.angle ?? null,
+            recommended_product_id: effectiveRecProduct?.productId ?? null,
+            recommended_product_name: effectiveRecProduct?.name ?? null,
+            recommended_product_price: effectiveRecProduct?.price ?? null,
+            recommended_image_url: effectiveRecProduct?.imageUrl ?? null,
+            recommendation_angle: effectiveRecProduct?.angle ?? null,
             status: 'open',
           },
           { onConflict: 'customer_psid,customer_last_at,stage', ignoreDuplicates: true }

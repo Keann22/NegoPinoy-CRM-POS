@@ -166,7 +166,7 @@ export async function GET(req: Request) {
         console.warn('[CronChatbotScan] handover watch failed:', err);
         return null;
       });
-      handoverWatchRan = Boolean(hw);
+      handoverWatchRan = Boolean(hw?.ran);
     }
     if (deadlineMs - Date.now() > 10_000) {
       const remainingMs = Math.min(12_000, deadlineMs - Date.now() - 4_000);
@@ -174,7 +174,7 @@ export async function GET(req: Request) {
         console.warn('[CronChatbotScan] follow-up scan failed:', err);
         return null;
       });
-      followupRan = Boolean(fu);
+      followupRan = Boolean(fu?.ran);
     }
     if (deadlineMs - Date.now() > 14_000) {
       const copilotBudgetMs = Math.min(10_000, deadlineMs - Date.now() - 4_000);

@@ -19,6 +19,7 @@ export function ChatFollowupPopup() {
   const {
     followups: items,
     defaultIncludePhoto,
+    autoSendActive,
     busyId,
     reload,
     answer: answerStore,
@@ -76,10 +77,21 @@ export function ChatFollowupPopup() {
       >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-pink-800 dark:text-pink-300">
-            <MessageCircleHeart className="h-5 w-5" /> Follow up before the chat window closes
+            <MessageCircleHeart className="h-5 w-5" />{' '}
+            {autoSendActive ? 'Follow-ups that failed to auto-send' : 'Follow up before the chat window closes'}
           </DialogTitle>
           <DialogDescription>
-            Interested customers who went quiet. Review or edit the message, then tap <b>Send via Pancake</b> (or Copy &amp; Mark Sent).
+            {autoSendActive ? (
+              <>
+                Auto-send could not deliver these follow-ups. Check the chat first to confirm the customer did not
+                already receive it, then retry or mark as handled.
+              </>
+            ) : (
+              <>
+                Interested customers who went quiet. Review or edit the message, then tap <b>Send via Pancake</b> (or
+                Copy &amp; Mark Sent).
+              </>
+            )}
           </DialogDescription>
         </DialogHeader>
         <ul className="space-y-3">

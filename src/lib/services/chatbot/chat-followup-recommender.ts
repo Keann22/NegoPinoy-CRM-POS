@@ -75,6 +75,10 @@ const GENERIC_FAMILY_STOP_WORDS = new Set([
   'original', 'quality', 'kitchen', 'home', 'cute', 'mini', 'mega', 'super', 'pro', 'plus',
   'non', 'stick', 'handle', 'lid', 'takip', 'cover', 'tray', 'inch', 'inches', 'liter',
   'liters', 'layer', 'layers',
+  // Store / brand names so same-brand unrelated categories never pass sharesProductFamily
+  'astron', 'eureka', 'vichelena', 'kaisa', 'standard', 'kyowa', 'hanabishi', 'american',
+  'heritage', 'dowell', 'fujidenzo', 'imari', 'imarflex', 'camel', 'union', 'asahi',
+  'condura', 'cosova', 'cyp',
 ]);
 
 function normalizeFamilyToken(token: string): string {
@@ -178,14 +182,24 @@ export function selectTailoredFollowupProduct(params: {
     }
   }
 
-  // 3. Complementary add-on pairing (different product from primary, affordable or natural pair)
+  // 3. Complementary add-on pairing (different product from primary; prefer mid-value ₱150+ pairings over ultra-cheap items)
   const primaryText = `${primary?.name ?? ''} ${primary?.category ?? ''}`;
   const pairingRule = COMPLEMENTARY_TERMS.find((r) => r.match.test(primaryText));
   if (pairingRule) {
+    const maxSweetSpot = Math.max(600, primaryPrice > 0 ? primaryPrice * 0.65 : 600);
+    const isMidValueBand = (p: CandidateCatalogProduct) => {
+      const price = effectivePriceOf(p);
+      return price >= 150 && price <= maxSweetSpot ? 1 : 0;
+    };
     const pairings = eligible
       .filter((c) => c.id !== primary?.productId && (!primary?.parentId || c.parentId !== primary.parentId))
       .filter((c) => pairingRule.searchTerms.some((t) => c.name.toLowerCase().includes(t)))
-      .sort((a, b) => withImageScore(b) - withImageScore(a) || effectivePriceOf(a) - effectivePriceOf(b));
+      .sort(
+        (a, b) =>
+          withImageScore(b) - withImageScore(a) ||
+          isMidValueBand(b) - isMidValueBand(a) ||
+          effectivePriceOf(a) - effectivePriceOf(b)
+      );
     if (pairings.length > 0) {
       return toResult(pairings[0], 'complementary_pairing', pairingRule.hint);
     }
@@ -266,9 +280,17 @@ export async function pickTailoredFollowupProduct(
     return { product: null, context: ctx };
   }
 
-  const orClauses = Array.from(searchTerms)
-    .slice(0, 6)
-    .map((t) => `name.ilike.%${t.replace(/[%_,]/g, '')}%,category.ilike.%${t.replace(/[%_,]/g, '')}%`)
+  const cleanTerms = Array.from(searchTerms)
+    .map((t) => t.replace(/[%_,()"'.*\\]/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter((t) => t.length >= 2)
+    .slice(0, 6);
+
+  if (cleanTerms.length === 0) {
+    return { product: null, context: ctx };
+  }
+
+  const orClauses = cleanTerms
+    .map((t) => `name.ilike.%${t}%,category.ilike.%${t}%`)
     .join(',');
 
   const prodQuery = supabase
@@ -293,6 +315,9 @@ export async function pickTailoredFollowupProduct(
       : Promise.resolve({ data: [] as Array<{ product_id: string | null }> }),
   ]);
 
+  if (prodRes.error) {
+    console.warn('[FollowupRecommender] product query failed:', prodRes.error.message);
+  }
   const rawRows = (prodRes.data ?? []) as Array<Record<string, unknown>>;
   const rootCandidateIds = Array.from(
     new Set(rawRows.filter((r) => !r.parent_id).map((r) => String(r.id)))

@@ -61,7 +61,7 @@ export function ChatFollowupCard({
 }) {
   const [text, setText] = useState(f.draft);
   const [includePhoto, setIncludePhoto] = useState(
-    Boolean(defaultIncludePhoto && f.stage === 2 && f.recommendedImageUrl)
+    Boolean(defaultIncludePhoto && f.stage === 2 && f.recommendedImageUrl && !f.photoSent)
   );
   const closesSoon = new Date(f.windowClosesAt).getTime() - Date.now() < 3 * 3600_000;
 
@@ -110,16 +110,21 @@ export function ChatFollowupCard({
               </p>
             </div>
           </div>
-          {f.recommendedImageUrl && (
-            <label className="flex shrink-0 items-center gap-1.5 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={includePhoto}
-                onChange={(e) => setIncludePhoto(e.target.checked)}
-              />
-              <span>Attach photo</span>
-            </label>
-          )}
+          {f.recommendedImageUrl &&
+            (f.photoSent ? (
+              <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                Photo already sent
+              </span>
+            ) : (
+              <label className="flex shrink-0 items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={includePhoto}
+                  onChange={(e) => setIncludePhoto(e.target.checked)}
+                />
+                <span>Attach photo</span>
+              </label>
+            ))}
         </div>
       )}
 

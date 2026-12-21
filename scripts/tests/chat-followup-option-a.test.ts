@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   followupDueAt,
+  followupReason,
+  isFollowupSeriesClosed,
   isHighIntentReason,
   nextFollowupStage,
 } from '@/lib/services/chatbot/chat-followup-rules';
@@ -9,11 +13,20 @@ import {
   sanitizeFollowupDraft,
 } from '@/lib/services/chatbot/chat-followup-draft';
 import {
+  isAmbiguousDeliveryError,
+  normalizeFollowupCompareText,
+} from '@/lib/services/chatbot/chat-followup-delivery';
+import {
+  draftMentionsRecommendedProduct,
   hasRealPageReplyAfter,
   isBlockingFollowupActionType,
   stripMissingPhotoNote,
 } from '@/lib/services/chatbot/chat-followup-guards';
-import { selectTailoredFollowupProduct, type CandidateCatalogProduct } from '@/lib/services/chatbot/chat-followup-recommender';
+import {
+  selectTailoredFollowupProduct,
+  sharesProductFamily,
+  type CandidateCatalogProduct,
+} from '@/lib/services/chatbot/chat-followup-recommender';
 import { computeFollowupPerformanceMetrics } from '@/lib/services/chatbot/chat-followup-service';
 import type { ThreadLogRow } from '@/lib/services/chatbot/meta-thread-state';
 import type { MatchedProductContext } from '@/types';
@@ -576,6 +589,166 @@ const pht = (isoLocal: string) => new Date(`${isoLocal}+08:00`).getTime();
 
   const cleanedInternal = sanitizeFollowupDraft('Our chatbot and CRM Copilot checked this for you.');
   assert.ok(!/\b(?:chatbot|CRM|Copilot)\b/i.test(cleanedInternal), 'Must strip internal tool terms');
+}
+
+// 11. Build-audit hardening: Stage 2 photo-mention match, HTTP-5xx helpers, declined filter, brand family, Ma'am/Sir strip, & source checks
+{
+  // Live mismatch cases caught by audit
+  assert.equal(
+    draftMentionsRecommendedProduct(
+      'Hello po! Para po sa Vichelena 12pcs set, ₱3,420 po ang cash price.',
+      'New Kaisa 3in1 HoneyComb Cookware Set KV-9929'
+    ),
+    false,
+    'Vichelena 12pcs draft must NOT attach New Kaisa KV-9929 photo'
+  );
+  assert.equal(
+    draftMentionsRecommendedProduct(
+      'Hello po, Daisy! Ang available po natin ay ang Standard Rice Cooker with Steamer (1.8L) sa halagang ₱1,950.',
+      'CYP1 Mixing Bowls - 18cm'
+    ),
+    false,
+    'Rice Cooker draft must NOT attach CYP1 Mixing Bowls photo'
+  );
+  assert.equal(
+    draftMentionsRecommendedProduct(
+      'Hello po! Pasensya na po kung naligaw kayo sa location namin, pero pwede po kayong mag-order.',
+      'CYP1 Mixing Bowls - 18cm'
+    ),
+    false,
+    'Location draft must NOT attach CYP1 Mixing Bowls photo'
+  );
+  assert.equal(
+    draftMentionsRecommendedProduct(
+      'Hello po ulit! Natingnan ninyo ba ang mga presyo ng Vichelena cookware sets na binigay ko sa taas?',
+      'VICHELENA COOKWARE SETS  - (VL8)'
+    ),
+    false,
+    'Generic Vichelena cookware draft must NOT attach VL8 photo without mentioning VL8'
+  );
+
+  // Valid Stage 2 matches
+  assert.equal(
+    draftMentionsRecommendedProduct(
+      'Baka magustuhan ninyo itong Vichelena 8pcs VL8 na nagkakahalaga ng ₱2,250.',
+      'VICHELENA COOKWARE SETS  - (VL8)'
+    ),
+    true
+  );
+  assert.equal(
+    draftMentionsRecommendedProduct(
+      'Baka gusto niyo rin silipin itong Extra Thick Oil Pot - 1200ml sa halagang ₱260.',
+      'Extra Thick Oil Pots - 1200ml'
+    ),
+    true
+  );
+  assert.equal(
+    draftMentionsRecommendedProduct(
+      'Gusto niyo na pong isabay itong CYP1 Mixing Bowls sa ₱55?',
+      'CYP1 Mixing Bowls - 18cm'
+    ),
+    true
+  );
+
+  // Ambiguous delivery & compare text
+  assert.equal(isAmbiguousDeliveryError('Pancake send failed (HTTP 500)'), true);
+  assert.equal(isAmbiguousDeliveryError('Request timed out'), true);
+  assert.equal(isAmbiguousDeliveryError('Blocked by Meta 24-hour messaging window'), false);
+  assert.equal(normalizeFollowupCompareText('Hello   po\n  Eloisa! '), 'Hello po Eloisa!');
+
+  // Declined / bought elsewhere must not classify as 'ready'
+  assert.equal(followupReason(['Sayang nka order na ako']), null);
+  assert.equal(followupReason(['nakabili na po ako sa iba']), null);
+  assert.equal(followupReason(['pass muna po, thank you']), null);
+  assert.equal(followupReason(['Paano mag-order ng Stainless Oil Drainer?']), 'ready');
+
+  // isFollowupSeriesClosed short-circuiting
+  assert.equal(isFollowupSeriesClosed([{ stage: 1, status: 'replied' }], true), true);
+  assert.equal(isFollowupSeriesClosed([{ stage: 2, status: 'sent' }], false), true);
+  assert.equal(isFollowupSeriesClosed([{ stage: 1, status: 'sent' }], true), false);
+
+  // Same-brand unrelated category must not match sharesProductFamily
+  assert.equal(sharesProductFamily('Astron Digital Microwave Oven 20L', 'Astron Stand Fan 16"'), false);
+  assert.equal(sharesProductFamily('Vichelena V8 Cookware Set', 'Vichelena VL8 Cookware Set'), true);
+
+  // Complementary pairing prefers mid-value >= ₱150 over ₱55 item
+  const wokPrimary: MatchedProductContext = {
+    productId: 'p-wok',
+    parentId: 'par-wok',
+    name: 'Stainless Wokpan 36cm',
+    variantName: '36cm',
+    category: 'Cookware',
+    sellingPrice: 690,
+    effectivePrice: 690,
+    isOnSale: false,
+    installmentPrice: null,
+    shelfStock: 5,
+    availabilityStatus: 'in_stock',
+    supplierFlagStatus: null,
+    supplierFlagNote: null,
+    altProductNames: [],
+    newPrice: null,
+    checkAgainOn: null,
+    descriptionSnippet: null,
+    matchSource: 'text',
+  };
+  const pairingPick = selectTailoredFollowupProduct({
+    reason: 'asked',
+    primaryMatches: [wokPrimary],
+    candidates: [
+      {
+        id: 'p-bowl-55',
+        parentId: null,
+        name: 'CYP1 Mixing Bowls - 18cm',
+        variantName: '18cm',
+        category: 'Accessories',
+        sellingPrice: 55,
+        salePrice: null,
+        isOnSale: false,
+        installmentPrice: null,
+        shelfStock: 10,
+        stockLevel: 10,
+        images: ['https://example.com/bowl.jpg'],
+      },
+      {
+        id: 'p-drainer-290',
+        parentId: null,
+        name: 'Stainless Oil Drainer with Tray',
+        variantName: 'Medium',
+        category: 'Accessories',
+        sellingPrice: 290,
+        salePrice: null,
+        isOnSale: false,
+        installmentPrice: null,
+        shelfStock: 10,
+        stockLevel: 10,
+        images: ['https://example.com/drainer.jpg'],
+      },
+    ],
+    flaggedProductIds: new Set(),
+    recentlyBoughtProductIds: new Set(),
+  });
+  assert.equal(pairingPick?.productId, 'p-drainer-290', 'Complementary pairing should prefer ₱150+ mid-value pairing over ₱55 item');
+
+  // Ma'am/Sir stripped
+  const noMaamSir = sanitizeFollowupDraft("Naiintindihan ko po, Ma'am/Sir! Salamat po.");
+  assert.ok(!/ma'?am\s*\/\s*sir/i.test(noMaamSir), "Must strip Ma'am/Sir");
+
+  // Source-level assertions for critical DB status & cron flags
+  const guardsSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/lib/services/chatbot/chat-followup-guards.ts'),
+    'utf8'
+  );
+  assert.ok(guardsSrc.includes(".eq('status', 'pending_confirm')"), 'Guards must query pending_confirm');
+  assert.ok(guardsSrc.includes('pending_handoff_json'), 'Guards must check pending_handoff_json');
+  assert.ok(!guardsSrc.includes(".eq('status', 'pending')"), 'Guards must not query nonexistent pending status');
+
+  const cronSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/app/api/cron/chatbot-scan/route.ts'),
+    'utf8'
+  );
+  assert.ok(cronSrc.includes('Boolean(fu?.ran)'), 'Cron must report Boolean(fu?.ran)');
+  assert.ok(cronSrc.includes('Boolean(hw?.ran)'), 'Cron must report Boolean(hw?.ran)');
 }
 
 console.log('ALL_CHAT_FOLLOWUP_OPTION_A_TESTS_PASSED');

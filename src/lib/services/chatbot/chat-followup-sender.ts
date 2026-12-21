@@ -1,25 +1,40 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   getPancakeConfig,
-  PANCAKE_MAX_IMAGE_BYTES,
   sendPancakeInboxMedia,
   uploadPancakeMedia,
 } from '@/lib/services/pancake/pancake-client';
+import {
+  clearFalseHumanPauseFromFollowupEcho,
+  fetchImageUnderPancakeLimit,
+  findDeliveredFollowupEcho,
+  isAmbiguousDeliveryError,
+  saveFollowupSentLogRow,
+} from './chat-followup-delivery';
 import { sanitizeFollowupDraft } from './chat-followup-draft';
-import { checkFollowupSafetyBlock, stripMissingPhotoNote } from './chat-followup-guards';
+import {
+  checkFollowupSafetyBlock,
+  draftMentionsRecommendedProduct,
+  hasRealPageReplyAfter,
+  stripMissingPhotoNote,
+} from './chat-followup-guards';
 import { customerOrderedSince } from './chat-followup-order-check';
 import { syncThreadMessagesLive } from './chatbot-live-sync';
 import { META_AUTO_WINDOW_MS, sendMessengerReply } from './messenger-send-service';
-import { isMetaSystemOrNoise } from './meta-thread-state';
+import {
+  isBotHoldingOrReassuranceMessage,
+  isMetaHandoffMessage,
+  isMetaSystemOrNoise,
+  type ThreadLogRow,
+} from './meta-thread-state';
 
 /**
  * Race-safe follow-up sender via Pancake (1-click manual or automated).
  * - Enforces Meta's 24h messaging window, re-checks replies & orders, and prevents
  *   concurrent sends via atomic `status = 'sending'` + `sending_started_at` claim.
- * - Sends Stage 2 catalog photo in a separate `sendPancakeInboxMedia` call BEFORE text
- *   (Pancake v1 forbids `message` + `content_ids` in the same payload), with echo-safe
- *   `conversation_logs` attribution on both photo and text so Pancake echoes never look
- *   like human agent replies or pause the Sales Chatbot.
+ * - Sends Stage 2 catalog photo only when the draft actually mentions the recommended
+ *   product, in a separate `sendPancakeInboxMedia` call BEFORE text, with echo-safe
+ *   `conversation_logs` attribution and HTTP-5xx echo reconciliation.
  * - Never sends product links/URLs (sanitized before dispatch).
  */
 
@@ -31,7 +46,8 @@ export interface SendFollowupResult {
     | 'agent_replied'
     | 'already_closed'
     | 'session_paused'
-    | 'open_card';
+    | 'open_card'
+    | 'pending_handoff';
   photoSent?: boolean;
   channel?: 'pancake' | 'meta';
   messageId?: string | null;
@@ -48,149 +64,12 @@ interface FollowupRow {
   status: string;
   draft: string;
   recommended_product_id: string | null;
+  recommended_product_name: string | null;
   recommended_image_url: string | null;
   photo_sent: boolean;
 }
 
-async function fetchImageUnderPancakeLimit(
-  rawUrl: string
-): Promise<{ buffer: Buffer; filename: string; mimeType: string } | null> {
-  if (!rawUrl.startsWith('https://')) return null;
-
-  const tryFetch = async (url: string) => {
-    if (!url.startsWith('https://')) return null;
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 10_000);
-    try {
-      const res = await fetch(url, { signal: ctrl.signal });
-      if (!res.ok) return null;
-      const mimeType = res.headers.get('content-type')?.split(';')[0]?.trim() || 'image/jpeg';
-      if (!mimeType.startsWith('image/')) return null;
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.byteLength === 0 || buf.byteLength > PANCAKE_MAX_IMAGE_BYTES) return null;
-      const ext = mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : 'jpg';
-      return { buffer: buf, filename: `followup-pick.${ext}`, mimeType };
-    } catch {
-      return null;
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-
-  const direct = await tryFetch(rawUrl);
-  if (direct) return direct;
-
-  if (rawUrl.includes('/storage/v1/object/public/')) {
-    const resized = rawUrl.replace('/storage/v1/object/public/', '/storage/v1/render/image/public/');
-    const sep = resized.includes('?') ? '&' : '?';
-    return tryFetch(`${resized}${sep}width=800&quality=75`);
-  }
-  return null;
-}
-
-async function saveFollowupSentLogRow(
-  supabase: SupabaseClient,
-  params: {
-    psid: string;
-    customerName: string | null;
-    text: string;
-    isAuto: boolean;
-    followupId: string;
-    stage: number;
-    recommendedProductId: string | null;
-    photoSent: boolean;
-    isPhotoLog?: boolean;
-    imageUrl?: string | null;
-    fbMid: string | null;
-    sendStartedMs: number;
-  }
-): Promise<void> {
-  const nowIso = new Date().toISOString();
-  const followupMeta: Record<string, unknown> = {
-    source: 'crm_followup',
-    sent_by_bot: params.isAuto,
-    delivery: 'sent',
-    followup_id: params.followupId,
-    stage: params.stage,
-    recommended_product_id: params.recommendedProductId,
-    photo_sent: params.photoSent,
-    ...(params.isPhotoLog ? { followup_photo: true } : {}),
-    ...(params.imageUrl ? { image_url: params.imageUrl } : {}),
-    ...(params.fbMid ? { fb_mid: params.fbMid } : {}),
-  };
-
-  const recentCut = new Date(params.sendStartedMs - 10_000).toISOString();
-  const { data: recentEchoes } = await supabase
-    .from('conversation_logs')
-    .select('id, message_text, metadata')
-    .eq('customer_psid', params.psid)
-    .eq('sender_type', 'agent')
-    .gte('created_at', recentCut)
-    .order('created_at', { ascending: false })
-    .limit(10);
-
-  const echoRow =
-    (params.fbMid
-      ? (recentEchoes ?? []).find((row) => {
-          const meta = (row.metadata as Record<string, unknown> | null) ?? null;
-          return meta?.source !== 'crm_followup' && meta?.delivery !== 'failed' && meta?.fb_mid === params.fbMid;
-        })
-      : undefined) ??
-    (recentEchoes ?? []).find((row) => {
-      const meta = (row.metadata as Record<string, unknown> | null) ?? null;
-      return meta?.source !== 'crm_followup' && meta?.delivery !== 'failed' && String(row.message_text || '') === params.text;
-    });
-
-  if (echoRow) {
-    const echoMeta = (echoRow.metadata as Record<string, unknown> | null) ?? null;
-    const mergedMid = echoMeta?.fb_mid ?? params.fbMid;
-    const { error: echoErr } = await supabase
-      .from('conversation_logs')
-      .update({
-        metadata: {
-          ...echoMeta,
-          ...followupMeta,
-          ...(mergedMid ? { fb_mid: mergedMid } : {}),
-        },
-        chatbot_processed_at: nowIso,
-      })
-      .eq('id', echoRow.id);
-    if (echoErr) {
-      console.warn('[FollowupSender] echo merge update failed:', echoErr.message);
-    }
-    return;
-  }
-
-  const { error: insErr } = await supabase.from('conversation_logs').insert({
-    customer_psid: params.psid,
-    customer_name: params.customerName,
-    sender_type: 'agent',
-    message_text: params.text,
-    chatbot_processed_at: nowIso,
-    metadata: followupMeta,
-  });
-
-  if (insErr?.code === '23505' && params.fbMid) {
-    const { data: existingRow } = await supabase
-      .from('conversation_logs')
-      .select('id, metadata')
-      .eq('metadata->>fb_mid', params.fbMid)
-      .maybeSingle();
-    const existingMeta = (existingRow?.metadata as Record<string, unknown> | null) ?? null;
-    const { error: mergeErr } = await supabase
-      .from('conversation_logs')
-      .update({
-        metadata: { ...existingMeta, ...followupMeta },
-        chatbot_processed_at: nowIso,
-      })
-      .eq('metadata->>fb_mid', params.fbMid);
-    if (mergeErr) {
-      console.warn('[FollowupSender] 23505 attribution merge failed:', mergeErr.message);
-    }
-  } else if (insErr) {
-    console.warn('[FollowupSender] conversation_logs insert failed:', insErr.message);
-  }
-}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export async function sendFollowupViaPancake(
   supabase: SupabaseClient,
@@ -205,7 +84,7 @@ export async function sendFollowupViaPancake(
 ): Promise<SendFollowupResult> {
   const { data: rowData, error: loadErr } = await supabase
     .from('chat_followups')
-    .select('id, customer_psid, customer_name, stage, customer_last_at, created_at, status, draft, recommended_product_id, recommended_image_url, photo_sent')
+    .select('id, customer_psid, customer_name, stage, customer_last_at, created_at, status, draft, recommended_product_id, recommended_product_name, recommended_image_url, photo_sent')
     .eq('id', params.followupId)
     .maybeSingle();
   if (loadErr) throw loadErr;
@@ -257,20 +136,44 @@ export async function sendFollowupViaPancake(
     return { ok: false, skippedReason: 'customer_ordered', error: 'Customer already placed an order.' };
   }
 
-  // Auto-send safety: if a human agent already replied after this card was created, skip
+  // Auto-send safety: re-verify real page reply & recent human follow-ups after live sync
   if (params.isAuto) {
-    const { data: agentLogs } = await supabase
+    const { data: recentThreadRows } = await supabase
       .from('conversation_logs')
-      .select('message_text, metadata')
+      .select('id, sender_type, message_text, created_at, metadata')
       .eq('customer_psid', row.customer_psid)
-      .neq('sender_type', 'customer')
-      .gt('created_at', row.created_at)
-      .limit(10);
-    const humanSent = (agentLogs ?? []).some((l) => {
-      const meta = (l.metadata as Record<string, unknown> | null) ?? null;
-      return meta?.source !== 'crm_followup' && meta?.sent_by_bot !== true && !isMetaSystemOrNoise(l.message_text);
+      .order('created_at', { ascending: false })
+      .limit(30);
+    const chron = ((recentThreadRows ?? []) as ThreadLogRow[]).reverse();
+    const replyCheck = hasRealPageReplyAfter(chron, lastCustMs);
+    if (!replyCheck.ok) {
+      await supabase.from('chat_followups').update({ status: 'skipped' }).eq('id', row.id).eq('status', 'open');
+      return {
+        ok: false,
+        skippedReason: 'agent_replied',
+        error:
+          replyCheck.reason === 'recent_human_followup'
+            ? 'A human agent recently followed up in this thread.'
+            : 'Customer has not received a real reply yet.',
+      };
+    }
+    const rowCreatedMs = Date.parse(row.created_at);
+    const humanSentAfterCreate = chron.some((l) => {
+      if (l.sender_type === 'customer') return false;
+      const lMs = Date.parse(l.created_at);
+      if (Number.isFinite(rowCreatedMs) && (!Number.isFinite(lMs) || lMs <= rowCreatedMs)) return false;
+      const meta = l.metadata || {};
+      const msg = l.message_text || '';
+      return (
+        meta.source !== 'crm_followup' &&
+        meta.sent_by_bot !== true &&
+        meta.delivery !== 'failed' &&
+        !isMetaSystemOrNoise(msg) &&
+        !isMetaHandoffMessage(msg) &&
+        !isBotHoldingOrReassuranceMessage(msg)
+      );
     });
-    if (humanSent) {
+    if (humanSentAfterCreate) {
       await supabase.from('chat_followups').update({ status: 'skipped' }).eq('id', row.id).eq('status', 'open');
       return { ok: false, skippedReason: 'agent_replied', error: 'An agent already replied in this thread.' };
     }
@@ -293,7 +196,15 @@ export async function sendFollowupViaPancake(
 
   let photoSent = Boolean(row.photo_sent);
   try {
-    if (!photoSent && params.includePhoto && row.stage === 2 && row.recommended_image_url && getPancakeConfig().configured) {
+    const canAttachStage2Photo =
+      !photoSent &&
+      params.includePhoto &&
+      row.stage === 2 &&
+      Boolean(row.recommended_image_url) &&
+      getPancakeConfig().configured &&
+      draftMentionsRecommendedProduct(text, row.recommended_product_name);
+
+    if (canAttachStage2Photo && row.recommended_image_url) {
       const img = await fetchImageUnderPancakeLimit(row.recommended_image_url);
       if (img) {
         const up = await uploadPancakeMedia(img);
@@ -302,10 +213,7 @@ export async function sendFollowupViaPancake(
           const mediaRes = await sendPancakeInboxMedia({ psid: row.customer_psid, contentIds: [up.contentId] });
           if (mediaRes.ok) {
             photoSent = true;
-            await supabase
-              .from('chat_followups')
-              .update({ photo_sent: true })
-              .eq('id', row.id);
+            await supabase.from('chat_followups').update({ photo_sent: true }).eq('id', row.id);
             await saveFollowupSentLogRow(supabase, {
               psid: row.customer_psid,
               customerName: row.customer_name,
@@ -333,6 +241,57 @@ export async function sendFollowupViaPancake(
       isAutomated: true,
       lastCustomerMsgAt: row.customer_last_at,
     });
+
+    if (!sendRes.ok && isAmbiguousDeliveryError(sendRes.error)) {
+      await sleep(1_200);
+      await syncThreadMessagesLive(supabase, row.customer_psid, {
+        customerName: row.customer_name,
+        disableMetaFallback: true,
+      });
+      const echo = await findDeliveredFollowupEcho(supabase, {
+        psid: row.customer_psid,
+        text: finalText,
+        sinceMs: textSendStartedMs,
+      });
+      if (echo) {
+        await supabase
+          .from('chat_followups')
+          .update({
+            status: 'sent',
+            sending_started_at: null,
+            draft: finalText,
+            sent_via: params.isAuto ? 'pancake_auto' : 'pancake_manual',
+            sent_at: echo.createdAt,
+            pancake_message_id: echo.fbMid,
+            photo_sent: photoSent,
+            answered_by: params.actorId ?? null,
+            answered_by_name: params.actorName ?? (params.isAuto ? 'CRM Auto Follow-Up' : null),
+            answered_at: echo.createdAt,
+            delivery_error: null,
+          })
+          .eq('id', row.id)
+          .eq('status', 'sending');
+        await saveFollowupSentLogRow(supabase, {
+          psid: row.customer_psid,
+          customerName: row.customer_name,
+          text: finalText,
+          isAuto: params.isAuto,
+          followupId: row.id,
+          stage: row.stage,
+          recommendedProductId: row.recommended_product_id,
+          photoSent,
+          fbMid: echo.fbMid,
+          sendStartedMs: textSendStartedMs,
+        });
+        await clearFalseHumanPauseFromFollowupEcho(supabase, row.customer_psid, echo.createdAt);
+        return {
+          ok: true,
+          photoSent,
+          channel: sendRes.channel,
+          messageId: echo.fbMid,
+        };
+      }
+    }
 
     if (!sendRes.ok) {
       await supabase

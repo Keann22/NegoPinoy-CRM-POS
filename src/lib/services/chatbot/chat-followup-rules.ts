@@ -115,6 +115,16 @@ export function followupDueAt(
 
 const STOPPED_STATUSES = new Set(['sending', 'skipped', 'not_needed', 'ordered', 'replied']);
 
+export function isFollowupSeriesClosed(
+  existingStages: Array<{ stage: ChatFollowupStage; status: string }>,
+  stage3Enabled: boolean
+): boolean {
+  if (existingStages.some((r) => STOPPED_STATUSES.has(r.status))) return true;
+  if (existingStages.some((r) => r.stage === 3)) return true;
+  if (!stage3Enabled && existingStages.some((r) => r.stage === 2)) return true;
+  return false;
+}
+
 export function nextFollowupStage(
   existingStages: Array<{ stage: ChatFollowupStage; status: string; due_at?: string; sent_at?: string | null }>,
   reason: ChatFollowupReason,
@@ -138,6 +148,7 @@ export function nextFollowupStage(
 }
 
 const COMPLAINT_RE = /\b(sira|nasira|basag|damaged?|defect|refund|ibalik|isauli|reklamo|complain|kulang|mali (ang|yung) (item|dumating|binigay)|wrong item|hindi gumagana|di gumagana|scam|niloko)\b/i;
+const DECLINED_OR_BOUGHT_ELSEWHERE_RE = /\b(naka-?order na|nka ?order na|nakabili na|nkabili na|bumili na (?:po )?(?:ako|kami)|bought (?:one |it )?elsewhere|found one already|pass muna|hindi na muna|di na muna|wag na muna|huwag na muna|cancel na lang|never ?mind|no thanks|hindi na po|di na po kailangan)\b/i;
 const READY_RE = /\b(kukunin ko|kunin ko|sige po? (order|kunin)|pa-?mine|mine po|order (ko|na)|paano (mag-?order|umorder)|how (to|do i) order|reserve|ireserve)\b/i;
 const BUDGET_RE = /\b(mahal|ipon|mag-?iipon|budget|wala pa (pong |akong )?(pera|pambayad)|sa sahod|pag may pera|sweldo)\b/i;
 const THINKING_RE = /\b(pag-?iisipan|isip(in)? ko muna|tanong(in)? ko (muna )?(si |kay |ang |sa )?(asawa|mister|misis|hubby|husband|wife|anak)|paalam (ko )?muna|pm (na )?(lang|lng|nalang|nlang)|balikan|babalikan|next (week|month))\b/i;
@@ -156,6 +167,7 @@ const PAGE_CONFIRMED_RE = /(\bnoted po\b|invoice|naka-?order|order (is )?confirm
 export function followupReason(customerMessages: string[], pageMessages: string[] = []): ChatFollowupReason | null {
   const text = customerMessages.join('\n');
   if (!text.trim() || COMPLAINT_RE.test(text)) return null;
+  if (DECLINED_OR_BOUGHT_ELSEWHERE_RE.test(text)) return null;
   if (ORDER_DETAILS_RE.test(text) || AFTER_ORDER_RE.test(text) || PAGE_CONFIRMED_RE.test(pageMessages.join('\n'))) return null;
   if (READY_RE.test(text)) return 'ready';
   if (BUDGET_RE.test(text)) return 'budget';

@@ -1,4 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import {
+  clearFalseHumanPauseFromFollowupEcho,
+  normalizeFollowupCompareText,
+} from './chat-followup-delivery';
 import { isMetaSystemOrNoise } from './meta-thread-state';
 
 const WINDOW_SAFETY_BUFFER_MS = 30 * 60_000;
@@ -42,14 +46,120 @@ async function fetchRecentCustomerRepliesByPsid(
 }
 
 /**
+ * Reconciles open follow-ups that have a `delivery_error` (e.g. Pancake HTTP 500)
+ * whose exact text already echoed back in `conversation_logs`, preventing duplicate
+ * sends and clearing false `"Human agent replied"` pauses.
+ */
+async function reconcileDeliveredErrorFollowups(supabase: SupabaseClient): Promise<void> {
+  const { data: failedRows } = await supabase
+    .from('chat_followups')
+    .select('id, customer_psid, stage, draft, created_at, recommended_product_id, photo_sent')
+    .eq('status', 'open')
+    .not('delivery_error', 'is', null)
+    .limit(50);
+
+  const rows = failedRows ?? [];
+  if (rows.length === 0) return;
+
+  const minCreatedAtMs = rows.reduce((min, r) => {
+    const ms = Date.parse(String(r.created_at));
+    return Number.isFinite(ms) && ms < min ? ms : min;
+  }, Date.now());
+  const minCutIso = new Date(minCreatedAtMs - 10_000).toISOString();
+
+  const uniquePsids = Array.from(new Set(rows.map((r) => String(r.customer_psid)).filter(Boolean)));
+  const agentLogsByPsid = new Map<
+    string,
+    Array<{ id: string; messageText: string; createdAt: string; createdAtMs: number; metadata: Record<string, unknown> }>
+  >();
+
+  for (let i = 0; i < uniquePsids.length; i += PSID_CHUNK_SIZE) {
+    const chunk = uniquePsids.slice(i, i + PSID_CHUNK_SIZE);
+    const { data: agentLogs } = await supabase
+      .from('conversation_logs')
+      .select('id, customer_psid, message_text, created_at, metadata')
+      .in('customer_psid', chunk)
+      .eq('sender_type', 'agent')
+      .gte('created_at', minCutIso)
+      .order('created_at', { ascending: false })
+      .limit(1000);
+    for (const l of agentLogs ?? []) {
+      const meta = ((l.metadata as Record<string, unknown> | null) ?? {});
+      if (meta.delivery === 'failed') continue;
+      const createdAt = String(l.created_at);
+      const createdAtMs = Date.parse(createdAt);
+      if (!Number.isFinite(createdAtMs)) continue;
+      const psid = String(l.customer_psid);
+      const list = agentLogsByPsid.get(psid) ?? [];
+      list.push({
+        id: String(l.id),
+        messageText: normalizeFollowupCompareText(l.message_text as string | null),
+        createdAt,
+        createdAtMs,
+        metadata: meta,
+      });
+      agentLogsByPsid.set(psid, list);
+    }
+  }
+
+  for (const row of rows) {
+    const normDraft = normalizeFollowupCompareText(row.draft as string | null);
+    if (!normDraft) continue;
+    const rowCreatedMs = Date.parse(String(row.created_at));
+    const candidates = agentLogsByPsid.get(String(row.customer_psid)) ?? [];
+    const hit = candidates.find(
+      (l) => l.messageText === normDraft && (!Number.isFinite(rowCreatedMs) || l.createdAtMs >= rowCreatedMs - 10_000)
+    );
+    if (!hit) continue;
+
+    const fbMid = typeof hit.metadata.fb_mid === 'string' && hit.metadata.fb_mid.trim() ? hit.metadata.fb_mid.trim() : null;
+    await supabase
+      .from('conversation_logs')
+      .update({
+        metadata: {
+          ...hit.metadata,
+          source: 'crm_followup',
+          sent_by_bot: true,
+          delivery: 'sent',
+          followup_id: row.id,
+          stage: row.stage,
+          recommended_product_id: row.recommended_product_id ?? null,
+          photo_sent: Boolean(row.photo_sent),
+        },
+        chatbot_processed_at: new Date().toISOString(),
+      })
+      .eq('id', hit.id);
+
+    await clearFalseHumanPauseFromFollowupEcho(supabase, String(row.customer_psid), hit.createdAt);
+
+    await supabase
+      .from('chat_followups')
+      .update({
+        status: 'sent',
+        sent_via: 'pancake_auto',
+        sent_at: hit.createdAt,
+        pancake_message_id: fbMid,
+        answered_by_name: 'CRM Auto Follow-Up',
+        answered_at: hit.createdAt,
+        delivery_error: null,
+        sending_started_at: null,
+      })
+      .eq('id', row.id)
+      .eq('status', 'open');
+  }
+}
+
+/**
  * Closes open follow-ups that are answered or past the 23.5h sendable window,
- * recovers stuck `'sending'` locks, and (when enabled) backfills `replied_at`
- * on sent follow-ups in batched queries.
+ * recovers stuck `'sending'` locks, reconciles delayed HTTP-5xx echoes, and
+ * (when enabled) backfills `replied_at` on sent follow-ups in batched queries.
  */
 export async function closeStaleFollowups(
   supabase: SupabaseClient,
   opts: { backfillAttribution?: boolean } = {}
 ): Promise<{ replied: number; expired: number; recovered: number }> {
+  await reconcileDeliveredErrorFollowups(supabase);
+
   const sendableCutoffIso = new Date(Date.now() + WINDOW_SAFETY_BUFFER_MS).toISOString();
   const { data: expired } = await supabase
     .from('chat_followups')

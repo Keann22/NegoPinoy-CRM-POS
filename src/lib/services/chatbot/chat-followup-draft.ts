@@ -33,6 +33,8 @@ export function sanitizeFollowupDraft(text: string): string {
     .replace(/https?:\/\/\S+/gi, '')
     .replace(/\bwww\.\S+/gi, '')
     .replace(/\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|ph|net|org|co|io|me|ly)\/\S*/gi, '')
+    .replace(/,?\s*\bma'?am\s*\/\s*sir\b/gi, '')
+    .replace(/\s+([!.,?])/g, '$1')
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
@@ -217,11 +219,12 @@ ${settings.storePolicyPrompt}
 - ${REASON_HINT[input.reason]}
 - ONLY mention a product or price from CATALOG if it clearly matches what the customer asked about in CHAT SO FAR. If they have not named a specific item yet (or asked about something not in CATALOG), do NOT guess or force an unrelated catalog item — send a warm general check-in asking which item they would like to check.
 - Prices only from CATALOG or TAILORED PICK below (today's prices). Never a discount, never a lower price, never a promise of delivery dates.
+- NEVER invent unverified specs not in CATALOG or STORE POLICIES (never claim "dishwasher safe", "oven safe", ply count, or warranty unless explicitly stated).
 - NEVER include any website URL, link, or "click here" (links are disabled).
 - Ways to pay (don't mix them up): LAY-AWAY = cash price, 20% down to reserve, pay any amount anytime, no interest, shipped when fully paid, non-refundable. INSTALLMENT = 1st installment uses the product's Installment price (after a fully paid 1st installment, 2nd+ installment uses Cash price / 0% interest); HALF (50%) of that price as down payment by COD when the item arrives, the rest over 2 months for ~₱1,000 items or 3 months for >₱1,000 items via GCash; needs complete details, 2 character references (spouse or same-household adult) and a valid govt ID.${repeatInstallmentLine}
 - NO urgency or time pressure of any kind: owner rule. Never say or hint the item may run out ("maubusan", "para hindi maubusan", "habang may stock", "ilan na lang", "limited") and no deadlines ("ngayon lang", "hanggang bukas", "price going up").
 - Don't repeat the whole earlier conversation. Don't re-ask what the customer already said.
-- Use the customer's first name with "po"; never guess Ma'am/Sir. No internal words (AI, bot, system).
+- Use the customer's first name with "po"; NEVER write "Ma'am/Sir" or guess "Ma'am"/"Sir". No internal words (AI, bot, system).
 - Plain text for Messenger: no markdown, no asterisks. End with ONE easy next-step question.
 
 === CATALOG (today's prices) ===
@@ -237,5 +240,17 @@ Return JSON: {"draft":"the Taglish message"}`;
 
   const draft = await geminiText(prompt);
   if (!draft) throw new Error('empty draft');
+  const dishwasherClaimed = /\bdishwasher[- ]?safe\b/i.test(draft);
+  const dishwasherAllowed = /\bdishwasher\b/i.test(`${products}\n${settings.storePolicyPrompt}`);
+  if (dishwasherClaimed && !dishwasherAllowed) {
+    return buildTemplateFollowupDraft({
+      stage: input.stage,
+      reason: input.reason,
+      customerName: cust?.fullName || input.customerName,
+      primaryProduct: context.matchedProducts[0] ?? null,
+      recommendedProduct: rec,
+      willAttachPhoto: attachPhoto,
+    });
+  }
   return draft;
 }
