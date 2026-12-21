@@ -702,12 +702,10 @@ async function handleMessage(
 ): Promise<{ shouldTrigger: boolean; createdAt: string | null }> {
   const noTrigger = { shouldTrigger: false, createdAt: null };
   if (fbMid) {
-    const { data: existingMid } = await supabase
-      .from("conversation_logs")
-      .select("id")
-      .eq("metadata->>fb_mid", fbMid)
-      .limit(1);
-    if (existingMid && existingMid.length > 0) {
+    const { data: existingMid } = await supabase.rpc("find_conversation_log_by_fb_mid", {
+      p_fb_mid: fbMid,
+    });
+    if (Array.isArray(existingMid) && existingMid.length > 0) {
       console.log(`Skipping duplicate fb_mid=${fbMid} for PSID ${psid}.`);
       return noTrigger;
     }

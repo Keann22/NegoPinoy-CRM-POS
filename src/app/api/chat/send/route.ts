@@ -102,13 +102,16 @@ export async function POST(req: Request) {
         const { data: existingRow } = await supabase
           .from('conversation_logs')
           .select('id, metadata')
+          .eq('customer_psid', psid)
           .eq('metadata->>fb_mid', sendRes.messageId)
           .maybeSingle();
         const existingMeta = (existingRow?.metadata as Record<string, unknown> | null) ?? null;
-        ({ data: logRow, error: insErr } = await supabase
+        const mergeQuery = supabase
           .from('conversation_logs')
-          .update({ metadata: { ...existingMeta, ...metadata } })
-          .eq('metadata->>fb_mid', sendRes.messageId)
+          .update({ metadata: { ...existingMeta, ...metadata } });
+        ({ data: logRow, error: insErr } = await (existingRow?.id
+          ? mergeQuery.eq('id', existingRow.id)
+          : mergeQuery.eq('customer_psid', psid).eq('metadata->>fb_mid', sendRes.messageId))
           .select(LOG_SELECT)
           .single());
       }

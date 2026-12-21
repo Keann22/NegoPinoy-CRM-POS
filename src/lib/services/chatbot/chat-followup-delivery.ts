@@ -137,16 +137,19 @@ export async function saveFollowupSentLogRow(
     const { data: existingRow } = await supabase
       .from('conversation_logs')
       .select('id, metadata')
+      .eq('customer_psid', params.psid)
       .eq('metadata->>fb_mid', params.fbMid)
       .maybeSingle();
     const existingMeta = (existingRow?.metadata as Record<string, unknown> | null) ?? null;
-    const { error: mergeErr } = await supabase
+    const mergeQuery = supabase
       .from('conversation_logs')
       .update({
         metadata: { ...existingMeta, ...followupMeta },
         chatbot_processed_at: nowIso,
-      })
-      .eq('metadata->>fb_mid', params.fbMid);
+      });
+    const { error: mergeErr } = existingRow?.id
+      ? await mergeQuery.eq('id', existingRow.id)
+      : await mergeQuery.eq('customer_psid', params.psid).eq('metadata->>fb_mid', params.fbMid);
     if (mergeErr) {
       console.warn('[FollowupSender] 23505 attribution merge failed:', mergeErr.message);
     }

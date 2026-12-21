@@ -222,6 +222,7 @@ export async function logStaffShopMessengerSend(
     await supabase
       .from('conversation_logs')
       .update({ metadata })
+      .eq('customer_psid', params.psid)
       .eq('metadata->>fb_mid', params.fbMid);
   }
 }

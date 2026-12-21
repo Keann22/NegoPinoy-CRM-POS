@@ -148,13 +148,16 @@ async function saveStaffSentLogRow(
     const { data: existingRow } = await supabase
       .from('conversation_logs')
       .select('id, metadata')
+      .eq('customer_psid', params.psid)
       .eq('metadata->>fb_mid', params.fbMid)
       .maybeSingle();
     const existingMeta = (existingRow?.metadata as Record<string, unknown> | null) ?? null;
-    const { error: mergeErr } = await supabase
+    const mergeQuery = supabase
       .from('conversation_logs')
-      .update({ metadata: { ...existingMeta, ...staffMeta } })
-      .eq('metadata->>fb_mid', params.fbMid);
+      .update({ metadata: { ...existingMeta, ...staffMeta } });
+    const { error: mergeErr } = existingRow?.id
+      ? await mergeQuery.eq('id', existingRow.id)
+      : await mergeQuery.eq('customer_psid', params.psid).eq('metadata->>fb_mid', params.fbMid);
     if (mergeErr) console.warn('[CommentDispatch] staff 23505 merge failed:', mergeErr.message);
   } else if (logErr) {
     console.warn('[CommentDispatch] staff conversation_logs insert failed:', logErr.message);

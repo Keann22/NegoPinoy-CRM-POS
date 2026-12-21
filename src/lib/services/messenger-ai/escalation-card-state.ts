@@ -53,17 +53,60 @@ export async function markRepliedEscalationCards(
       a.psid &&
       (a.actionType === 'chatbot_escalation' || hasMergedEscalationNote(a))
   );
-  await Promise.all(
-    escalations.slice(0, 25).map(async (card) => {
-      const repliedAt = await latestAgentReplyAt(supabase, card.psid, lastMessageAt(card) || card.createdAt);
-      if (!repliedAt) return;
-      if (card.actionType === 'chatbot_escalation' && Date.now() - Date.parse(repliedAt) > STALE_AFTER_AGENT_REPLY_MS) {
-        toClose.set(card.id, 'agent replied 12+ hours ago; the chat was never handed back');
-        return;
-      }
-      card.agentRepliedAt = repliedAt;
-    })
-  );
+  const slice = escalations.slice(0, 25);
+  if (slice.length === 0) return toClose;
+
+  const entries = slice.map((card) => {
+    const sinceIso = lastMessageAt(card) || card.createdAt;
+    return { card, sinceIso, sinceMs: Date.parse(sinceIso) };
+  });
+  const uniquePsids = [...new Set(entries.map((e) => e.card.psid))];
+  let earliestMs = Infinity;
+  for (const e of entries) {
+    if (Number.isFinite(e.sinceMs) && e.sinceMs < earliestMs) earliestMs = e.sinceMs;
+  }
+  const earliestSinceIso = Number.isFinite(earliestMs)
+    ? new Date(earliestMs).toISOString()
+    : entries[0].sinceIso;
+
+  const { data: logs, error } = await supabase
+    .from('conversation_logs')
+    .select('customer_psid, message_text, metadata, created_at')
+    .in('customer_psid', uniquePsids)
+    .eq('sender_type', 'agent')
+    .gt('created_at', earliestSinceIso)
+    .order('created_at', { ascending: false })
+    .limit(1000);
+  if (error) {
+    console.warn('[EscalationCardState] batched reply lookup failed:', error.message);
+    return toClose;
+  }
+
+  const latestReplyByPsid = new Map<string, string>();
+  for (const row of logs ?? []) {
+    if (!isRealAgentReply(row)) continue;
+    const psid = String((row as Record<string, unknown>).customer_psid || '');
+    const createdAt = String((row as Record<string, unknown>).created_at || '');
+    if (!psid || !createdAt) continue;
+    const prev = latestReplyByPsid.get(psid);
+    if (!prev || Date.parse(createdAt) > Date.parse(prev)) {
+      latestReplyByPsid.set(psid, createdAt);
+    }
+  }
+
+  for (const { card, sinceMs } of entries) {
+    const repliedAt = latestReplyByPsid.get(card.psid);
+    if (!repliedAt) continue;
+    if (Number.isFinite(sinceMs) && !(Date.parse(repliedAt) > sinceMs)) continue;
+    if (
+      card.actionType === 'chatbot_escalation' &&
+      Date.now() - Date.parse(repliedAt) > STALE_AFTER_AGENT_REPLY_MS
+    ) {
+      toClose.set(card.id, 'agent replied 12+ hours ago; the chat was never handed back');
+      continue;
+    }
+    card.agentRepliedAt = repliedAt;
+  }
   return toClose;
 }
 

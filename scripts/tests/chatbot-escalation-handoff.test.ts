@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { ChatbotSettings } from '@/types';
+import type { ChatbotSettings, MessengerAiAction } from '@/types';
 import {
   DEFAULT_ESCALATION_HANDOFF_MESSAGE,
   dispatchEscalationHandoff,
@@ -12,7 +12,7 @@ import {
   shouldTriggerEscalationHandoff,
 } from '@/lib/services/chatbot/chatbot-escalation-handoff';
 import { isActionSuperseded } from '@/lib/services/messenger-ai/messenger-action-executor';
-import { latestAgentReplyAt } from '@/lib/services/messenger-ai/escalation-card-state';
+import { latestAgentReplyAt, markRepliedEscalationCards } from '@/lib/services/messenger-ai/escalation-card-state';
 import { listDueHandoverWatchAlerts, runHandoverWatchScan } from '@/lib/services/chatbot/handover-watch-service';
 import { applyUnverifiedPhotoGuard, UNVERIFIED_PHOTO_REPLY } from '@/lib/services/chatbot/chatbot-photo-guard';
 import {
@@ -910,6 +910,77 @@ async function run() {
       await hasHumanInterventionDuringGeneration(stubDb, 'psid_active_esc', new Date(nowMs).toISOString(), undefined, { skipLiveSync: true }),
       true
     );
+  }
+
+  // 10. markRepliedEscalationCards batches all escalation PSIDs into 1 conversation_logs query
+  {
+    const baseMs = Date.now();
+    const iso = (offsetMs: number) => new Date(baseMs + offsetMs).toISOString();
+    const makeEscCard = (id: string, psid: string, createdAt: string): MessengerAiAction => ({
+      id,
+      psid,
+      customerId: null,
+      customerName: null,
+      actionType: 'chatbot_escalation',
+      status: 'pending_confirm',
+      confidence: 0.9,
+      summaryTaglish: 'Need staff reply',
+      aiReasoning: 'test',
+      chatExcerpt: 'test',
+      proposedPayload: null,
+      appliedSnapshot: null,
+      targetOrderId: null,
+      targetPaymentId: null,
+      targetCustomerId: null,
+      assigneeIds: [],
+      notMineIds: [],
+      verdict: null,
+      verdictByName: null,
+      verdictAt: null,
+      staffNote: null,
+      sourceMessageAt: createdAt,
+      createdAt,
+      reviewedAt: null,
+    });
+
+    const card1 = makeEscCard('c1', 'psid-b1', iso(-60 * 60_000)); // since -60m: real reply at -20m (+ newer bot reply at -10m ignored)
+    const card2 = makeEscCard('c2', 'psid-b2', iso(-15 * 60_000)); // since -15m: real reply at -30m is older than sinceIso -> ignored
+    const card3 = makeEscCard('c3', 'psid-b3', iso(-14 * 3_600_000)); // since -14h: real reply at -13h -> stale (>12h), closed
+    const convRows = [
+      { customer_psid: 'psid-b1', sender_type: 'agent', message_text: 'Bot auto reply', created_at: iso(-10 * 60_000), metadata: { sent_by_bot: true } },
+      { customer_psid: 'psid-b1', sender_type: 'agent', message_text: 'Hi maam checking', created_at: iso(-20 * 60_000), metadata: { sent_by_staff: 'Joan' } },
+      { customer_psid: 'psid-b2', sender_type: 'agent', message_text: 'Old reply before card', created_at: iso(-30 * 60_000), metadata: { sent_by_staff: 'Joan' } },
+      { customer_psid: 'psid-b3', sender_type: 'agent', message_text: 'Replied 13h ago', created_at: iso(-13 * 3_600_000), metadata: { sent_by_staff: 'Joan' } },
+    ];
+    let convLogQueryCount = 0;
+    const batchSb = {
+      from(table: string) {
+        if (table !== 'conversation_logs') throw new Error(`Unexpected table: ${table}`);
+        convLogQueryCount++;
+        const psidFilter = new Set<string>();
+        let gtIso = '';
+        const b = {
+          select() { return b; },
+          in(_col: string, vals: string[]) { for (const v of vals) psidFilter.add(v); return b; },
+          eq() { return b; },
+          gt(_col: string, val: string) { gtIso = val; return b; },
+          order() { return b; },
+          limit() {
+            const data = convRows.filter((r) => psidFilter.has(r.customer_psid) && r.created_at > gtIso);
+            return Promise.resolve({ data, error: null });
+          },
+        };
+        return b;
+      },
+    } as unknown as SupabaseClient;
+
+    const toClose = await markRepliedEscalationCards(batchSb, [card1, card2, card3], (c) => c.sourceMessageAt);
+    assert.equal(convLogQueryCount, 1);
+    assert.equal(card1.agentRepliedAt, iso(-20 * 60_000));
+    assert.equal(card2.agentRepliedAt, undefined);
+    assert.equal(card3.agentRepliedAt, undefined);
+    assert.equal(toClose.has('c3'), true);
+    assert.equal(toClose.size, 1);
   }
 
   console.log('CHATBOT_ESCALATION_HANDOFF_TESTS_PASSED');

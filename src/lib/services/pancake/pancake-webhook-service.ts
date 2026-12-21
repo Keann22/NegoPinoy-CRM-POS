@@ -112,6 +112,7 @@ export async function ingestPancakeWebhookEvent(
   const { data: existing } = await supabase
     .from('conversation_logs')
     .select('id')
+    .eq('customer_psid', m.psid)
     .eq('metadata->>fb_mid', m.messageId)
     .limit(1);
 
