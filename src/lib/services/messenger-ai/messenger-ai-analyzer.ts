@@ -114,6 +114,7 @@ export async function analyzeMessengerBurst(
       maxOutputTokens: 2560,
       thinkingConfig: { thinkingBudget: resolveCopilotThinkingBudget(ctx, Boolean(inlineImg)) },
     };
+    let retriedUncached = false;
     for (let attempt = 0; attempt < 3; attempt++) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 28_000);
@@ -139,6 +140,10 @@ export async function analyzeMessengerBurst(
             systemHeader: cacheHeader, staticPromptText: systemInstruction,
           });
           cachedContentName = null;
+          if (!retriedUncached) {
+            retriedUncached = true;
+            attempt--;
+          }
           continue;
         }
         if (RETRYABLE_HTTP.has(res.status) && attempt < 2) {

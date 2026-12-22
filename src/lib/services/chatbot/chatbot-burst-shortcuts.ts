@@ -1,7 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
   BuyerNeedsMemory,
-  ChatbotSettings,
   ChatbotTopic,
   EscalationKind,
   MetaTransferReason,
@@ -9,8 +8,10 @@ import type {
 } from '@/types';
 import { assuranceLineForCopilotAction } from './chatbot-assurance-lines';
 import {
+  isHappyOrderReceivedCaption,
   isPureCourtesyClosingBurst,
   normalizeSafeOrderClosingTopic,
+  type ClosingTranscriptEntry,
 } from './chatbot-closing-classifier';
 import { loadCustomerContext } from './chatbot-customer-context';
 import { isPaymentReceiptCaption } from './chatbot-product-ranking';
@@ -46,6 +47,7 @@ export function isFastRoutePaymentReceiptBurst(params: {
     if (caption.includes('?')) return false;
     if (FAST_ROUTE_QUESTION_RE.test(caption)) return false;
     if (NON_PAYMENT_INTENT_RE.test(caption)) return false;
+    if (isHappyOrderReceivedCaption(caption, { requireReceivedSignal: true })) return false;
   }
   if (params.transferReason === 'payment_completed') return true;
   return Boolean(caption) && isPaymentReceiptCaption(caption);
@@ -96,6 +98,10 @@ export function buildFastRoutePaymentGeneratedReply(params: {
   };
 }
 
+const GREETING_GENERIC_PRODUCT_TOKENS = new Set([
+  'with', 'para', 'stainless', 'steel', 'kaisa', 'villa', 'pcs', 'set', 'size', 'color',
+]);
+
 /**
  * #3a: Skip Layer 2 AI Answer Checker on fixed text, hard-escalation holding
  * replies, draft-only topics, and below-threshold drafts while keeping Layer 1
@@ -111,6 +117,9 @@ export function shouldSkipAiAnswerChecker(params: {
   isPendingNudge: boolean;
   topic?: ChatbotTopic;
   draftReply?: string;
+  matchedProducts?: Array<{ name: string; variantName?: string | null }>;
+  outboundPhotosCount?: number;
+  shouldEscalate?: boolean;
 }): { skipAll: boolean; skipAiOnly: boolean; reason: string | null } {
   if (params.aiFailed || params.photoDraftReplaced || params.isPendingNudge) {
     return { skipAll: true, skipAiOnly: true, reason: 'fixed_text' };
@@ -128,13 +137,28 @@ export function shouldSkipAiAnswerChecker(params: {
   if (params.confidence < params.ruleMinConfidence) {
     return { skipAll: false, skipAiOnly: true, reason: 'below_min_confidence' };
   }
-  if (params.topic === 'general_greeting' && params.draftReply) {
-    const hasPriceOrNumber = /₱|\b\d{3,}\b/.test(params.draftReply);
+  if (
+    params.topic === 'general_greeting' &&
+    params.draftReply &&
+    params.draftReply.trim().length <= 220 &&
+    !params.shouldEscalate &&
+    (params.outboundPhotosCount ?? 0) === 0
+  ) {
+    const hasDigitOrPeso = /\d|₱/.test(params.draftReply);
     const hasPolicyKeyword =
-      /\b(?:cod|lay-?away|layaway|installment|warranty|gcash|free\s+shipping|refund|discount|spx|bus\s+shipping)\b/i.test(
+      /\b(?:cod|lay-?away|layaway|installment|hulugan|warranty|gcash|maya|paymaya|bdo|bpi|palawan|western\s+union|free\s+shipping|shipping|delivery|deliver|courier|refund|discount|spx|bus\s+shipping|pick-?up|pickup|walk-?in|lalamove|grab|manila|sampaloc|available|pre-?order|preorder|stock|tracking|order)\b/i.test(
         params.draftReply
       );
-    if (!hasPriceOrNumber && !hasPolicyKeyword) {
+    const lowDraft = params.draftReply.toLowerCase();
+    const mentionsMatchedProduct = (params.matchedProducts ?? []).some((p) => {
+      const tokens = `${p.name} ${p.variantName || ''}`
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 4 && !GREETING_GENERIC_PRODUCT_TOKENS.has(w));
+      return tokens.some((t) => lowDraft.includes(t));
+    });
+    if (!hasDigitOrPeso && !hasPolicyKeyword && !mentionsMatchedProduct) {
       return { skipAll: false, skipAiOnly: true, reason: 'greeting_no_price' };
     }
   }
@@ -228,6 +252,33 @@ export async function pairShadowStaffReply(
   return 1;
 }
 
+export function sliceEarlierTranscriptForBurst<T extends ClosingTranscriptEntry & { createdAt: string }>(
+  cleanTranscript: T[],
+  customerLines: Array<{ created_at: string }>
+): T[] {
+  const firstLineMs = Date.parse(customerLines[0]?.created_at ?? '');
+  return Number.isFinite(firstLineMs)
+    ? cleanTranscript.filter((t) => Date.parse(t.createdAt) < firstLineMs)
+    : [];
+}
+
+export function normalizeBurstClosingTopic(
+  params: Parameters<typeof normalizeSafeOrderClosingTopic>[0] & {
+    cleanTranscript: Array<ClosingTranscriptEntry & { createdAt: string }>;
+    customerLines: Array<{ created_at: string }>;
+    prevDraft: OrderIntakeDraft | null;
+  }
+): boolean {
+  return normalizeSafeOrderClosingTopic({
+    generated: params.generated,
+    latestCustomerText: params.latestCustomerText,
+    ruleMap: params.ruleMap,
+    attachmentUrl: params.attachmentUrl,
+    hasActiveOrderDraft: Boolean(params.prevDraft && params.prevDraft.items?.length > 0),
+    earlierTranscript: sliceEarlierTranscriptForBurst(params.cleanTranscript, params.customerLines),
+  });
+}
+
 /**
  * #4: If the customer burst is a pure thank-you / sticker / emoji-only closing,
  * marks both chatbot and copilot logs done and returns true.
@@ -241,21 +292,16 @@ export async function skipPureCourtesyClosingIfNeeded(
     attachmentUrl: string | null;
     cleanTranscript: Array<{ sender: 'customer' | 'agent' | 'bot' | 'sales' | 'our_bot' | 'meta_ai'; text: string; createdAt: string }>;
     hasActiveOrderDraft: boolean;
-    hasActivePendingHandoff: boolean;
     markProcessedFn: (sb: SupabaseClient, ids: string[]) => Promise<void>;
   }
 ): Promise<boolean> {
   if (params.targetPsid) return false;
-  const firstLineMs = Date.parse(params.customerLines[0]?.created_at ?? '');
-  const earlierTranscript = Number.isFinite(firstLineMs)
-    ? params.cleanTranscript.filter((t) => Date.parse(t.createdAt) < firstLineMs)
-    : [];
+  const earlierTranscript = sliceEarlierTranscriptForBurst(params.cleanTranscript, params.customerLines);
   const shouldSkip = isPureCourtesyClosingBurst({
     customerLines: params.customerLines,
     attachmentUrl: params.attachmentUrl,
     earlierTranscript,
     hasActiveOrderDraft: params.hasActiveOrderDraft,
-    hasActivePendingHandoff: params.hasActivePendingHandoff,
   });
   if (!shouldSkip) return false;
   await params.markProcessedFn(supabase, params.unprocIds);

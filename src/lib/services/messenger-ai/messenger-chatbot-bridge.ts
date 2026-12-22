@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { GeneratedChatbotReply } from '@/lib/services/chatbot/chatbot-reply-engine';
+import { isHappyOrderReceivedCaption } from '@/lib/services/chatbot/chatbot-closing-classifier';
 import { loadSharedCatalogSnapshot } from '@/lib/services/customers/customer-profile-context';
 import { HIGH_VISIBILITY_COPILOT_TYPES } from '@/lib/services/chatbot/chatbot-escalation-handoff';
 import type {
@@ -80,11 +81,17 @@ export async function handleChatbotCopilotHandoff(
 
   // Case A: Pure inquiry -> mark analyzed to prevent false-positive cards. Only when the chatbot really answered
   // (not its failure fallback) and there's no photo, payment transfer or action word; those go on to Copilot's analyzer.
+  const isSafeHappyReceivedPhoto =
+    Boolean(attachmentUrl) &&
+    generated.topic === 'general_greeting' &&
+    !generated.shouldEscalate &&
+    !generated.photoGuarded &&
+    isHappyOrderReceivedCaption(chatExcerpt, { requireReceivedSignal: true });
   const pureInquiry =
     !handoff.needed &&
     !generated.aiFailed &&
-    !attachmentUrl &&
-    transferReason !== 'payment_completed' &&
+    (!attachmentUrl || isSafeHappyReceivedPhoto) &&
+    (transferReason !== 'payment_completed' || isSafeHappyReceivedPhoto) &&
     !COPILOT_ACTION_HINT_RE.test(chatExcerpt);
   if (pureInquiry) {
     const now = new Date().toISOString();

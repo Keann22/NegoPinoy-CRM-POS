@@ -1703,7 +1703,7 @@ How it works (built 2026-11-20):
     already-answered ones included, under "latest message", so it re-sent prices and missed
     that the newest message was only "thanks". Now it gets only what our page hasn't answered
     (since sales or Meta's AI last really replied; "I've connected you with our team" doesn't
-    count) plus up to 30 earlier lines marked as already handled, and rules: answer every new
+    count) plus up to 14 earlier lines (2,600 chars max via `trimEarlierTranscript`) marked as already handled, and rules: answer every new
     question, don't repeat or re-ask what the chat shows, "hm" = the product discussed last,
     "thanks / pm nalang" gets a short closing. Replay: good 54% -> 61%, OK to send 83% -> 86%,
     "team will check" 13% -> 7%, re-asks 44 -> 31, median draft 358 -> 307 characters. Still

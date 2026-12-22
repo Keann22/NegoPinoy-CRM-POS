@@ -124,7 +124,7 @@ ${sessionLifeNotesText ? `- Session Life Notes: ${noHonorific(sessionLifeNotesTe
               ? ' | Match=alias'
               : '';
           const rawSpec = p.descriptionSnippet ? p.descriptionSnippet.replace(/\s+/g, ' ').trim().slice(0, 220) : '';
-          const specKey = rawSpec ? `${p.parentId || ''}:${rawSpec.toLowerCase().slice(0, 80)}` : '';
+          const specKey = rawSpec ? `${p.parentId || ''}:${rawSpec.toLowerCase()}` : '';
           const showSpec = Boolean(rawSpec && !seenSpecs.has(specKey));
           if (showSpec) seenSpecs.add(specKey);
           const descStr = showSpec ? ` | Specs: ${rawSpec}` : '';

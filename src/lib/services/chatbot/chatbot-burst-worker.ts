@@ -24,7 +24,7 @@ import {
   buildFastRoutePaymentGeneratedReply,
   isFastRoutePaymentReceiptBurst,
   loadFastRouteCustomerContext,
-  normalizeSafeOrderClosingTopic,
+  normalizeBurstClosingTopic,
   pairShadowStaffReply,
   shouldSkipAiAnswerChecker,
   skipPureCourtesyClosingIfNeeded,
@@ -253,7 +253,6 @@ export async function scanTransferredInquiries(
         attachmentUrl,
         cleanTranscript: cls.cleanTranscript,
         hasActiveOrderDraft: Boolean(prevDraft && prevDraft.items?.length > 0),
-        hasActivePendingHandoff: Boolean(activePending),
         markProcessedFn: markLogsProcessed,
       })
     ) {
@@ -303,7 +302,7 @@ export async function scanTransferredInquiries(
           transferReason: cls.transferReason, transcriptText, latestCustomerText, attachmentUrl,
           pendingShopOrderSummary, pendingHandoff: activePending,
         });
-        normalizeSafeOrderClosingTopic({ generated, latestCustomerText, ruleMap });
+        normalizeBurstClosingTopic({ generated, latestCustomerText, ruleMap, attachmentUrl, prevDraft, cleanTranscript: cls.cleanTranscript, customerLines });
         const preEscalationKind = classifyEscalationKind({
           escalationReason: generated.escalationReason, transferReason: cls.transferReason,
           copilotHandoffIntent: generated.copilotHandoff.intent, customerText: latestCustomerText,
@@ -343,6 +342,7 @@ export async function scanTransferredInquiries(
           photoDraftReplaced: generated.photoDraftReplaced,
           isPendingNudge,
           topic: generated.topic, draftReply: generated.draftReply,
+          matchedProducts: ctx.matchedProducts, outboundPhotosCount: initialPhotos.length, shouldEscalate: generated.shouldEscalate,
         });
 
         const checkRes = await checkChatbotAnswer({

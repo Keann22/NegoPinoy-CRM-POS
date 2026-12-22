@@ -35,7 +35,7 @@ function makeMemKey(cacheKey: string, model: string, contentHash: string): strin
 export function buildExplicitCacheCreateBody(params: {
   model: string;
   displayName: string;
-  systemHeader: string;
+  systemHeader?: string;
   staticPromptText: string;
   ttlSeconds?: number;
 }): Record<string, unknown> {
@@ -43,17 +43,10 @@ export function buildExplicitCacheCreateBody(params: {
   return {
     model: modelName,
     displayName: params.displayName,
-    systemInstruction: { parts: [{ text: params.systemHeader }] },
+    systemInstruction: { parts: [{ text: params.staticPromptText }] },
     contents: [
-      { role: 'user', parts: [{ text: params.staticPromptText }] },
-      {
-        role: 'model',
-        parts: [
-          {
-            text: 'Understood. I will strictly follow all rules, persona, policies, and JSON output schema for every request.',
-          },
-        ],
-      },
+      { role: 'user', parts: [{ text: 'Initialize session according to system instructions.' }] },
+      { role: 'model', parts: [{ text: '{"status":"ready"}' }] },
     ],
     ttl: `${params.ttlSeconds ?? EXPLICIT_CACHE_TTL_SECONDS}s`,
   };
@@ -91,7 +84,7 @@ export async function getOrCreateExplicitCache(params: {
   apiKey: string;
   cacheKey: string;
   model: string;
-  systemHeader: string;
+  systemHeader?: string;
   staticPromptText: string;
   ttlSeconds?: number;
   fetchFn?: typeof fetch;
@@ -99,7 +92,7 @@ export async function getOrCreateExplicitCache(params: {
   if (!isExplicitContextCacheEnabled()) return null;
   if (params.staticPromptText.length < EXPLICIT_CACHE_MIN_CHARS) return null;
 
-  const contentHash = hashStaticPrompt(`${params.systemHeader}\n---\n${params.staticPromptText}`);
+  const contentHash = hashStaticPrompt(`v2:${params.staticPromptText}`);
   const memKey = makeMemKey(params.cacheKey, params.model, contentHash);
   const nowMs = Date.now();
 
@@ -119,7 +112,7 @@ export async function getOrCreateExplicitCache(params: {
     if (params.supabase) {
       try {
         const minExpiresIso = new Date(Date.now() + EXPLICIT_CACHE_SAFETY_BUFFER_MS).toISOString();
-        const { data } = await params.supabase
+        const { data, error: selectErr } = await params.supabase
           .from('gemini_context_caches')
           .select('cache_name, expires_at')
           .eq('cache_key', params.cacheKey)
@@ -128,7 +121,9 @@ export async function getOrCreateExplicitCache(params: {
           .gt('expires_at', minExpiresIso)
           .maybeSingle();
 
-        if (data?.cache_name && data?.expires_at) {
+        if (selectErr) {
+          console.warn('[GeminiExplicitCache] DB lookup failed:', selectErr.message);
+        } else if (data?.cache_name && data?.expires_at) {
           const expiresAtMs = Date.parse(String(data.expires_at));
           if (Number.isFinite(expiresAtMs) && expiresAtMs - Date.now() > EXPLICIT_CACHE_SAFETY_BUFFER_MS) {
             memCache.set(memKey, { cacheName: String(data.cache_name), expiresAtMs });
@@ -167,7 +162,7 @@ export async function getOrCreateExplicitCache(params: {
       if (!res.ok) {
         const errBody = await res.text().catch(() => '');
         console.warn(`[GeminiExplicitCache] create failed (${res.status}) for ${params.cacheKey}: ${errBody.slice(0, 180)}`);
-        if (res.status === 400) {
+        if (res.status === 400 || res.status === 403 || res.status === 429) {
           failureCooldown.set(memKey, Date.now() + CREATE_FAILURE_COOLDOWN_MS);
         }
         return null;
@@ -191,7 +186,7 @@ export async function getOrCreateExplicitCache(params: {
 
       if (params.supabase) {
         try {
-          await params.supabase.from('gemini_context_caches').upsert(
+          const { error: upsertErr } = await params.supabase.from('gemini_context_caches').upsert(
             {
               cache_key: params.cacheKey,
               model: params.model,
@@ -203,6 +198,17 @@ export async function getOrCreateExplicitCache(params: {
             },
             { onConflict: 'cache_key,model,content_hash' }
           );
+          if (upsertErr) {
+            console.warn('[GeminiExplicitCache] DB upsert failed:', upsertErr.message);
+          } else {
+            const { error: pruneErr } = await params.supabase
+              .from('gemini_context_caches')
+              .delete()
+              .lt('expires_at', new Date().toISOString());
+            if (pruneErr) {
+              console.warn('[GeminiExplicitCache] DB prune failed:', pruneErr.message);
+            }
+          }
         } catch (upsertErr) {
           console.warn(
             '[GeminiExplicitCache] DB upsert failed:',
@@ -235,20 +241,23 @@ export async function invalidateExplicitCache(params: {
   supabase?: SupabaseClient;
   cacheKey: string;
   model: string;
-  systemHeader: string;
+  systemHeader?: string;
   staticPromptText: string;
 }): Promise<void> {
-  const contentHash = hashStaticPrompt(`${params.systemHeader}\n---\n${params.staticPromptText}`);
+  const contentHash = hashStaticPrompt(`v2:${params.staticPromptText}`);
   const memKey = makeMemKey(params.cacheKey, params.model, contentHash);
   memCache.delete(memKey);
   if (!params.supabase) return;
   try {
-    await params.supabase
+    const { error: deleteErr } = await params.supabase
       .from('gemini_context_caches')
       .delete()
       .eq('cache_key', params.cacheKey)
       .eq('model', params.model)
       .eq('content_hash', contentHash);
+    if (deleteErr) {
+      console.warn('[GeminiExplicitCache] DB delete failed:', deleteErr.message);
+    }
   } catch (err) {
     console.warn('[GeminiExplicitCache] DB delete failed:', err instanceof Error ? err.message : String(err));
   }

@@ -113,12 +113,13 @@ async function run() {
   });
   assert.equal(createBody.model, 'models/gemini-2.5-flash');
   assert.equal(createBody.ttl, '1800s');
+  const sysInst = createBody.systemInstruction as { parts: Array<{ text: string }> };
+  assert.equal(sysInst.parts[0].text, 'Static rules here');
   const contents = createBody.contents as Array<{ role: string; parts: Array<{ text: string }> }>;
   assert.equal(contents.length, 2);
   assert.equal(contents[0].role, 'user');
   assert.equal(contents[1].role, 'model');
-  assert.ok(contents[0].parts[0].text.includes('Static rules here'));
-  assert.ok(createBody.systemInstruction);
+  assert.equal(contents[1].parts[0].text, '{"status":"ready"}');
 
   // 2. buildGenerateContentBody
   const cachedReq = buildGenerateContentBody({
@@ -215,36 +216,38 @@ async function run() {
   assert.equal(third, 'cachedContents/test-123');
   assert.equal(fetchCalls, 2);
 
-  // 400 failure triggers cooldown
-  clearExplicitCacheMemoryForTests();
-  let failCalls = 0;
-  const fail400Fetch = (async () => {
-    failCalls++;
-    return new Response('too small', { status: 400 });
-  }) as typeof fetch;
-  assert.equal(
-    await getOrCreateExplicitCache({
-      apiKey: 'k',
-      cacheKey: 'copilot_analyzer',
-      model: 'gemini-2.5-flash',
-      systemHeader: 'h',
-      staticPromptText: longStatic,
-      fetchFn: fail400Fetch,
-    }),
-    null
-  );
-  assert.equal(
-    await getOrCreateExplicitCache({
-      apiKey: 'k',
-      cacheKey: 'copilot_analyzer',
-      model: 'gemini-2.5-flash',
-      systemHeader: 'h',
-      staticPromptText: longStatic,
-      fetchFn: fail400Fetch,
-    }),
-    null
-  );
-  assert.equal(failCalls, 1);
+  // 400 / 403 / 429 failure triggers cooldown
+  for (const status of [400, 403, 429]) {
+    clearExplicitCacheMemoryForTests();
+    let failCalls = 0;
+    const failFetch = (async () => {
+      failCalls++;
+      return new Response(`err ${status}`, { status });
+    }) as typeof fetch;
+    assert.equal(
+      await getOrCreateExplicitCache({
+        apiKey: 'k',
+        cacheKey: 'copilot_analyzer',
+        model: 'gemini-2.5-flash',
+        systemHeader: 'h',
+        staticPromptText: longStatic,
+        fetchFn: failFetch,
+      }),
+      null
+    );
+    assert.equal(
+      await getOrCreateExplicitCache({
+        apiKey: 'k',
+        cacheKey: 'copilot_analyzer',
+        model: 'gemini-2.5-flash',
+        systemHeader: 'h',
+        staticPromptText: longStatic,
+        fetchFn: failFetch,
+      }),
+      null
+    );
+    assert.equal(failCalls, 1, `expected cooldown after HTTP ${status}`);
+  }
   if (prevCacheEnv !== undefined) process.env.GEMINI_EXPLICIT_CACHE_ENABLED = prevCacheEnv;
 
   // 5. shouldBypassCopilotScreener
@@ -283,6 +286,13 @@ async function run() {
     shouldBypassCopilotScreener(makeBurstCtx({ burst: { ...makeBurstCtx().burst, chatExcerpt: '09171234567 po ito' } })).reason,
     'order_or_contact_signal'
   );
+  for (const phone of ['0917-123-4567', '0917 123 4567', '+639171234567']) {
+    assert.equal(
+      shouldBypassCopilotScreener(makeBurstCtx({ burst: { ...makeBurstCtx().burst, chatExcerpt: `${phone} po ito` } })).reason,
+      'order_or_contact_signal',
+      `formatted phone should bypass screener: ${phone}`
+    );
+  }
   const prevPrefilter = process.env.COPILOT_PREFILTER_ENABLED;
   process.env.COPILOT_PREFILTER_ENABLED = 'false';
   assert.equal(shouldBypassCopilotScreener(makeBurstCtx()).reason, 'disabled');
@@ -296,6 +306,10 @@ async function run() {
   assert.equal(resolveCopilotThinkingBudget(makeBurstCtx(), true), 512);
   assert.equal(resolveCopilotThinkingBudget(makeBurstCtx({ openOrders: [{} as never, {} as never] }), false), 512);
   assert.equal(resolveCopilotThinkingBudget(makeBurstCtx({ waitingPrompts: [{} as never] }), false), 512);
+  process.env.COPILOT_THINKING_BUDGET = '';
+  assert.equal(resolveCopilotThinkingBudget(makeBurstCtx(), true), 512);
+  process.env.COPILOT_THINKING_BUDGET = '   ';
+  assert.equal(resolveCopilotThinkingBudget(makeBurstCtx(), true), 512);
   process.env.COPILOT_THINKING_BUDGET = '0';
   assert.equal(resolveCopilotThinkingBudget(makeBurstCtx(), true), 0);
   if (prevThink !== undefined) process.env.COPILOT_THINKING_BUDGET = prevThink;
@@ -350,6 +364,34 @@ async function run() {
   assert.ok(userPrompt.includes('Q3 ') && !userPrompt.includes('Q4 '));
   assert.ok(!userPrompt.includes('Line 1: hello') && userPrompt.includes('Line 20: hello'));
 
+  // Sibling specs sharing first 80 chars but differing after char 80 are preserved
+  const sharedPrefix = 'Heavy duty tri-ply stainless steel cookware with ergonomic stay-cool handle and glass lid. ';
+  assert.ok(sharedPrefix.length > 80);
+  const { userPrompt: diffSpecsPrompt } = buildChatbotPromptParts({
+    settings: makeSettings(),
+    enabledTopics: ['product_inquiry'],
+    context: {
+      customer: null,
+      matchedProducts: [
+        makeProduct({ productId: 'p1', name: 'Wok 32cm', descriptionSnippet: `${sharedPrefix}Diameter 32cm, serves 3-4.` }),
+        makeProduct({ productId: 'p2', name: 'Wok 34cm', descriptionSnippet: `${sharedPrefix}Diameter 34cm, serves 5-6.` }),
+      ],
+      matchedFaqs: [],
+      pastAnswers: [],
+      adReferral: null,
+      recentPostComment: null,
+      allMatchedCategories: [],
+    },
+    buyerNeeds: {} as never,
+    orderDraft: null,
+    transferReason: null,
+    transcriptText: '',
+    latestCustomerText: 'Magkano po?',
+    hasImage: false,
+  });
+  assert.equal((diffSpecsPrompt.match(/\| Specs:/g) || []).length, 2);
+  assert.ok(diffSpecsPrompt.includes('Diameter 32cm') && diffSpecsPrompt.includes('Diameter 34cm'));
+
   const trimmed = trimEarlierTranscript(Array.from({ length: 20 }, (_, i) => `Msg ${i + 1}: ` + 'x'.repeat(200)).join('\n'));
   assert.ok(trimmed.length <= 2600);
   assert.ok(trimmed.includes('Msg 20:'));
@@ -397,6 +439,35 @@ async function run() {
     }).skipAiOnly,
     false
   );
+  for (const [label, draftReply, extra] of [
+    ['P500 price', 'Hello po! P500 lang po yan.', {}],
+    ['20% down', 'Hello po! Pwede po 20% down payment.', {}],
+    ['32cm size', 'Hello po! Meron po kami 32cm.', {}],
+    ['hulugan keyword', 'Hello po! Pwede po hulugan.', {}],
+    ['available keyword', 'Hello po! Available po ito ngayon.', {}],
+    ['too long greeting', `Hello po! ${'Maraming salamat po sa message ninyo. '.repeat(7)}`, {}],
+    ['outbound photo', 'Hello po! Kumusta po kayo?', { outboundPhotosCount: 1 }],
+    ['shouldEscalate', 'Hello po! Sandali lang po.', { shouldEscalate: true }],
+    ['matched product mention', 'Hello po! Maganda po yung blender natin.', { matchedProducts: [{ name: 'Kaisa Villa Blender Red', variantName: 'Red' }] }],
+  ] as const) {
+    assert.equal(
+      shouldSkipAiAnswerChecker({
+        preEscalationKind: 'none',
+        ruleMode: 'auto_send',
+        confidence: 0.95,
+        ruleMinConfidence: 0.85,
+        aiFailed: false,
+        photoDraftReplaced: false,
+        isPendingNudge: false,
+        topic: 'general_greeting',
+        draftReply,
+        ...extra,
+      }).skipAiOnly,
+      false,
+      `greeting_no_price must NOT skip: ${label}`
+    );
+  }
+
   assert.equal(
     shouldSkipAiAnswerChecker({
       preEscalationKind: 'none',

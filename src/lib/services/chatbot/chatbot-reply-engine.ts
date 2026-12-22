@@ -23,6 +23,7 @@ import {
   isCachedContentError,
 } from '@/lib/ai/gemini-context-cache';
 import { ChatbotError } from './chatbot-knowledge-service';
+import { isHappyOrderReceivedCaption } from './chatbot-closing-classifier';
 import { mergeBuyerNeeds, parseDetectedLifeNotes } from './chatbot-life-notes';
 import { mergeOrderIntakeDraft } from './chatbot-order-intake';
 import { buildChatbotPromptParts } from './chatbot-persona-prompt';
@@ -197,6 +198,7 @@ export async function generateChatbotReply(input: {
       temperature: 0.25, responseMimeType: 'application/json',
       maxOutputTokens: 2048, thinkingConfig: { thinkingBudget: 0 },
     };
+    let retriedUncached = false;
     for (let attempt = 0; attempt < 3; attempt++) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 28_000);
@@ -222,6 +224,10 @@ export async function generateChatbotReply(input: {
             systemHeader: cacheHeader, staticPromptText: systemInstruction,
           });
           cachedContentName = null;
+          if (!retriedUncached) {
+            retriedUncached = true;
+            attempt--;
+          }
           continue;
         }
         if (RETRYABLE_HTTP.has(res.status) && attempt < 2) {
@@ -283,11 +289,15 @@ export async function generateChatbotReply(input: {
     ? parsed.escalation_reason.trim()
     : null;
 
+  const isHappyReceived = isHappyOrderReceivedCaption(input.latestCustomerText, {
+    requireReceivedSignal: true,
+  });
+
   // Hard server-side safety overrides
   if (input.transferReason === 'community_standards') {
     shouldEscalate = true;
     escalationReason = escalationReason || 'Meta flagged Community Standards — human review required.';
-  } else if (input.transferReason === 'payment_completed') {
+  } else if (input.transferReason === 'payment_completed' && !isHappyReceived) {
     shouldEscalate = true;
     escalationReason = escalationReason || 'Payment completed transfer — route to payment verification / Sales Copilot.';
   }
@@ -352,7 +362,7 @@ export async function generateChatbotReply(input: {
         ? rawHandoff.order_id.trim()
         : null,
   };
-  if (input.transferReason === 'payment_completed' && !copilotHandoff.needed) {
+  if (input.transferReason === 'payment_completed' && !isHappyReceived && !copilotHandoff.needed) {
     copilotHandoff = {
       needed: true,
       intent: 'payment_proof',

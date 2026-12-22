@@ -19,6 +19,7 @@ import {
   pickHardEscalationMessage,
 } from '@/lib/services/chatbot/chatbot-assurance-lines';
 import { classifyEscalationKind } from '@/lib/services/chatbot/chatbot-handback';
+import { normalizeSafeOrderClosingTopic } from '@/lib/services/chatbot/chatbot-closing-classifier';
 import { checkChatbotAnswer } from '@/lib/services/chatbot/chatbot-answer-checker';
 import { ChatbotError } from '@/lib/services/chatbot/chatbot-knowledge-service';
 import {
@@ -120,6 +121,7 @@ export async function POST(req: Request) {
     const activePending = prunePendingHandoff(parsePendingHandoff(body.sessionPendingHandoff));
 
     const generated = await generateChatbotReply({
+      supabase,
       settings,
       enabledTopics,
       context,
@@ -134,6 +136,18 @@ export async function POST(req: Request) {
 
     const nowIso = new Date().toISOString();
     const customerText = message || '[Sent a photo]';
+    const ruleMap = new Map(rules.map((r) => [r.topic, r]));
+    normalizeSafeOrderClosingTopic({
+      generated,
+      latestCustomerText: customerText,
+      ruleMap,
+      attachmentUrl: body.imageDataUri ? 'inline-image' : null,
+      hasActiveOrderDraft: Boolean(body.sessionOrderDraft && body.sessionOrderDraft.items?.length > 0),
+      earlierTranscript: history.slice(-12).map((t) => ({
+        sender: t.role === 'customer' ? 'customer' : 'our_bot',
+        text: t.text,
+      })),
+    });
     const copilotActionMap: Record<string, string> = {
       new_order: 'order_create',
       edit_order: 'order_edit_items',

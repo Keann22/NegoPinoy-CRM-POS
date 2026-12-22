@@ -262,7 +262,6 @@ async function main() {
       attachmentUrl: null,
       earlierTranscript: [{ sender: 'our_bot', text: earlierText, createdAt: '2026-12-23T00:00:00Z' }],
       hasActiveOrderDraft: false,
-      hasActivePendingHandoff: false,
     });
 
   for (const msg of [
@@ -297,7 +296,6 @@ async function main() {
       attachmentUrl: 'https://cdn.example.com/item.jpg',
       earlierTranscript: [],
       hasActiveOrderDraft: false,
-      hasActivePendingHandoff: false,
     }),
     false,
     'real attachmentUrl must NOT skip'
@@ -309,7 +307,6 @@ async function main() {
       attachmentUrl: null,
       earlierTranscript: [],
       hasActiveOrderDraft: true,
-      hasActivePendingHandoff: false,
     }),
     false,
     'active order draft must NOT skip'
@@ -382,7 +379,6 @@ async function main() {
       attachmentUrl: null,
       earlierTranscript: [],
       hasActiveOrderDraft: false,
-      hasActivePendingHandoff: false,
     }),
     false,
     'Noted po with empty earlierTranscript must NOT skip'
@@ -408,9 +404,52 @@ async function main() {
     'Ok n po tumawag n Doble singil😁Pero ok lng pasko nmn po',
     '[Sent a photo] Paid na po thank u',
     'Thank you po, kelan po darating yung isa?',
+    'Received na po. Di gumagana.',
+    'Natanggap ko na, not working',
+    'Hindi ko pa po natanggap',
+    'Di ko pa natanggap yung parcel',
+    'Not received yet po',
+    'Not yet received po',
+    'Received na po, may yupi sa gilid',
+    '[Sent a photo] Natanggap ko na po, broken yung handle',
+    '[Sent a photo] Received na po, ibang kulay dumating',
+    '[Sent a photo] Dumating na po, walang hawakan',
+    'Dumating na po order ko, di pa dumating yung isa',
+    'Received na po, magkano po next order',
+    'Received na po\nMagkano po yung isa pang order',
+    'Received na po, gusto ko mag order ulit',
+    'Received na po! Gusto ko po bumili ng wok',
   ]) {
     assert.equal(isHappyOrderReceivedCaption(msg), false, `issue/question/payment must NOT match happy received: "${msg}"`);
   }
+
+  assert.equal(isHappyOrderReceivedCaption('Sobrang ganda po, thank you'), true);
+  assert.equal(
+    isHappyOrderReceivedCaption('Sobrang ganda po, thank you', { requireReceivedSignal: true }),
+    false,
+    'requireReceivedSignal must reject praise without delivery keyword'
+  );
+
+  // Non-`?` Taglish confirmation prompts must block courtesy skip
+  for (const [staff, cust] of [
+    ['Paki-check po kung tama: 2x Wok 34cm COD', 'Okie'],
+    ['Paki-check po kung tama: 2x Wok 34cm COD', 'Noted ms.'],
+    ['Paki-send ng screenshot ng bayad po', 'Copy po'],
+    ['Anong kulay po', 'Yes po salamat po'],
+  ] as const) {
+    assert.equal(closingOk(cust, staff), false, `must not skip "${cust}" after prompt "${staff}"`);
+  }
+
+  // Happy received photo must NOT fast-route as payment_proof on stale payment_completed thread
+  assert.equal(
+    isFastRoutePaymentReceiptBurst({
+      latestCustomerText: '[Sent a photo] Thank you po received order ☺️☺️ I love it',
+      attachmentUrl: img,
+      transferReason: 'payment_completed',
+    }),
+    false,
+    'happy parcel-received photo must NOT fast-route as payment_proof'
+  );
 
   const ruleMap = new Map<string, ChatbotTopicRule>([
     [
@@ -449,6 +488,66 @@ async function main() {
     true
   );
   assert.equal(flippedIntake.topic, 'general_greeting');
+
+  const stmtTranscript = [{ sender: 'our_bot' as const, text: 'Na-ship na po parcel ninyo.', createdAt: '2026-12-23T00:00:00Z' }];
+  const qTranscript = [{ sender: 'our_bot' as const, text: 'Pwede po bang rectangle na lang ang placemat?', createdAt: '2026-12-23T00:00:00Z' }];
+  const confirmTranscript = [{ sender: 'agent' as const, text: 'Paki-check po kung tama: 2x Wok 34cm COD', createdAt: '2026-12-23T00:00:00Z' }];
+
+  const flippedYesStmt = makeGen({ topic: 'order_intake' });
+  assert.equal(
+    normalizeSafeOrderClosingTopic({
+      generated: flippedYesStmt,
+      latestCustomerText: 'Yes po salamat po',
+      ruleMap,
+      earlierTranscript: stmtTranscript,
+    }),
+    true
+  );
+  assert.equal(flippedYesStmt.topic, 'general_greeting');
+
+  const flippedNotedStmt = makeGen({ topic: 'order_status' });
+  assert.equal(
+    normalizeSafeOrderClosingTopic({
+      generated: flippedNotedStmt,
+      latestCustomerText: 'Noted po',
+      ruleMap,
+      earlierTranscript: stmtTranscript,
+    }),
+    true
+  );
+  assert.equal(flippedNotedStmt.topic, 'general_greeting');
+
+  const flippedHappyPhoto = makeGen({ topic: 'order_status' });
+  assert.equal(
+    normalizeSafeOrderClosingTopic({
+      generated: flippedHappyPhoto,
+      latestCustomerText: '[Sent a photo] Thank you po received order ☺️☺️ I love it',
+      ruleMap,
+      attachmentUrl: img,
+    }),
+    true
+  );
+  assert.equal(flippedHappyPhoto.topic, 'general_greeting');
+
+  // Context-guarded rejections in normalizeSafeOrderClosingTopic
+  for (const [label, opts] of [
+    ['yes+thanks after question', { latestCustomerText: 'Yes po salamat po', earlierTranscript: qTranscript }],
+    ['yes+thanks without transcript', { latestCustomerText: 'Yes po salamat po' }],
+    ['noted without transcript', { latestCustomerText: 'Noted po' }],
+    ['wait ack with active order draft', { latestCustomerText: 'Ok wait ko nlang', earlierTranscript: stmtTranscript, hasActiveOrderDraft: true }],
+    ['noted after non-? confirm prompt', { latestCustomerText: 'Noted po', earlierTranscript: confirmTranscript }],
+    ['captioned thanks with attachment', { latestCustomerText: 'Salamat po', attachmentUrl: img }],
+    ['captioned noted with attachment', { latestCustomerText: 'Noted po', attachmentUrl: img, earlierTranscript: stmtTranscript }],
+    ['praise without received signal with attachment', { latestCustomerText: '[Sent a photo] I love it!', attachmentUrl: img }],
+  ] as const) {
+    const gen = makeGen({ topic: 'order_intake' });
+    assert.equal(
+      normalizeSafeOrderClosingTopic({ generated: gen, ruleMap, ...opts }),
+      false,
+      `should NOT reclassify (${label})`
+    );
+    assert.equal(gen.topic, 'order_intake', `topic should stay order_intake (${label})`);
+  }
 
   for (const [label, gen, text] of [
     ['price in draft', makeGen({ draftReply: 'Salamat po! Yung rice barrel ay ₱1,640 po.' }), 'Tanggap ko na, salamat'],

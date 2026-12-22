@@ -2,7 +2,7 @@ import { COPILOT_ACTION_HINT_RE } from './messenger-thread-context';
 import type { BurstContext } from './messenger-context-builder';
 
 export const STRONG_ORDER_OR_CONTACT_RE =
-  /\b09\d{9}\b|₱\s*\d|\b(pa-?order|order\s+ko|kukunin\s+ko|tuloy\s+po|cod\s+na|mine\s+\w|gcash|bdo|bpi|maya|palawan|western\s+union|lalamove|grab|pick-?up|pickup|address|brgy|barangay)\b/i;
+  /(?:\+?63|0)9\d{2}[\s.-]?\d{3}[\s.-]?\d{4}\b|₱\s*\d|\b(pa-?order|order\s+ko|kukunin\s+ko|tuloy\s+po|cod\s+na|mine\s+\w|gcash|bdo|bpi|maya|palawan|western\s+union|lalamove|grab|pick-?up|pickup|address|brgy|barangay)\b/i;
 
 const SCREENER_TIMEOUT_MS = 6_000;
 
@@ -21,8 +21,8 @@ export function shouldBypassCopilotScreener(ctx: BurstContext): { bypass: boolea
 }
 
 export function resolveCopilotThinkingBudget(ctx: BurstContext, hasInlineImage: boolean): number {
-  const raw = process.env.COPILOT_THINKING_BUDGET;
-  const parsed = raw !== undefined ? Number(raw) : 512;
+  const trimmed = process.env.COPILOT_THINKING_BUDGET?.trim();
+  const parsed = trimmed ? Number(trimmed) : 512;
   const maxBudget = Number.isFinite(parsed) ? Math.max(0, parsed) : 512;
   if (maxBudget === 0) return 0;
 
@@ -91,7 +91,7 @@ export async function screenBurstWithLiteModel(
   apiKey: string,
   fetchFn?: typeof fetch
 ): Promise<{ needsCopilot: boolean; reason: string }> {
-  const model = process.env.GEMINI_LITE_MODEL?.trim() || 'gemini-3.1-flash-lite';
+  const model = process.env.GEMINI_LITE_MODEL?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-3.1-flash-lite';
   const fetchImpl = fetchFn ?? fetch;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), SCREENER_TIMEOUT_MS);
@@ -107,13 +107,15 @@ export async function screenBurstWithLiteModel(
           generationConfig: {
             temperature: 0,
             responseMimeType: 'application/json',
-            maxOutputTokens: 64,
+            maxOutputTokens: 128,
             thinkingConfig: { thinkingBudget: 0 },
           },
         }),
       }
     );
     if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      console.warn(`[CopilotPrefilter] Lite screener failed (${res.status}): ${errBody.slice(0, 160)}`);
       return { needsCopilot: true, reason: 'screener_fail_open' };
     }
     const json = (await res.json()) as {
@@ -121,9 +123,13 @@ export async function screenBurstWithLiteModel(
     };
     const raw = json?.candidates?.[0]?.content?.parts?.[0]?.text;
     const parsed = raw ? parseCopilotScreenerJson(raw) : null;
-    if (!parsed) return { needsCopilot: true, reason: 'screener_fail_open' };
+    if (!parsed) {
+      console.warn('[CopilotPrefilter] Invalid or truncated Lite screener JSON:', (raw || '(empty)').slice(0, 160));
+      return { needsCopilot: true, reason: 'screener_fail_open' };
+    }
     return parsed;
-  } catch {
+  } catch (err) {
+    console.warn('[CopilotPrefilter] Lite screener error:', err instanceof Error ? err.message : String(err));
     return { needsCopilot: true, reason: 'screener_fail_open' };
   } finally {
     clearTimeout(timer);

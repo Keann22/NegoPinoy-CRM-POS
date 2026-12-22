@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { CopilotHandoffIntent, EscalationKind, MetaTransferReason } from '@/types';
+import { isHappyOrderReceivedCaption } from './chatbot-closing-classifier';
 import {
   AGENT_KEEPS_PREFIX,
   isActiveAgentKeepsPause,
@@ -77,7 +78,11 @@ export function classifyEscalationKind(params: {
   // transferReason is the chat's last Meta transfer, so it stays on every later message. "Payment
   // completed" is hard only for the photo itself; a later "magkano po yung 30kg?" stays soft. A
   // payment screenshot is also caught by the Copilot payment_proof card and by the reason check.
-  if (params.transferReason === 'payment_completed' && params.hasImage) return 'hard';
+  if (
+    params.transferReason === 'payment_completed' &&
+    params.hasImage &&
+    !isHappyOrderReceivedCaption(params.customerText || '', { requireReceivedSignal: true })
+  ) return 'hard';
   if (isSensitiveCardType(params.stagedActionType)) return 'hard';
   const mappedIntent = params.copilotHandoffIntent ? HARD_HANDOFF_INTENT_MAP[params.copilotHandoffIntent] : undefined;
   if (isSensitiveCardType(mappedIntent)) return 'hard';

@@ -1,6 +1,6 @@
 import type { CopilotHandoffIntent, MatchedProductContext } from '@/types';
 import { isIndexableImageUrl } from '@/lib/services/product-image-embedding-service';
-import { isHappyOrderReceivedCaption } from './chatbot-closing-classifier';
+import { isHappyOrderReceivedCaption, PRICE_QUOTE_RE } from './chatbot-closing-classifier';
 import { extractSearchKeywords, isPaymentReceiptCaption, namesAProduct } from './chatbot-product-ranking';
 
 export const VISUAL_MATCH_MIN_SIMILARITY = 0.72;
@@ -107,8 +107,6 @@ export interface PhotoGuardResult {
   draftReplaced: boolean;
 }
 
-const PRICE_QUOTE_RE = /₱\s*\d|(?:\bphp|\bp)\s*\d{3,}/i;
-
 const GENERAL_POLICY_SENTENCE_RE =
   /\b(cod|cash on delivery|shipping|ship|deliver(?:y|ed)?|courier|j&t|spx|bus|nationwide|sf|shipping fee|lay-?away|hulugan|installment|down\s*payment|no interest|zero interest|gcash|maya|bpi|bdo|bank transfer|warranty|replacement|return|location|located|address|branch|warehouse|pick-?up|walk-?in|manila|quezon|luzon|visayas|mindanao|cebu|davao|cavite|laguna|bulacan|pampanga)\b/i;
 
@@ -176,7 +174,7 @@ export function applyUnverifiedPhotoGuard(input: PhotoGuardInput): PhotoGuardRes
   if (
     !input.shouldEscalate &&
     !PRICE_QUOTE_RE.test(input.draftReply) &&
-    isHappyOrderReceivedCaption(input.latestCustomerText)
+    isHappyOrderReceivedCaption(input.latestCustomerText, { requireReceivedSignal: true })
   ) {
     return {
       shouldEscalate: input.shouldEscalate,

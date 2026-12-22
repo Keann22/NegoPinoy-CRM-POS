@@ -3,7 +3,7 @@ import type { GeneratedChatbotReply } from './chatbot-reply-engine';
 import { isStickerImageUrl } from './meta-thread-state';
 
 const CONFIRMATION_PROMPT_RE =
-  /\b(confirm|ituloy|tuloy\s+na|pa-?send\s+po|name\s+and\s+address|delivery\s+address|contact\s+number|mobile\s+number|aling?\s+(?:size|color|variant)|anong?\s+(?:size|color|variant|payment)|pwede\s+(?:po\s+)?(?:ba|bang)|ok(?:ay|s)?\s+(?:lang\s+)?(?:po\s+)?ba|go\s+(?:na\s+)?po\s+ba|palitan|substitute|ipaship\s+(?:na\s+)?po\s+ba|ipadala\s+(?:na\s+)?po\s+ba|isabay\s+(?:na\s+)?po\s+ba)\b/i;
+  /\b(confirm|proceed|ituloy|tuloy\s+na|pa-?send\s+po|paki-?send|paki-?check|pa-?check|tama\s+(?:po|ba)|name\s+and\s+address|delivery\s+address|contact\s+number|mobile\s+number|aling?\s+(?:size|color|kulay|variant)|anong?\s+(?:size|color|kulay|variant|payment)|ilang?\s+(?:pcs|piraso|set|sets)|pwede\s+(?:po\s+)?(?:ba|bang)|ok(?:ay|s)?\s+(?:lang\s+)?(?:po\s+)?ba|go\s+(?:na\s+)?po\s+ba|palitan|substitute|ipaship\s+(?:na\s+)?po\s+ba|ipadala\s+(?:na\s+)?po\s+ba|isabay\s+(?:na\s+)?po\s+ba|pa-?cancel|i-?cancel|cancel\s+(?:po\s+)?(?:ba|na)|i-?hold|ipahold|hold\s+(?:po\s+)?(?:ba|muna))\b/i;
 
 const GENERIC_CLOSING_QUESTION_RE =
   /\b(may\s+iba\s+pa\s+(?:po\s+)?ba|anything\s+else)\b/i;
@@ -11,11 +11,20 @@ const GENERIC_CLOSING_QUESTION_RE =
 const NON_CLOSING_CONTENT_RE =
   /\b(magkano|mgk?a?n[ou]|magk?a?n[ou]|hm|how|price|avail|available|order|cancel|bayad|paid|gcash|ship|deliver|track|tract|status|follow\s*up|update\s+po|may\s+update|kelan|kailan|kaylan|saan|ano|alin|ilan|pwede|puwede|pede|palit|dagdag|kulang|sira|basag|refund|issue|problem|upi|dent|scratch|gasgas|kalawang|rust|missing|nawala|hold|wait|hintay|bukas|mamaya|next|sahod|reserve|mine|kuha|bili|bibili|patingin|pic|photo|video|installment|lay-?away|hulog|cod|takip|maliit|liit|doble|singil|insurance)\b/i;
 
+const NEGATED_RECEIVED_RE =
+  /\b(?:hindi|hnd|hndi|di|d|wala|wla)\b(?:\s+\w+){0,4}\s+(?:pa|pang|rin|din|po)?\s*(?:natanggap|tanggap|dumating|darating|received?|recieved|rcvd|na-?received?|nadeliver(?:ed)?|na\s*deliver(?:ed)?|nakuha|kuha)\b|\b(?:not|never|haven'?t|hasn'?t|didn'?t|did\s+not|still\s+not|no)\s+(?:yet\s+)?(?:received?|recieved|rcvd|delivered|arrived|got|gotten)\b|\b(?:hindi|hnd|hndi|di|wala)\s+(?:pa|ko\s+pa|po\s+pa|pa\s+po|pa\s+rin|pa\s+din)\b|\b(?:dipa|hndpa)\b/i;
+
 const COMPLAINT_OR_ISSUE_RE =
-  /\b(upi|dent|dented|sira|basag|kulang|missing|nawala|wala(?:ng)?(?:\s+\w+){0,3}\s+takip|mali|maliit|scratch|scratches|gasgas|sharp|deform|kalawang|rust|rusting|rusted|damage|damaged|defect|defective|crack|cracked|leak|leaking|issue|reklamo|complain|cancel|refund|return|replace|palit|exchange|wrong|disappoint|matagal|tagal|delay|delayed|wala\s+pa|hindi\s+pa|bakit|but|pero|kaso|kaya\s+lang|problem|problema|doble|singil)\b/i;
+  /\b(upi|yupi|nayupi|mayupi|dent|dented|sira|basag|kulang|missing|nawala|wala(?:ng)?(?:\s+\w+){0,4}\s+(?:takip|lid|handle|hawakan|turnilyo|screw|cord|wire|kable|plug|manual|box|kutsara|steamer|tray|rack|gulong|wheel|part|parts|item|kasama)|mali|maliit|scratch|scratches|gasgas|sharp|deform|kalawang|rust|rusting|rusted|damage|damaged|defect|defective|broken|bent|loose|butas|punit|bungi|tabingi|baluktot|luwag|maluwag|natanggal|tanggal|putol|naputol|sunog|madumi|amoy|basa|crack|cracked|leak|leaking|issue|reklamo|complain|cancel|refund|return|replace|palit|exchange|wrong|disappoint|matagal|tagal|delay|delayed|wala\s+pa|hindi\s+pa|ayaw\s+(?:gumana|uminit|mag-?on|bumukas|sumara|umikot)|(?:not|hindi|hnd|di)\s+(?:po\s+)?(?:working|gumagana|umiinit|nag-?on|bumubukas|sumasara|kasya|tugma|pareho|pantay|kumpleto)|ibang\s+(?:kulay|color|size|sukat|item|design|model|order|dumating)|maling\s+(?:kulay|color|size|sukat|item|order)|sobra(?:ng)?\s+(?:singil|bayad|liit|nipis|init)|overcharg\w*|bakit|but|pero|kaso|kaya\s+lang|problem|problema|doble|singil)\b/i;
+
+const RECEIVED_ORDER_PHRASE_RE =
+  /\b(received|recieved|rcvd|natanggap|tanggap|dumating|nadelivered|nakuha)\b((?:[ \t]+(?:na|n|po|napo|ko|kuna|namin|ng|ang|yung|ung|my|the|our|family|mama|papa|asawa|anak|maam|mam|sir|sis|ms)){0,8})[ \t]+orders?\b/gi;
+
+const MY_ORDER_PHRASE_RE =
+  /\b(?:yung|ung|ang|my|our)?[ \t]*order[ \t]+(?:ko|kung|kong|namin|niya|nya)\b/gi;
 
 const QUESTION_OR_ACTION_RE =
-  /\?|\b(magkano|mag\s+kano|mgk?a?n[ou]|magk?a?n[ou]|hm|hmp|how\s+much|price|presyo|pila|sukat|size|sizes|avail|available|order|pa-?order|reserve|pa-?reserve|mine|dagdag|padagdag|add|isama|pasama|pasabay|installment|hulugan|lay-?away|layaway|hulog|gcash|paid|bayad|payment|balance|balanse|remaining|sf|shipping|kailan|kelan|kaylan|tracking|track|tract|nasaan|update|follow\s*up|bukas|katapusan|susunod|next|patingin|pic|photo|video|send\s+ko)\b/i;
+  /\?|\b(magkano|mag\s+kano|mgk?a?n[ou]|magk?a?n[ou]|hm|hmp|how\s+much|price|presyo|pila|sukat|size|sizes|avail|available|order|pa-?order|orderin|mag-?order|order\s+(?:pa|ulit|din|rin)|reserve|pa-?reserve|mine|bili|bibili|bumili|pabili|kukuha|kuha\s+(?:pa|ulit|ako|po)|dagdag|padagdag|add|isama|pasama|pasabay|installment|hulugan|lay-?away|layaway|hulog|gcash|paid|bayad|payment|balance|balanse|remaining|sf|shipping|pa-?deliver|ideliver|i-?deliver|mag-?deliver|ipaship|i-?ship|kailan|kelan|kaylan|tracking|track|tract|nasaan|update|follow\s*up|bukas|katapusan|susunod|next|patingin|pic|photo|video|send\s+ko|paano|pano|pwede|puwede|pede|ilan|ilang|saan|ano|anong|alin|aling|isa\s+pa)\b/i;
 
 const HAPPY_RECEIVED_RE =
   /\b(received|recieved|rcvd|natanggap|tanggap\s+ko\s+na|dumating\s+na|na\s*delivered|nadelivered|nakuha\s+(?:ko|kuna|ko\s+na))\b/i;
@@ -23,7 +32,49 @@ const HAPPY_RECEIVED_RE =
 const POSITIVE_FEEDBACK_RE =
   /\b(?:maganda|sobrang\s+ganda|love\s+it|happy\s+holidays)\b/i;
 
-const PRICE_QUOTE_RE = /₱\s*\d|(?:\bphp|\bp)\s*\d{3,}/i;
+export const PRICE_QUOTE_RE = /₱\s*\d|(?:\bphp|\bp)\s*\d{3,}/i;
+
+export interface ClosingTranscriptEntry {
+  sender: 'customer' | 'agent' | 'bot' | 'sales' | 'our_bot' | 'meta_ai';
+  text: string;
+  createdAt?: string;
+}
+
+export function analyzeEarlierClosingContext(
+  earlierTranscript?: ClosingTranscriptEntry[]
+): {
+  lastNonCustomerText: string | null;
+  blockedByPrompt: boolean;
+  lastWasNonGenericQuestion: boolean;
+  lastWasStatement: boolean;
+} {
+  let lastNonCustomerText: string | null = null;
+  if (earlierTranscript) {
+    for (let i = earlierTranscript.length - 1; i >= 0; i--) {
+      const entry = earlierTranscript[i];
+      if (entry.sender === 'customer') continue;
+      lastNonCustomerText = entry.text || '';
+      break;
+    }
+  }
+  const blockedByPrompt = Boolean(
+    lastNonCustomerText && CONFIRMATION_PROMPT_RE.test(lastNonCustomerText)
+  );
+  const lastWasNonGenericQuestion = Boolean(
+    lastNonCustomerText &&
+      lastNonCustomerText.includes('?') &&
+      !GENERIC_CLOSING_QUESTION_RE.test(lastNonCustomerText)
+  );
+  const lastWasStatement = Boolean(
+    lastNonCustomerText && !lastNonCustomerText.includes('?')
+  );
+  return {
+    lastNonCustomerText,
+    blockedByPrompt,
+    lastWasNonGenericQuestion,
+    lastWasStatement,
+  };
+}
 
 const GRATITUDE_WORDS = new Set([
   'ty', 'tysm', 'tnx', 'thx', 'thanks', 'thank',
@@ -138,16 +189,25 @@ export function isPassiveAckClosingLine(text: string): boolean {
  * True when a customer's message is a happy parcel-received confirmation or pure
  * positive feedback closing with no complaint, question, or order action.
  */
-export function isHappyOrderReceivedCaption(text: string): boolean {
+export function isHappyOrderReceivedCaption(
+  text: string,
+  opts: { requireReceivedSignal?: boolean } = {}
+): boolean {
   if (!text) return false;
-  const stripped = text.replace(PLACEHOLDER_MEDIA_TEXT_RE, ' ').replace(/\s+/g, ' ').trim();
+  const strippedPreserveLines = text
+    .replace(PLACEHOLDER_MEDIA_TEXT_RE, ' ')
+    .replace(/[ \t]+/g, ' ')
+    .trim();
+  const stripped = strippedPreserveLines.replace(/\s+/g, ' ').trim();
   if (!stripped) return false;
+  if (NEGATED_RECEIVED_RE.test(stripped)) return false;
   if (COMPLAINT_OR_ISSUE_RE.test(stripped)) return false;
-  const cleanedForIntent = stripped
-    .replace(/\b(?:received|recieved|rcvd|natanggap|tanggap|dumating)\b[^.!?]{0,40}\border\b/gi, 'received item')
-    .replace(/\border\s+(?:ko|kung|kong|namin)\b/gi, 'item');
+  const cleanedForIntent = strippedPreserveLines
+    .replace(RECEIVED_ORDER_PHRASE_RE, '$1$2 item')
+    .replace(MY_ORDER_PHRASE_RE, 'item');
   if (QUESTION_OR_ACTION_RE.test(cleanedForIntent)) return false;
   if (HAPPY_RECEIVED_RE.test(stripped)) return true;
+  if (opts.requireReceivedSignal) return false;
   if (stripped.length <= 140 && POSITIVE_FEEDBACK_RE.test(stripped)) {
     const normalized = normalizeCourtesyText(stripped);
     const hasGratitude =
@@ -170,38 +230,15 @@ export function isPureCourtesyClosingBurst(params: {
     metadata?: Record<string, unknown> | null;
   }>;
   attachmentUrl: string | null;
-  earlierTranscript: Array<{
-    sender: 'customer' | 'agent' | 'bot' | 'sales' | 'our_bot' | 'meta_ai';
-    text: string;
-    createdAt: string;
-  }>;
+  earlierTranscript: ClosingTranscriptEntry[];
   hasActiveOrderDraft: boolean;
-  hasActivePendingHandoff: boolean;
 }): boolean {
   if (params.attachmentUrl) return false;
   if (params.customerLines.length === 0) return false;
   if (params.hasActiveOrderDraft) return false;
 
-  let lastNonCustomerText: string | null = null;
-  for (let i = params.earlierTranscript.length - 1; i >= 0; i--) {
-    const entry = params.earlierTranscript[i];
-    if (entry.sender === 'customer') continue;
-    lastNonCustomerText = entry.text || '';
-    break;
-  }
-
-  if (lastNonCustomerText && CONFIRMATION_PROMPT_RE.test(lastNonCustomerText)) {
-    return false;
-  }
-
-  const lastWasNonGenericQuestion = Boolean(
-    lastNonCustomerText &&
-      lastNonCustomerText.includes('?') &&
-      !GENERIC_CLOSING_QUESTION_RE.test(lastNonCustomerText)
-  );
-  const lastWasStatement = Boolean(
-    lastNonCustomerText && !lastNonCustomerText.includes('?')
-  );
+  const ctx = analyzeEarlierClosingContext(params.earlierTranscript);
+  if (ctx.blockedByPrompt) return false;
 
   return params.customerLines.every((line) => {
     const text = String(line.message_text || '').trim();
@@ -210,8 +247,8 @@ export function isPureCourtesyClosingBurst(params: {
         ? line.metadata.image_url
         : null;
     if (isStickerOrEmojiOnlyLine(text, imgUrl)) return true;
-    if (isGratitudeClosingLine(text, { blockAffirmatives: lastWasNonGenericQuestion })) return true;
-    if (lastWasStatement && isPassiveAckClosingLine(text)) return true;
+    if (isGratitudeClosingLine(text, { blockAffirmatives: ctx.lastWasNonGenericQuestion })) return true;
+    if (ctx.lastWasStatement && isPassiveAckClosingLine(text)) return true;
     return false;
   });
 }
@@ -225,6 +262,9 @@ export function normalizeSafeOrderClosingTopic(params: {
   generated: Pick<GeneratedChatbotReply, 'topic' | 'shouldEscalate' | 'aiFailed' | 'copilotHandoff' | 'draftReply'>;
   latestCustomerText: string;
   ruleMap: Map<string, ChatbotTopicRule>;
+  attachmentUrl?: string | null;
+  hasActiveOrderDraft?: boolean;
+  earlierTranscript?: ClosingTranscriptEntry[];
 }): boolean {
   const { generated, latestCustomerText, ruleMap } = params;
   if (generated.topic !== 'order_status' && generated.topic !== 'order_intake') return false;
@@ -235,10 +275,33 @@ export function normalizeSafeOrderClosingTopic(params: {
   const greetingRule = ruleMap.get('general_greeting');
   if (!greetingRule?.enabled || greetingRule.mode !== 'auto_send') return false;
 
+  const hasAttachment = Boolean(params.attachmentUrl);
+  const blockIntakeDraft = Boolean(params.hasActiveOrderDraft && generated.topic === 'order_intake');
+
+  if (hasAttachment) {
+    if (blockIntakeDraft) return false;
+    if (!isHappyOrderReceivedCaption(latestCustomerText, { requireReceivedSignal: true })) {
+      return false;
+    }
+    generated.topic = 'general_greeting';
+    return true;
+  }
+
+  if (isHappyOrderReceivedCaption(latestCustomerText)) {
+    if (blockIntakeDraft) return false;
+    generated.topic = 'general_greeting';
+    return true;
+  }
+
+  if (params.hasActiveOrderDraft) return false;
+  const ctx = analyzeEarlierClosingContext(params.earlierTranscript);
+  if (ctx.blockedByPrompt) return false;
+
   const isClosing =
-    isHappyOrderReceivedCaption(latestCustomerText) ||
-    isGratitudeClosingLine(latestCustomerText) ||
-    isPassiveAckClosingLine(latestCustomerText);
+    isGratitudeClosingLine(latestCustomerText, {
+      blockAffirmatives: ctx.lastWasNonGenericQuestion || !params.earlierTranscript,
+    }) ||
+    (ctx.lastWasStatement && isPassiveAckClosingLine(latestCustomerText));
   if (!isClosing) return false;
 
   generated.topic = 'general_greeting';
