@@ -46,47 +46,50 @@
   }
 
   .dark {
-    --background: 222 47% 11%;
-    --foreground: 210 40% 98%;
+    --background: 222 36% 9%;
+    --foreground: 214 24% 88%;
 
-    --card: 222 47% 11%;
-    --card-foreground: 210 40% 98%;
+    --card: 222 32% 13%;
+    --card-foreground: 214 24% 88%;
 
-    --popover: 222 47% 11%;
-    --popover-foreground: 210 40% 98%;
+    --popover: 222 32% 14%;
+    --popover-foreground: 214 24% 88%;
 
-    --primary: 210 40% 98%;
-    --primary-foreground: 222 47% 11%;
+    --primary: 217 72% 58%;
+    --primary-foreground: 210 40% 98%;
 
-    --secondary: 217 33% 17%;
-    --secondary-foreground: 210 40% 98%;
+    --secondary: 220 26% 19%;
+    --secondary-foreground: 214 24% 88%;
 
-    --muted: 217 33% 17%;
-    --muted-foreground: 215 20% 65%;
+    --muted: 220 26% 18%;
+    --muted-foreground: 215 18% 64%;
 
-    --accent: 28 87% 50%;
+    --accent: 28 80% 48%;
     --accent-foreground: 0 0% 100%;
 
-    --destructive: 0 63% 31%;
+    --destructive: 0 65% 48%;
     --destructive-foreground: 210 40% 98%;
-    
-    --border: 217 33% 17%;
-    --input: 217 33% 17%;
-    --ring: 215 20% 65%;
-    
-    /* Sidebar colors remain dark */
-    --sidebar-background: 222 47% 11%;
-    --sidebar-foreground: 210 40% 96%;
+
+    --border: 220 24% 23%;
+    --input: 220 24% 25%;
+    --ring: 217 72% 58%;
+
+    /* Sidebar slightly deeper than canvas for clear separation */
+    --sidebar-background: 224 40% 7%;
+    --sidebar-foreground: 214 24% 86%;
     --sidebar-primary: hsl(var(--primary));
     --sidebar-primary-foreground: hsl(var(--primary-foreground));
-    --sidebar-accent: 222 47% 15%;
-    --sidebar-accent-foreground: 0 0% 100%;
-    --sidebar-border: 222 47% 15%;
+    --sidebar-accent: 222 32% 15%;
+    --sidebar-accent-foreground: 210 40% 96%;
+    --sidebar-border: 220 26% 16%;
     --sidebar-ring: hsl(var(--ring));
   }
 }
 
 @layer base {
+  html.dark {
+    color-scheme: dark;
+  }
   * {
     @apply border-border;
   }
@@ -98,6 +101,18 @@
 }
 
 @media print {
+  .dark {
+    --background: 0 0% 100%;
+    --foreground: 221 62% 15%;
+    --card: 0 0% 100%;
+    --card-foreground: 221 62% 15%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 221 62% 15%;
+    --muted: 210 20% 94%;
+    --muted-foreground: 210 15% 45%;
+    --border: 210 15% 80%;
+    color-scheme: light;
+  }
   body * {
     visibility: hidden;
   }

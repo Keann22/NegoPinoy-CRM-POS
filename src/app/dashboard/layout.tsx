@@ -50,6 +50,7 @@ import { HideDuringTour, TourProvider } from '@/components/demo/tour-context';
 import { SpotlightTour } from '@/components/demo/spotlight-tour';
 import { DemoBanner } from '@/components/demo/demo-banner';
 import { ReportBotButton } from '@/components/dashboard/chatbot/ReportBotButton';
+import { ThemeDropdownItems, ThemeToggle } from '@/components/theme-toggle';
 import { openMessengerDesk } from '@/lib/messenger-ai/messenger-desk';
 
 export default function DashboardLayout({
@@ -310,6 +311,7 @@ export default function DashboardLayout({
           </Sheet>
           <div className="w-full flex-1">
           </div>
+          <ThemeToggle />
           <ReportBotButton />
           {isDesktop === false && (
             <div className="flex items-center gap-1 md:hidden mr-2">
@@ -335,6 +337,8 @@ export default function DashboardLayout({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuLabel>{user.email}</DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              <ThemeDropdownItems />
               <DropdownMenuSeparator />
               <DropdownMenuItem asChild>
                   <Link href="/dashboard/settings">Settings</Link>

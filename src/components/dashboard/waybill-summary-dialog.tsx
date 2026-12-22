@@ -51,7 +51,7 @@ export function WaybillSummaryDialog({ open, onOpenChange, order }: WaybillSumma
         </div>
 
         {/* Waybill Container (this part is screenshot) */}
-        <div ref={receiptRef} className="w-full bg-white p-6 shadow-sm border rounded-sm flex flex-col gap-6 text-sm">
+        <div ref={receiptRef} data-light-surface="true" className="w-full bg-white p-6 shadow-sm border rounded-sm flex flex-col gap-6 text-sm">
             
             <div className="grid grid-cols-2 gap-6">
                 {/* Basic Info */}

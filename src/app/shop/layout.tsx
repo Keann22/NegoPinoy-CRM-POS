@@ -25,6 +25,7 @@ export const metadata: Metadata = {
 export default function ShopLayout({ children }: { children: React.ReactNode }) {
   return (
     <div
+      data-light-surface="true"
       className={`${plusJakarta.variable} min-h-[100dvh] bg-[#FAF7F2] text-[#1C1917] [tap-highlight-color:transparent]`}
     >
       <ShopShell>{children}</ShopShell>

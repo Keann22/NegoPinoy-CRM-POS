@@ -12,6 +12,7 @@ import { createClient } from '@/lib/supabase/client';
 import { isStaffUser } from '@/lib/auth/staff-roles';
 import { isDemoMode, parseDemoRole } from '@/lib/demo/demo-config';
 import { DemoLoginSection } from '@/components/demo/demo-login-section';
+import { ThemeToggle } from '@/components/theme-toggle';
 
 // Staff log-in only. There is no public sign-up: owners create staff accounts in
 // User Management, and roles are set by the server (app_metadata).
@@ -117,7 +118,10 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="flex items-center justify-center min-h-screen bg-background">
+    <div className="relative flex items-center justify-center min-h-screen bg-background">
+      <div className="fixed top-4 right-4 z-10">
+        <ThemeToggle />
+      </div>
       <Card className="mx-auto max-w-sm w-full">
         <CardHeader className="space-y-2 text-center">
           <div className="flex justify-center mb-2">
