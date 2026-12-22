@@ -6,7 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Calendar } from '@/components/ui/calendar';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, DropdownMenuItem } from '@/components/ui/dropdown-menu';
-import { Calendar as CalendarIcon, FilterX, Merge, Search } from 'lucide-react';
+import { Calendar as CalendarIcon, FilterX, Merge, Search, Sparkles } from 'lucide-react';
 import { format } from 'date-fns';
 import { cn } from '@/lib/utils';
 import { DateRange } from 'react-day-picker';
@@ -26,6 +26,9 @@ interface OrdersFilterBarProps {
   onBulkStatusChange: (status: OrderStatus) => void;
   canMergeOrders?: boolean;
   onMergeOrders?: () => void;
+  aiPendingOnly?: boolean;
+  aiPendingCount?: number;
+  onAiPendingOnlyChange?: (next: boolean) => void;
 }
 
 export function OrdersFilterBar({
@@ -35,8 +38,11 @@ export function OrdersFilterBar({
   date, onDateChange,
   selectedOrderIds, onBulkStatusChange,
   canMergeOrders, onMergeOrders,
+  aiPendingOnly = false,
+  aiPendingCount = 0,
+  onAiPendingOnlyChange,
 }: OrdersFilterBarProps) {
-  const hasActiveFilters = !!(date || statusFilter !== 'all' || typeFilter !== 'all' || searchQuery.trim() !== '');
+  const hasActiveFilters = !!(date || statusFilter !== 'all' || typeFilter !== 'all' || searchQuery.trim() !== '' || aiPendingOnly);
 
   return (
     <div className="flex flex-wrap items-center gap-4 mb-6">
@@ -91,8 +97,22 @@ export function OrdersFilterBar({
         </SelectContent>
       </Select>
 
+      {onAiPendingOnlyChange && (aiPendingCount > 0 || aiPendingOnly) && (
+        <Button
+          type="button"
+          variant={aiPendingOnly ? 'default' : 'outline'}
+          onClick={() => onAiPendingOnlyChange(!aiPendingOnly)}
+          className={cn(
+            !aiPendingOnly && 'border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10'
+          )}
+        >
+          <Sparkles className="mr-1.5 h-4 w-4" />
+          AI Pending ({aiPendingCount})
+        </Button>
+      )}
+
       {hasActiveFilters && (
-        <Button variant="ghost" onClick={() => { onDateChange(undefined); onStatusChange('all'); onTypeChange('all'); onSearchChange(''); }} className="text-muted-foreground hover:text-foreground">
+        <Button variant="ghost" onClick={() => { onDateChange(undefined); onStatusChange('all'); onTypeChange('all'); onSearchChange(''); onAiPendingOnlyChange?.(false); }} className="text-muted-foreground hover:text-foreground">
           <FilterX className="mr-2 h-4 w-4" /> Clear Filters
         </Button>
       )}

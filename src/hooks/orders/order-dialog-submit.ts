@@ -103,7 +103,7 @@ export async function submitCreateOrder(params: {
   }
 
   const actualAmount = values.isDownpaymentCOD ? 0 : (values.amountPaid ?? 0);
-  if (actualAmount > 0 && (!values.proofOfPayment || values.proofOfPayment.length === 0)) {
+  if (actualAmount > 0.009 && (!values.proofOfPayment || values.proofOfPayment.length === 0)) {
     form.setError('proofOfPayment', { type: 'manual', message: 'Proof of payment is required for upfront payments.' });
     return;
   }
@@ -161,6 +161,32 @@ export async function submitCreateOrder(params: {
 
     await onOrderCreated?.(newOrderId, values);
     onOrderAdded?.();
+    if (actualAmount <= 0.009) {
+      try {
+        const aiRes = await fetch(
+          `/api/messenger-ai/for-order?orderId=${encodeURIComponent(newOrderId)}&persistProof=1`,
+          { cache: 'no-store' }
+        );
+        if (aiRes.ok) {
+          const aiData = (await aiRes.json()) as {
+            primary?: Array<{ id: string; actionType: string; proposedPayload?: { kind?: string; totalAmount?: number } }>;
+            hints?: Array<{ id: string; actionType: string; proposedPayload?: { kind?: string; totalAmount?: number } }>;
+          };
+          const payCard = [...(aiData.primary ?? []), ...(aiData.hints ?? [])].find((a) => a.actionType === 'payment_proof');
+          if (payCard?.id) {
+            const amt = Number(payCard.proposedPayload?.totalAmount || 0);
+            toast({
+              title: 'Waiting AI receipt found',
+              description: `Opening Log Payment${amt > 0 ? ` for ₱${amt.toLocaleString('en-PH')}` : ''}.`,
+            });
+            pushRoute(`/dashboard/orders/${newOrderId}?copilotAction=${encodeURIComponent(payCard.id)}`);
+            return;
+          }
+        }
+      } catch {
+        // Best-effort lookup; fall through to normal order share route.
+      }
+    }
     pushRoute(`/dashboard/orders/${newOrderId}?share=true`);
   } catch (e: unknown) {
     console.error('Order creation failed:', e);

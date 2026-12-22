@@ -310,7 +310,13 @@ export default function OrderDetailPage() {
       />
 
       <div className="grid gap-6 md:grid-cols-5">
-        <OrderPaymentHistoryCard payments={payments} />
+        <OrderPaymentHistoryCard
+          payments={payments}
+          orderId={order.id}
+          canEdit={canEdit}
+          onOpenLogPayment={(actionId) => { setActiveCopilotActionId(actionId); setIsLogPaymentOpen(true); }}
+          onChanged={refetch}
+        />
 
         <OrderFinancialSummary
           order={order}

@@ -14,15 +14,16 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Progress } from '@/components/ui/progress';
-import { MoreHorizontal } from 'lucide-react';
+import { MoreHorizontal, Sparkles } from 'lucide-react';
 import { ORDER_STATUSES } from '@/types';
 import type { FormattedOrder, OrderStatus } from '@/types';
+import type { OrderCopilotBadge } from '@/lib/services/messenger-ai/messenger-order-badges';
 
 type StatusVariant = 'outline' | 'secondary' | 'destructive' | 'default';
 
 function getStatusVariant(status: OrderStatus): StatusVariant {
   switch (status) {
-    case 'Shipped': case 'Completed': case 'Payment Received (COD)': case 'For Shipping': case 'For Pick-up': case 'Waiting for Stock':
+    case 'Shipped': case 'Completed': case 'Payment Received (COD)': case 'For Shipping': case 'For Pick-up': case 'Customer Pick-up': case 'Waiting for Stock':
       return 'outline';
     case 'Packed': case 'Processing': case 'On-Hold':
       return 'secondary';
@@ -53,6 +54,8 @@ interface OrdersTableProps {
   isInventoryOnly: boolean;
   canCreateOrder: boolean;
   userRoles: string[];
+  copilotBadgesByOrderId?: Record<string, OrderCopilotBadge[]>;
+  onOpenCopilotBadge?: (order: FormattedOrder, badge: OrderCopilotBadge) => void;
 }
 
 export function OrdersTable({
@@ -61,6 +64,8 @@ export function OrdersTable({
   onLogPayment, onEditPaymentTerms, onEarlySettlement, onMarkShipped,
   onViewWaybill, onCodPayment, onDueDate, onStatusChange, onProcessReturn,
   isAdminOrOwner, isInventoryOnly, userRoles,
+  copilotBadgesByOrderId,
+  onOpenCopilotBadge,
 }: OrdersTableProps) {
   const allSelected = orders.length > 0 && orders.every(o => selectedOrderIds.includes(o.id));
 
@@ -118,6 +123,33 @@ export function OrdersTable({
                 >
                   {order.id.split('-')[0].toUpperCase()}
                 </Link>
+                {!isInventoryOnly && (copilotBadgesByOrderId?.[order.id]?.length ?? 0) > 0 && (
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {copilotBadgesByOrderId![order.id].slice(0, 2).map((badge) => {
+                      const cls =
+                        badge.status === 'auto_applied_pending_check'
+                          ? 'border-amber-500/50 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+                          : badge.actionType === 'payment_proof'
+                            ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
+                            : badge.actionType === 'order_cancel'
+                              ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                              : badge.actionType === 'order_hold_or_reschedule'
+                                ? 'border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                                : 'border-border bg-muted text-foreground';
+                      return (
+                        <button
+                          key={badge.actionId}
+                          type="button"
+                          onClick={() => onOpenCopilotBadge?.(order, badge)}
+                          className={`inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold hover:opacity-80 transition-opacity ${cls}`}
+                        >
+                          <Sparkles className="h-2.5 w-2.5 shrink-0" />
+                          <span>{badge.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </TableCell>
               <TableCell>
                 {order.customerId ? (

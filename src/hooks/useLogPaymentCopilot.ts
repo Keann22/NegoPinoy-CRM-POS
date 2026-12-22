@@ -72,8 +72,11 @@ export function useLogPaymentCopilot({
       form.setValue('paymentMethod', p.paymentMethod);
       form.setValue('referenceNumber', p.referenceNumber || '');
       form.setValue('notes', p.note || '');
-      // Explicit "Use this photo" check (BUSINESS_WORKFLOW.md): staff see the screenshot and click Use this photo to attach.
-      form.setValue('existingProofUrl', null);
+      // 1-click receipt + photo pre-fill: staff can still clear or replace the photo before saving.
+      form.setValue(
+        'existingProofUrl',
+        card.attachmentUrl && /^https?:\/\//i.test(card.attachmentUrl) ? card.attachmentUrl : null
+      );
       if (p.shares.length >= 2 && SPLIT_METHODS.includes(p.paymentMethod)) {
         form.setValue('amount', p.totalAmount > 0 ? p.totalAmount : order.balanceDue);
         setPresetShares(p.shares);

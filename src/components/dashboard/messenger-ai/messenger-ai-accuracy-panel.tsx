@@ -200,26 +200,43 @@ export function MessengerAiAccuracyPanel({
 
                     {(() => {
                       const isEscalation = rule.actionType === 'chatbot_escalation';
-                      const formOnlyRule = ['payment_proof', 'order_cancel', 'order_edit_items', 'order_create'].includes(rule.actionType);
+                      const isPaymentProof = rule.actionType === 'payment_proof';
+                      const formOnlyRule = ['order_cancel', 'order_edit_items', 'order_create'].includes(rule.actionType);
                       return (
                         <button
                           type="button"
-                          disabled={rule.phase > 1 || formOnlyRule || isEscalation}
+                          disabled={(!isPaymentProof && rule.phase > 1) || formOnlyRule || isEscalation}
                           title={
                             isEscalation
                               ? 'Always opens an inline reply box — never auto-applied.'
-                              : formOnlyRule
-                                ? 'Always opens the real CRM form — never auto-applied.'
-                                : undefined
+                              : isPaymentProof
+                                ? 'Guarded Auto-Log: auto-inserts Pending ONLY when 1 unpaid open order + real receipt photo + verified official receiver + valid ref # + amount ≤ balance due + no duplicate. Everything else stays Approval First.'
+                                : formOnlyRule
+                                  ? 'Always opens the real CRM form — never auto-applied.'
+                                  : undefined
                           }
                           onClick={() =>
                             void onUpdateRule(rule.actionType, {
                               mode: rule.mode === 'stage_confirm' ? 'auto_apply' : 'stage_confirm',
                             })
                           }
-                          className="px-2.5 py-1 rounded-lg border border-border bg-background hover:bg-muted text-[11px] font-semibold disabled:opacity-40"
+                          className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold disabled:opacity-40 ${
+                            isPaymentProof && rule.mode === 'auto_apply'
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'border-border bg-background hover:bg-muted'
+                          }`}
                         >
-                          {isEscalation ? 'Reply only' : formOnlyRule ? 'Form only' : rule.mode === 'auto_apply' ? 'Auto-Apply' : 'Approval First'}
+                          {isEscalation
+                            ? 'Reply only'
+                            : formOnlyRule
+                              ? 'Form only'
+                              : isPaymentProof
+                                ? rule.mode === 'auto_apply'
+                                  ? 'Guarded Auto-Log'
+                                  : 'Approval First'
+                                : rule.mode === 'auto_apply'
+                                  ? 'Auto-Apply'
+                                  : 'Approval First'}
                         </button>
                       );
                     })()}

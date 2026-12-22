@@ -13,6 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { useToast } from '@/hooks/use-toast';
 import { useUserProfile } from '@/hooks/useUserProfile';
 import { useOrders } from '@/hooks/useOrders';
+import { useOrderCopilotBadges } from '@/hooks/useOrderCopilotBadges';
 import { useSupabase } from '@/lib/supabase/hooks';
 
 import { AddOrderDialog } from '@/components/dashboard/order-dialog';
@@ -53,6 +54,7 @@ export default function OrdersPage() {
 
   // ── Domain hook ────────────────────────────────────────────────────────────
   const { orders, customerMap, isLoading, refetch } = useOrders();
+  const { badgesByOrderId, pendingOrderIdSet, pendingCount, refreshBadges } = useOrderCopilotBadges();
 
   // ── Role gates ─────────────────────────────────────────────────────────────
   const isInventoryOnly = !!(userProfile?.roles.includes('Inventory') && !userProfile?.roles.includes('Sales') && !userProfile?.roles.includes('Admin') && !userProfile?.roles.includes('Owner'));
@@ -62,6 +64,7 @@ export default function OrdersPage() {
 
   // ── Dialog state ───────────────────────────────────────────────────────────
   const [logPaymentOrder, setLogPaymentOrder] = useState<Order | null>(null);
+  const [logPaymentCopilotId, setLogPaymentCopilotId] = useState<string | null>(null);
   const [codPaymentOrder, setCodPaymentOrder] = useState<Order | null>(null);
   const [editPaymentOrder, setEditPaymentOrder] = useState<Order | null>(null);
   const [earlySettlementOrder, setEarlySettlementOrder] = useState<Order | null>(null);
@@ -79,6 +82,7 @@ export default function OrdersPage() {
   const [date, setDate] = useState<DateRange | undefined>(undefined);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [typeFilter, setTypeFilter] = useState<string>('all');
+  const [aiPendingOnly, setAiPendingOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState(searchParams?.get('search') || '');
   const [currentPage, setCurrentPage] = useState(1);
   const [rowsPerPage, setRowsPerPage] = useState(10);
@@ -89,6 +93,7 @@ export default function OrdersPage() {
     let filtered = [...orders];
     if (statusFilter !== 'all') filtered = filtered.filter(o => o.orderStatus === statusFilter);
     if (typeFilter !== 'all') filtered = filtered.filter(o => o.paymentType === typeFilter);
+    if (aiPendingOnly) filtered = filtered.filter(o => pendingOrderIdSet.has(o.id));
     if (searchQuery.trim() !== '') {
       const query = searchQuery.toLowerCase().trim().replace(/\s+/g, ' ');
       filtered = filtered.filter(o =>
@@ -256,6 +261,9 @@ export default function OrdersPage() {
             selectedOrderIds={selectedOrderIds} onBulkStatusChange={(s) => handleBulkStatusChange(selectedOrderIds, s)}
             canMergeOrders={canCreateOrder}
             onMergeOrders={() => setMergeDialogOpen(true)}
+            aiPendingOnly={aiPendingOnly}
+            aiPendingCount={pendingCount}
+            onAiPendingOnlyChange={(next) => { setAiPendingOnly(next); setCurrentPage(1); }}
           />
           <OrdersTable
             orders={paginatedOrders}
@@ -308,6 +316,15 @@ export default function OrdersPage() {
             canCreateOrder={canCreateOrder}
             isAdminOrOwner={isAdminOrOwner}
             userRoles={userProfile?.roles ?? []}
+            copilotBadgesByOrderId={badgesByOrderId}
+            onOpenCopilotBadge={(order, badge) => {
+              if (badge.actionType === 'payment_proof' && badge.status === 'pending_confirm') {
+                setLogPaymentCopilotId(badge.actionId);
+                setLogPaymentOrder(order);
+              } else {
+                router.push(`/dashboard/orders/${order.id}?copilotAction=${encodeURIComponent(badge.actionId)}`);
+              }
+            }}
           />
           {!isLoading && (!formattedOrders || formattedOrders.length === 0) && (
             <div className="flex flex-col items-center justify-center text-center border-2 border-dashed rounded-lg p-12 mt-4">
@@ -343,7 +360,15 @@ export default function OrdersPage() {
       </Card>
 
       {logPaymentOrder && (
-        <LogPaymentDialog order={logPaymentOrder} open={!!logPaymentOrder} onOpenChange={(isOpen) => !isOpen && setLogPaymentOrder(null)} />
+        <LogPaymentDialog
+          order={logPaymentOrder}
+          open={!!logPaymentOrder}
+          copilotActionId={logPaymentCopilotId}
+          onOpenChange={(isOpen) => {
+            if (!isOpen) { setLogPaymentOrder(null); setLogPaymentCopilotId(null); }
+          }}
+          onSuccess={() => { refetch(); void refreshBadges(); }}
+        />
       )}
       {codPaymentOrder && (
         <CompleteCodPaymentDialog order={codPaymentOrder} open={!!codPaymentOrder} onOpenChange={(open) => !open && setCodPaymentOrder(null)} onSuccess={() => { refetch(); setCodPaymentOrder(null); }} />

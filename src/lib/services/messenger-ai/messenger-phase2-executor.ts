@@ -17,6 +17,7 @@ import type {
 } from '@/types';
 import type { SupplierPromptAnswer } from '@/types/supplier-stock.types';
 import { CopilotError } from './messenger-context-builder';
+import { undoAutoAppliedPaymentProof } from './messenger-payment-auto-apply';
 import { persistMessengerAttachment } from './messenger-proof-and-autoscan';
 
 export const AUTO_APPLY_SAFE_TYPES: ReadonlySet<MessengerAiActionType> = new Set([
@@ -24,6 +25,7 @@ export const AUTO_APPLY_SAFE_TYPES: ReadonlySet<MessengerAiActionType> = new Set
   'payment_promise',
   'bus_shipping_request',
   'delivery_or_order_note',
+  'payment_proof',
 ]);
 
 const SUPPLIER_ANSWERS: ReadonlySet<SupplierPromptAnswer> = new Set([
@@ -278,6 +280,10 @@ export async function undoAutoAppliedAction(
       })
       .eq('id', payload.orderId);
     return `Restored delivery note on ${shortOrderId(payload.orderId)}`;
+  }
+
+  if (payload.kind === 'payment_proof') {
+    return undoAutoAppliedPaymentProof(supabase, action, caller);
   }
 
   return 'Marked wrong / reverted';

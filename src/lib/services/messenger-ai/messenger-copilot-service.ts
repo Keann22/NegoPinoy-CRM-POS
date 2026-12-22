@@ -39,6 +39,7 @@ import {
   captureBeforeSnapshot,
   undoAutoAppliedAction,
 } from './messenger-phase2-executor';
+import { executeGuardedPaymentAutoApply } from './messenger-payment-auto-apply';
 import {
   maybeAutoScanBursts,
   persistMessengerAttachment,
@@ -148,49 +149,36 @@ export async function scanAndAnalyzeBursts(
 
       if (mode === 'auto_apply' && AUTO_APPLY_SAFE_TYPES.has(result.actionType)) {
         try {
-          beforeSnapshot = await captureBeforeSnapshot(supabase, result.proposedPayload);
-          const draftAction: MessengerAiAction = {
-            id: 'auto-apply',
-            psid: burst.psid,
-            customerId: ctx.customer.id,
-            customerName: ctx.customer.fullName,
-            orderId: result.orderId,
-            sourceLogIds: burst.logIds,
-            chatExcerpt: burst.chatExcerpt,
-            attachmentUrl: archivedAttachmentUrl,
-            actionType: result.actionType,
-            executionMode: 'auto_apply',
-            confidence: result.confidence,
-            ambiguousOrder: result.ambiguousOrder,
-            aiReasoning: result.aiReasoning,
-            summaryTaglish: result.summaryTaglish,
-            draftReply: result.draftReply,
-            beforeSnapshot,
-            proposedPayload: result.proposedPayload,
-            finalPayload: null,
-            openOrdersSnapshot: ordersSnapshot,
-            status: 'auto_applied_pending_check',
-            assigneeIds: ctx.assigneeIds,
-            assigneeName: ctx.assigneeName,
-            verdict: null,
-            errorCategory: null,
-            diffFields: null,
-            staffNote: null,
-            appliedSummary: null,
-            reviewedByName: null,
-            reviewedAt: null,
-            createdAt: new Date().toISOString(),
-          };
-          appliedSummary = await executeCopilotAction(supabase, draftAction, result.proposedPayload, {
-            id: 'ai-copilot',
-            name: 'Messenger AI Copilot',
-          });
-          executionMode = 'auto_apply';
-          status = 'auto_applied_pending_check';
+          if (result.actionType === 'payment_proof' && result.proposedPayload.kind === 'payment_proof') {
+            const payAuto = await executeGuardedPaymentAutoApply(
+              supabase,
+              { psid: burst.psid, attachmentUrl: archivedAttachmentUrl, ambiguousOrder: result.ambiguousOrder },
+              result.proposedPayload,
+              ctx.openOrders,
+              { id: 'ai-copilot', name: 'Messenger AI Copilot' }
+            );
+            if (payAuto) {
+              beforeSnapshot = payAuto.beforeSnapshot; appliedSummary = payAuto.appliedSummary;
+              executionMode = 'auto_apply'; status = 'auto_applied_pending_check';
+            }
+          } else {
+            beforeSnapshot = await captureBeforeSnapshot(supabase, result.proposedPayload);
+            const draftAction: MessengerAiAction = {
+              id: 'auto-apply', psid: burst.psid, customerId: ctx.customer.id, customerName: ctx.customer.fullName,
+              orderId: result.orderId, sourceLogIds: burst.logIds, chatExcerpt: burst.chatExcerpt, attachmentUrl: archivedAttachmentUrl,
+              actionType: result.actionType, executionMode: 'auto_apply', confidence: result.confidence,
+              ambiguousOrder: result.ambiguousOrder, aiReasoning: result.aiReasoning, summaryTaglish: result.summaryTaglish,
+              draftReply: result.draftReply, beforeSnapshot, proposedPayload: result.proposedPayload, finalPayload: null,
+              openOrdersSnapshot: ordersSnapshot, status: 'auto_applied_pending_check', assigneeIds: ctx.assigneeIds,
+              assigneeName: ctx.assigneeName, verdict: null, errorCategory: null, diffFields: null, staffNote: null,
+              appliedSummary: null, reviewedByName: null, reviewedAt: null, createdAt: new Date().toISOString(),
+            };
+            appliedSummary = await executeCopilotAction(supabase, draftAction, result.proposedPayload, { id: 'ai-copilot', name: 'Messenger AI Copilot' });
+            executionMode = 'auto_apply'; status = 'auto_applied_pending_check';
+          }
         } catch (autoErr) {
           console.warn('Copilot auto_apply fallback to stage_confirm:', autoErr);
-          beforeSnapshot = {};
-          appliedSummary = null;
+          beforeSnapshot = {}; appliedSummary = null;
         }
       }
 

@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import { format } from 'date-fns';
 import { FileText } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -7,9 +8,14 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import type { OrderDetailPayment } from '@/hooks/useOrderDetail';
 import { cn } from '@/lib/utils';
+import { OrderAiPaymentRows } from './order-ai-payment-rows';
 
 interface OrderPaymentHistoryCardProps {
   payments: OrderDetailPayment[];
+  orderId?: string;
+  canEdit?: boolean;
+  onOpenLogPayment?: (actionId: string) => void;
+  onChanged?: () => void;
 }
 
 const FEE_LABELS: Record<string, string> = {
@@ -19,7 +25,15 @@ const FEE_LABELS: Record<string, string> = {
 };
 
 /** Displays an order's logged payments, clearly flagging Rejected entries. */
-export function OrderPaymentHistoryCard({ payments }: OrderPaymentHistoryCardProps) {
+export function OrderPaymentHistoryCard({
+  payments,
+  orderId,
+  canEdit,
+  onOpenLogPayment,
+  onChanged,
+}: OrderPaymentHistoryCardProps) {
+  const [hasAiRows, setHasAiRows] = useState(false);
+
   return (
     <Card className="md:col-span-3">
       <CardHeader>
@@ -35,6 +49,13 @@ export function OrderPaymentHistoryCard({ payments }: OrderPaymentHistoryCardPro
             </TableRow>
           </TableHeader>
           <TableBody>
+            <OrderAiPaymentRows
+              orderId={orderId}
+              canEdit={canEdit}
+              onOpenLogPayment={onOpenLogPayment}
+              onChanged={onChanged}
+              onHasAiRowsChange={setHasAiRows}
+            />
             {payments.length > 0 ? (
               payments.map((p) => {
                 const isRejected = p.status === 'Rejected';
@@ -85,13 +106,13 @@ export function OrderPaymentHistoryCard({ payments }: OrderPaymentHistoryCardPro
                   </TableRow>
                 );
               })
-            ) : (
+            ) : !hasAiRows ? (
               <TableRow>
                 <TableCell colSpan={3} className="h-24 text-center">
                   No payments logged yet.
                 </TableCell>
               </TableRow>
-            )}
+            ) : null}
           </TableBody>
         </Table>
       </CardContent>
