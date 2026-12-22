@@ -279,9 +279,31 @@ export async function getFollowupPerformanceSummary(
   return computeFollowupPerformanceMetrics(sentFollowups, orders, days);
 }
 
-const FOLLOWUP_SCAN_INTERVAL_MS = 5 * 60_000;
+export const FOLLOWUP_SCAN_INTERVAL_MS = 3 * 60_000;
+const FOLLOWUP_STALE_MS = 10 * 60_000;
 
-/** At most one follow-up scan every 5 minutes, however many dashboards are open. */
+/**
+ * Picks how much time the 24/7 cron should give follow-ups on this tick.
+ * Avoids burning the 3-min throttle lock on a cramped slice unless follow-ups
+ * have gone stale (>= 10 min), keeping Phase A auto-sends moving under heavy load.
+ */
+export function computeFollowupCronBudgetMs(
+  remainingCronMs: number,
+  opts: { lastFollowupScanAt?: string | null; nowMs?: number } = {}
+): number {
+  if (remainingCronMs >= 18_000) {
+    return Math.min(24_000, remainingCronMs - 6_000);
+  }
+  const nowMs = opts.nowMs ?? Date.now();
+  const lastMs = opts.lastFollowupScanAt ? Date.parse(opts.lastFollowupScanAt) : NaN;
+  const isStale = !Number.isFinite(lastMs) || nowMs - lastMs >= FOLLOWUP_STALE_MS;
+  if (isStale && remainingCronMs >= 11_000) {
+    return Math.min(12_000, remainingCronMs - 3_000);
+  }
+  return 0;
+}
+
+/** At most one follow-up scan every 3 minutes, however many dashboards are open. */
 export async function runThrottledFollowupScan(
   supabase: SupabaseClient,
   opts: { timeBudgetMs?: number } = {}

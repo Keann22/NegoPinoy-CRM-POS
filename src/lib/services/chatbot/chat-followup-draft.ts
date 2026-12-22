@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { ChatFollowupReason, ChatFollowupStage } from '@/types/chat-followups.types';
+import type { ChatbotSettings } from '@/types';
 import type { TailoredFollowupProduct } from './chat-followup-recommender';
 import { retrieveChatbotContext, type RetrievedChatbotContext } from './chatbot-retrieval-service';
 import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
@@ -161,12 +162,15 @@ export async function writeFollowupDraft(
     contextLatestAt?: string | null;
     recommendedProduct?: TailoredFollowupProduct | null;
     preloadedContext?: RetrievedChatbotContext;
+    preloadedSettings?: ChatbotSettings;
     willAttachPhoto?: boolean;
     useAi?: boolean;
   }
 ): Promise<string> {
   const [{ settings }, context] = await Promise.all([
-    loadChatbotSettingsAndRules(supabase),
+    input.preloadedSettings
+      ? Promise.resolve({ settings: input.preloadedSettings })
+      : loadChatbotSettingsAndRules(supabase),
     input.preloadedContext
       ? Promise.resolve(input.preloadedContext)
       : retrieveChatbotContext(supabase, {

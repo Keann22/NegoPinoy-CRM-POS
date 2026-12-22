@@ -7,7 +7,10 @@ import { scanAndProcessPancakeComments } from '@/lib/services/chatbot/chatbot-co
 import { loadChatbotSettingsAndRules } from '@/lib/services/chatbot/chatbot-settings-service';
 import { syncRecentPancakeComments } from '@/lib/services/pancake/pancake-comment-sync-service';
 import { runThrottledHandoverWatchScan } from '@/lib/services/chatbot/handover-watch-service';
-import { runThrottledFollowupScan } from '@/lib/services/chatbot/chat-followup-service';
+import {
+  computeFollowupCronBudgetMs,
+  runThrottledFollowupScan,
+} from '@/lib/services/chatbot/chat-followup-service';
 import {
   computeMetaSyncBackstopPlan,
   runRealtimeChatbotTrigger,
@@ -168,16 +171,18 @@ export async function GET(req: Request) {
       });
       handoverWatchRan = Boolean(hw?.ran);
     }
-    if (deadlineMs - Date.now() > 10_000) {
-      const remainingMs = Math.min(12_000, deadlineMs - Date.now() - 4_000);
-      const fu = await runThrottledFollowupScan(supabase, { timeBudgetMs: remainingMs }).catch((err) => {
+    const followupBudgetMs = computeFollowupCronBudgetMs(deadlineMs - Date.now(), {
+      lastFollowupScanAt: settings.lastFollowupScanAt,
+    });
+    if (followupBudgetMs > 0) {
+      const fu = await runThrottledFollowupScan(supabase, { timeBudgetMs: followupBudgetMs }).catch((err) => {
         console.warn('[CronChatbotScan] follow-up scan failed:', err);
         return null;
       });
       followupRan = Boolean(fu?.ran);
     }
-    if (deadlineMs - Date.now() > 14_000) {
-      const copilotBudgetMs = Math.min(10_000, deadlineMs - Date.now() - 4_000);
+    if (deadlineMs - Date.now() >= 6_000) {
+      const copilotBudgetMs = Math.min(10_000, Math.max(3_000, deadlineMs - Date.now() - 2_000));
       copilotRan = await runThrottledAutoScan(supabase, { timeBudgetMs: copilotBudgetMs }).catch((err) => {
         console.warn('[CronChatbotScan] copilot scan failed:', err);
         return false;

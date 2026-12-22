@@ -130,6 +130,7 @@ export interface ChatbotSettings {
   humanPauseHours: number;
   maxDailyAiCalls: number;
   lastAutoScanAt: string | null;
+  lastFollowupScanAt?: string | null;
   preorderLeadTimeNote: string;
   storePolicyPrompt: string;
   personaName: string;

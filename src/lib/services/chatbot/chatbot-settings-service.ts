@@ -33,6 +33,7 @@ export function mapSettingsRow(r: Record<string, unknown>): ChatbotSettings {
     humanPauseHours: Number(r.human_pause_hours ?? 12),
     maxDailyAiCalls: Number(r.max_daily_ai_calls ?? 300),
     lastAutoScanAt: r.last_auto_scan_at ? String(r.last_auto_scan_at) : null,
+    lastFollowupScanAt: r.last_followup_scan_at ? String(r.last_followup_scan_at) : null,
     preorderLeadTimeNote: String(r.preorder_lead_time_note || 'Available po! Usually 2-3 days processing bago ma-ship.'),
     storePolicyPrompt: String(r.store_policy_prompt || ''),
     personaName: String(r.persona_name || 'Negosyanteng Pinoy'),

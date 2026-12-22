@@ -27,7 +27,14 @@ import {
   sharesProductFamily,
   type CandidateCatalogProduct,
 } from '@/lib/services/chatbot/chat-followup-recommender';
-import { computeFollowupPerformanceMetrics } from '@/lib/services/chatbot/chat-followup-service';
+import {
+  couldAnyStageBeDueNow,
+  extractLatestMetaAssigneeFromLogs,
+} from '@/lib/services/chatbot/chat-followup-prefilter';
+import {
+  computeFollowupCronBudgetMs,
+  computeFollowupPerformanceMetrics,
+} from '@/lib/services/chatbot/chat-followup-service';
 import type { ThreadLogRow } from '@/lib/services/chatbot/meta-thread-state';
 import type { MatchedProductContext } from '@/types';
 
@@ -749,6 +756,213 @@ const pht = (isoLocal: string) => new Date(`${isoLocal}+08:00`).getTime();
   );
   assert.ok(cronSrc.includes('Boolean(fu?.ran)'), 'Cron must report Boolean(fu?.ran)');
   assert.ok(cronSrc.includes('Boolean(hw?.ran)'), 'Cron must report Boolean(hw?.ran)');
+}
+
+// 12. Cron follow-up budget helper, cheap stage-due pre-filter, and log assignee extractor
+{
+  const nowMs = Date.parse('2026-12-22T02:00:00Z');
+  assert.equal(computeFollowupCronBudgetMs(35_000, { nowMs }), 24_000);
+  assert.equal(computeFollowupCronBudgetMs(20_000, { nowMs }), 14_000);
+  assert.equal(
+    computeFollowupCronBudgetMs(15_000, {
+      nowMs,
+      lastFollowupScanAt: new Date(nowMs - 2 * 60_000).toISOString(),
+    }),
+    0,
+    'Fresh scan should not burn throttle lock on cramped leftover slice'
+  );
+  assert.equal(
+    computeFollowupCronBudgetMs(15_000, {
+      nowMs,
+      lastFollowupScanAt: new Date(nowMs - 12 * 60_000).toISOString(),
+    }),
+    12_000,
+    'Stale scan (>=10m) should use modest slice to avoid starvation'
+  );
+  assert.equal(
+    computeFollowupCronBudgetMs(10_000, {
+      nowMs,
+      lastFollowupScanAt: new Date(nowMs - 20 * 60_000).toISOString(),
+    }),
+    0,
+    'Less than 11s left should return 0 even when stale'
+  );
+
+  // couldAnyStageBeDueNow
+  const baseRow = { id: 'r1', customer_psid: 'p1', customer_last_at: new Date(nowMs - 15 * 3600_000).toISOString() };
+  assert.equal(couldAnyStageBeDueNow([], nowMs - 3 * 3600_000, true, nowMs), true);
+  assert.equal(
+    couldAnyStageBeDueNow(
+      [{ ...baseRow, stage: 1, status: 'sent', due_at: new Date(nowMs - 2 * 3600_000).toISOString(), sent_at: new Date(nowMs - 1 * 3600_000).toISOString() }],
+      nowMs - 15 * 3600_000,
+      true,
+      nowMs
+    ),
+    false,
+    'Stage 1 sent 1h ago cannot be due for Stage 2 yet'
+  );
+  assert.equal(
+    couldAnyStageBeDueNow(
+      [{ ...baseRow, stage: 1, status: 'sent', due_at: new Date(nowMs - 6 * 3600_000).toISOString(), sent_at: new Date(nowMs - 5 * 3600_000).toISOString() }],
+      nowMs - 11 * 3600_000,
+      true,
+      nowMs
+    ),
+    true,
+    'Stage 1 sent 5h ago with customer msg 11h ago can be due for Stage 2'
+  );
+  assert.equal(
+    couldAnyStageBeDueNow(
+      [
+        { ...baseRow, stage: 1, status: 'sent', due_at: new Date(nowMs - 14 * 3600_000).toISOString(), sent_at: new Date(nowMs - 14 * 3600_000).toISOString() },
+        { ...baseRow, id: 'r2', stage: 2, status: 'sent', due_at: new Date(nowMs - 3 * 3600_000).toISOString(), sent_at: new Date(nowMs - 3 * 3600_000).toISOString() },
+      ],
+      nowMs - 22 * 3600_000,
+      true,
+      nowMs
+    ),
+    false,
+    'Stage 2 sent 3h ago cannot be due for Stage 3 yet'
+  );
+  assert.equal(
+    couldAnyStageBeDueNow(
+      [
+        { ...baseRow, stage: 1, status: 'sent', due_at: new Date(nowMs - 14 * 3600_000).toISOString(), sent_at: new Date(nowMs - 14 * 3600_000).toISOString() },
+        { ...baseRow, id: 'r2', stage: 2, status: 'sent', due_at: new Date(nowMs - 7 * 3600_000).toISOString(), sent_at: new Date(nowMs - 7 * 3600_000).toISOString() },
+      ],
+      nowMs - 22 * 3600_000,
+      true,
+      nowMs
+    ),
+    true,
+    'Stage 2 sent 7h ago with customer msg 22h ago can be due for Stage 3 when enabled'
+  );
+  assert.equal(
+    couldAnyStageBeDueNow(
+      [
+        { ...baseRow, stage: 1, status: 'sent', due_at: new Date(nowMs - 14 * 3600_000).toISOString(), sent_at: new Date(nowMs - 14 * 3600_000).toISOString() },
+        { ...baseRow, id: 'r2', stage: 2, status: 'sent', due_at: new Date(nowMs - 7 * 3600_000).toISOString(), sent_at: new Date(nowMs - 7 * 3600_000).toISOString() },
+      ],
+      nowMs - 22 * 3600_000,
+      false,
+      nowMs
+    ),
+    false,
+    'Stage 2 sent 7h ago cannot be due for Stage 3 when stage3Enabled is false'
+  );
+  assert.equal(
+    couldAnyStageBeDueNow(
+      [{ ...baseRow, stage: 1, status: 'replied', due_at: new Date(nowMs - 6 * 3600_000).toISOString(), sent_at: null }],
+      nowMs - 15 * 3600_000,
+      true,
+      nowMs
+    ),
+    false,
+    'Closed series (replied) must return false'
+  );
+  assert.equal(
+    couldAnyStageBeDueNow(
+      [{ ...baseRow, stage: 1, status: 'skipped', due_at: new Date(nowMs - 6 * 3600_000).toISOString(), sent_at: null }],
+      nowMs - 15 * 3600_000,
+      true,
+      nowMs
+    ),
+    false,
+    'Closed series (skipped) must return false'
+  );
+
+  // extractLatestMetaAssigneeFromLogs
+  assert.equal(
+    extractLatestMetaAssigneeFromLogs([
+      { sender_type: 'agent', message_text: 'This chat was assigned to Jessa Dalangin - Vergara through an automation.', created_at: '2026-12-22T00:00:00Z' },
+      { sender_type: 'customer', message_text: 'Magkano po?', created_at: '2026-12-22T00:01:00Z' },
+      { sender_type: 'agent', message_text: 'Keneth assigned this conversation to Czarina Suyat.', created_at: '2026-12-22T00:02:00Z' },
+    ]),
+    'Czarina Suyat'
+  );
+  assert.equal(
+    extractLatestMetaAssigneeFromLogs([
+      { sender_type: 'customer', message_text: 'Hello', created_at: '2026-12-22T00:01:00Z' },
+    ]),
+    null
+  );
+
+  // 8:30 PM PHT pull-forward regression checks (Stage 2 & Stage 3) + impossible Stage 3
+  const noonPht = pht('2026-12-22T12:00:00');
+  const s1At2pm = new Date(pht('2026-12-22T14:00:00')).toISOString();
+  const s1Row = { id: 'pf-s1', customer_psid: 'p2', customer_last_at: new Date(noonPht).toISOString(), stage: 1 as const, status: 'sent', due_at: s1At2pm, sent_at: s1At2pm };
+  assert.equal(
+    couldAnyStageBeDueNow([s1Row], noonPht, true, pht('2026-12-22T20:25:00')),
+    false,
+    'Midday lead Stage 2 pulled to 8:30 PM PHT must not be due at 8:25 PM PHT'
+  );
+  assert.equal(
+    couldAnyStageBeDueNow([s1Row], noonPht, true, pht('2026-12-22T20:35:00')),
+    true,
+    'Midday lead Stage 2 pulled to 8:30 PM PHT must be due at 8:35 PM PHT'
+  );
+
+  const twoAmPht = pht('2026-12-22T02:00:00');
+  const s1At8am = new Date(pht('2026-12-22T08:00:00')).toISOString();
+  const s2At12pm = new Date(pht('2026-12-22T12:00:00')).toISOString();
+  const s3Rows = [
+    { id: 'pf-a1', customer_psid: 'p3', customer_last_at: new Date(twoAmPht).toISOString(), stage: 1 as const, status: 'sent', due_at: s1At8am, sent_at: s1At8am },
+    { id: 'pf-a2', customer_psid: 'p3', customer_last_at: new Date(twoAmPht).toISOString(), stage: 2 as const, status: 'sent', due_at: s2At12pm, sent_at: s2At12pm },
+  ];
+  assert.equal(
+    couldAnyStageBeDueNow(s3Rows, twoAmPht, true, pht('2026-12-22T20:25:00')),
+    false,
+    'Overnight lead Stage 3 pulled to 8:30 PM PHT must not be due at 8:25 PM PHT'
+  );
+  assert.equal(
+    couldAnyStageBeDueNow(s3Rows, twoAmPht, true, pht('2026-12-22T20:35:00')),
+    true,
+    'Overnight lead Stage 3 pulled to 8:30 PM PHT must be due at 8:35 PM PHT'
+  );
+
+  const lateS2Iso = new Date(noonPht + 19 * 3600_000).toISOString();
+  assert.equal(
+    couldAnyStageBeDueNow(
+      [
+        { ...s1Row, stage: 1 },
+        { ...s1Row, id: 'pf-s2-late', stage: 2, due_at: lateS2Iso, sent_at: lateS2Iso },
+      ],
+      noonPht,
+      true,
+      noonPht + 22 * 3600_000
+    ),
+    false,
+    'Stage 3 that cannot fit before 24h close must return false'
+  );
+
+  // Source-level assertions for build-audit fixes
+  const cleanupSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/lib/services/chatbot/chat-followup-cleanup.ts'),
+    'utf8'
+  );
+  assert.ok(
+    cleanupSrc.includes(".gt('window_closes_at', sendableCutoffIso)"),
+    'Recovery update must stay disjoint from expired update'
+  );
+  const scanSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/lib/services/chatbot/chat-followup-scan.ts'),
+    'utf8'
+  );
+  assert.ok(
+    scanSrc.indexOf('if (isNightNow() && !opts.dryRun)') < scanSrc.indexOf('chat_followup_candidates'),
+    'Quiet-hours check must run before chat_followup_candidates RPC'
+  );
+  const prefilterSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/lib/services/chatbot/chat-followup-prefilter.ts'),
+    'utf8'
+  );
+  assert.ok(prefilterSrc.includes('existingResults.find'), 'Prefilter must check existingResults errors');
+  assert.ok(prefilterSrc.includes('customersChecked'), 'Prefilter must expose customersChecked');
+  const cronSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/app/api/cron/chatbot-scan/route.ts'),
+    'utf8'
+  );
+  assert.ok(cronSrc.includes('deadlineMs - Date.now() >= 6_000'), 'Copilot gate must align with 6s reserve');
 }
 
 console.log('ALL_CHAT_FOLLOWUP_OPTION_A_TESTS_PASSED');

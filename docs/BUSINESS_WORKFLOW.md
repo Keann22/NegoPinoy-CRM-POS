@@ -1781,7 +1781,7 @@ How it works (built 2026-12-01):
   mister" -> a 2-3 line summary to show at home + one easy step; ready -> ask only for the missing
   details. A plain "thanks po" after being helped still gets just a warm goodbye.
 - **Follow-up pop-up** ("Follow up before the chat window closes"): open dashboards run a scan at
-  most every 5 minutes (`chat_followups`, `chat-followup-scan.ts`). A chat qualifies when our page
+  most every 3 minutes (`chat_followups`, `chat-followup-scan.ts`). A chat qualifies when our page
   (sales or Meta's AI) replied last, the customer's last message is 3-24 h old, and the customer
   asked about price/size/terms or said they're deciding. Skipped (saved once as "skipped"):
   complaints, customers already ordering or ordered (sent phone/address, ask about delivery, or our
