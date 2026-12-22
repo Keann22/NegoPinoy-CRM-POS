@@ -58,10 +58,10 @@ function runInitScript(options: {
 assert.equal(parseThemeMode('dark'), 'dark');
 assert.equal(parseThemeMode('light'), 'light');
 assert.equal(parseThemeMode('system'), 'system');
-assert.equal(parseThemeMode(null), 'dark');
-assert.equal(parseThemeMode(undefined), 'dark');
-assert.equal(parseThemeMode('midnight'), 'dark');
-assert.equal(parseThemeMode(123), 'dark');
+assert.equal(parseThemeMode(null), 'light');
+assert.equal(parseThemeMode(undefined), 'light');
+assert.equal(parseThemeMode('midnight'), 'light');
+assert.equal(parseThemeMode(123), 'light');
 
 // resolveTheme
 assert.equal(resolveTheme('light', false), 'light');
@@ -89,12 +89,16 @@ assert.deepEqual(runInitScript({ storedValue: 'system', systemPrefersDark: false
   colorScheme: 'light',
 });
 assert.deepEqual(runInitScript({ storedValue: null, systemPrefersDark: false }), {
-  isDark: true,
-  colorScheme: 'dark',
+  isDark: false,
+  colorScheme: 'light',
+});
+assert.deepEqual(runInitScript({ storedValue: null, systemPrefersDark: true }), {
+  isDark: false,
+  colorScheme: 'light',
 });
 assert.deepEqual(runInitScript({ storedValue: 'invalid', systemPrefersDark: false }), {
-  isDark: true,
-  colorScheme: 'dark',
+  isDark: false,
+  colorScheme: 'light',
 });
 assert.deepEqual(runInitScript({ throwOnStorage: true, systemPrefersDark: true }), {
   isDark: false,
