@@ -2,6 +2,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
+  DEFAULT_THEME,
   THEME_STORAGE_KEY,
   parseThemeMode,
   resolveTheme,
@@ -33,16 +34,16 @@ function applyResolvedTheme(resolved: ResolvedTheme) {
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setThemeState] = useState<ThemeMode>('light');
-  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>('light');
+  const [theme, setThemeState] = useState<ThemeMode>(DEFAULT_THEME);
+  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>('dark');
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
-    let initial: ThemeMode = 'light';
+    let initial: ThemeMode = DEFAULT_THEME;
     try {
       initial = parseThemeMode(window.localStorage.getItem(THEME_STORAGE_KEY));
     } catch {
-      initial = 'light';
+      initial = DEFAULT_THEME;
     }
     const nextResolved = resolveTheme(initial, getSystemPrefersDark());
     setThemeState(initial);
