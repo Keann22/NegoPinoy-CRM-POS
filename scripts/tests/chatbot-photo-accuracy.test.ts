@@ -473,6 +473,54 @@ function run() {
   assert.equal(isTrivialBurst([{ text: '[Sent a photo]', imageUrl: stickerUrl }]), true);
   assert.equal(isTrivialBurst([{ text: '[Sent a photo]', imageUrl: 'https://fbcdn.example.com/real.jpg' }]), false);
 
+  // 10. Happy parcel-received photos bypass unverified-photo escalation when draft has no price
+  const gHappyReceived = applyUnverifiedPhotoGuard({
+    hasImage: true,
+    customerImageLoaded: true,
+    latestCustomerText: '[Sent a photo] Thank you po received order ☺️☺️ [Sent a photo] Thank you po I love it',
+    matchedProducts: [],
+    photoMatchVerified: false,
+    copilotHandoffIntent: 'none',
+    shouldEscalate: false,
+    escalationReason: null,
+    confidence: 0.92,
+    draftReply: 'Maraming salamat po sa tiwala! Enjoy po sa order ninyo! 😊',
+  });
+  assert.equal(gHappyReceived.guarded, false);
+  assert.equal(gHappyReceived.shouldEscalate, false);
+
+  const gHappyWithPrice = applyUnverifiedPhotoGuard({
+    hasImage: true,
+    customerImageLoaded: true,
+    latestCustomerText: '[Sent a photo] Thank you po received order ☺️☺️ [Sent a photo] Thank you po I love it',
+    matchedProducts: [makeProduct({ effectivePrice: 570 })],
+    photoMatchVerified: false,
+    copilotHandoffIntent: 'none',
+    shouldEscalate: false,
+    escalationReason: null,
+    confidence: 0.92,
+    draftReply: 'Maraming salamat po! Ang wok po ay ₱570.',
+  });
+  assert.equal(gHappyWithPrice.guarded, true);
+  assert.equal(gHappyWithPrice.shouldEscalate, true);
+
+  for (const complaintText of ['Dlawa ang upi', 'wala naman po itong takip']) {
+    const gComplaint = applyUnverifiedPhotoGuard({
+      hasImage: true,
+      customerImageLoaded: true,
+      latestCustomerText: `[Sent a photo] ${complaintText}`,
+      matchedProducts: [],
+      photoMatchVerified: false,
+      copilotHandoffIntent: 'none',
+      shouldEscalate: false,
+      escalationReason: null,
+      confidence: 0.9,
+      draftReply: 'Pasensya na po, iche-check po ng team namin.',
+    });
+    assert.equal(gComplaint.guarded, true, `complaint must stay guarded: "${complaintText}"`);
+    assert.equal(gComplaint.shouldEscalate, true, `complaint must stay escalated: "${complaintText}"`);
+  }
+
   console.log('CHATBOT_PHOTO_ACCURACY_TESTS_PASSED');
 }
 

@@ -1,5 +1,6 @@
 import type { CopilotHandoffIntent, MatchedProductContext } from '@/types';
 import { isIndexableImageUrl } from '@/lib/services/product-image-embedding-service';
+import { isHappyOrderReceivedCaption } from './chatbot-closing-classifier';
 import { extractSearchKeywords, isPaymentReceiptCaption, namesAProduct } from './chatbot-product-ranking';
 
 export const VISUAL_MATCH_MIN_SIMILARITY = 0.72;
@@ -161,6 +162,21 @@ export function applyUnverifiedPhotoGuard(input: PhotoGuardInput): PhotoGuardRes
     !input.hasImage ||
     isPaymentReceiptCaption(input.latestCustomerText) ||
     input.copilotHandoffIntent === 'payment_proof'
+  ) {
+    return {
+      shouldEscalate: input.shouldEscalate,
+      escalationReason: input.escalationReason,
+      confidence: input.confidence,
+      draftReply: input.draftReply,
+      guarded: false,
+      draftReplaced: false,
+    };
+  }
+
+  if (
+    !input.shouldEscalate &&
+    !PRICE_QUOTE_RE.test(input.draftReply) &&
+    isHappyOrderReceivedCaption(input.latestCustomerText)
   ) {
     return {
       shouldEscalate: input.shouldEscalate,
