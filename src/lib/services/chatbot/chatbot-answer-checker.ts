@@ -194,6 +194,8 @@ export async function checkChatbotAnswer(input: {
   mode: AnswerCheckerMode;
   dailyCap: number;
   skipFixedText?: boolean;
+  /** Skip Layer 2 Gemini call while still running Layer 1 deterministic rules. */
+  skipAiCall?: boolean;
   skipDailyCapCheck?: boolean;
   todayAiCallsUsed?: number;
   draftReply: string;
@@ -242,6 +244,19 @@ export async function checkChatbotAnswer(input: {
   }
 
   if (!hasCheckableFacts(input.draftReply, input.matchedProducts)) {
+    return {
+      answerCheck: {
+        verdict: ruleProblems.length > 0 ? 'fix' : 'ok',
+        problems: ruleProblems,
+        source: 'rules_only',
+        tokensIn: null,
+        tokensOut: null,
+      },
+      checkerBlocked: false,
+    };
+  }
+
+  if (input.skipAiCall) {
     return {
       answerCheck: {
         verdict: ruleProblems.length > 0 ? 'fix' : 'ok',

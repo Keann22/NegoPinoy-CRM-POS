@@ -17,7 +17,18 @@ import {
   isNudgeAboutPending,
 } from './chatbot-pending-handoff';
 import { prepareThreadWithLiveSync, type ThreadLogWithCustomerName } from './chatbot-live-sync';
+import { loadOrderedCandidatePsids } from './chatbot-candidate-queue';
 import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
+import {
+  buildCheckerContextHints,
+  buildFastRoutePaymentGeneratedReply,
+  isFastRoutePaymentReceiptBurst,
+  loadFastRouteCustomerContext,
+  pairShadowStaffReply,
+  shouldSkipAiAnswerChecker,
+  skipPureCourtesyClosingIfNeeded,
+  upsertChatbotSessionAfterBurst,
+} from './chatbot-burst-shortcuts';
 import {
   botMayAnswerThread,
   classifyEscalationKind,
@@ -71,29 +82,15 @@ export async function scanTransferredInquiries(
   const quietSec = opts.quietSeconds ?? settings.quietWindowSeconds;
   const maxThreads = opts.maxThreads ?? 8;
 
-  let candidatePsids: string[] = [];
-  if (opts.targetPsid) {
-    candidatePsids = [opts.targetPsid];
-  } else {
-    const { data: unproc, error } = await supabase
-      .from('conversation_logs')
-      .select('customer_psid')
-      .is('chatbot_processed_at', null)
-      .gte('created_at', lookbackIso)
-      .order('created_at', { ascending: false })
-      .limit(1000);
-    if (error) throw error;
-    candidatePsids = Array.from(new Set((unproc || []).map((r) => String(r.customer_psid)))).slice(
-      0,
-      opts.maxCandidates ?? maxThreads * 3
-    );
-    if (opts.prioritizePsid) {
-      candidatePsids = [
-        opts.prioritizePsid,
-        ...candidatePsids.filter((p) => p !== opts.prioritizePsid),
-      ].slice(0, opts.maxCandidates ?? maxThreads * 3);
-    }
-  }
+  const maxCandidates = opts.maxCandidates ?? maxThreads * 3;
+  const candidatePsids = opts.targetPsid
+    ? [opts.targetPsid]
+    : await loadOrderedCandidatePsids(supabase, {
+        lookbackIso,
+        maxCandidates,
+        prioritizePsid: opts.prioritizePsid,
+        bypassPause: opts.bypassPause,
+      });
 
   const { count: todayCount } = await supabase
     .from('chatbot_replies')
@@ -154,23 +151,12 @@ export async function scanTransferredInquiries(
     });
 
     // Shadow Mode pairing: if a human replied after our latest un-paired draft, record actual_staff_reply.
-    if (cls.latestHumanReply && cls.latestHumanReplyAt) {
-      const { data: unpaired } = await supabase
-        .from('chatbot_replies')
-        .select('id, created_at')
-        .eq('psid', psid)
-        .is('actual_staff_reply', null)
-        .lt('created_at', cls.latestHumanReplyAt)
-        .order('created_at', { ascending: false })
-        .limit(1);
-      if (unpaired?.[0]) {
-        await supabase
-          .from('chatbot_replies')
-          .update({ actual_staff_reply: cls.latestHumanReply, actual_staff_reply_at: cls.latestHumanReplyAt })
-          .eq('id', unpaired[0].id);
-        shadowPaired++;
-      }
-    }
+    shadowPaired += await pairShadowStaffReply(
+      supabase,
+      psid,
+      cls.latestHumanReply,
+      cls.latestHumanReplyAt
+    );
 
     const existingPausedReason = typeof existingSess?.paused_reason === 'string' ? existingSess.paused_reason : null;
     const isManualPaused = isExplicitSessionPause({
@@ -254,150 +240,167 @@ export async function scanTransferredInquiries(
 
     const latestCustomerText = customerLines.map((l) => l.message_text).filter(Boolean).join('\n');
     const attachmentUrl = pickRecentCustomerImageUrl(logsChron, customerLines);
+    const prevNeeds = (existingSess?.buyer_needs_json as BuyerNeedsMemory) || {};
+    const prevDraft = (existingSess?.order_draft_json as ChatbotSession['orderDraft']) ?? null;
 
-    const transcriptText = earlierTranscriptText(cls.cleanTranscript, customerLines[0]?.created_at ?? null);
+    // #4: Skip Chatbot LLM + Copilot on pure thank-you / sticker / emoji-only closings.
+    if (
+      await skipPureCourtesyClosingIfNeeded(supabase, {
+        targetPsid: opts.targetPsid,
+        unprocIds,
+        customerLines,
+        attachmentUrl,
+        cleanTranscript: cls.cleanTranscript,
+        hasActiveOrderDraft: Boolean(prevDraft && prevDraft.items?.length > 0),
+        hasActivePendingHandoff: Boolean(activePending),
+        markProcessedFn: markLogsProcessed,
+      })
+    ) {
+      continue;
+    }
+
+    const fastRoutePayment = isFastRoutePaymentReceiptBurst({
+      latestCustomerText,
+      attachmentUrl,
+      transferReason: cls.transferReason,
+    });
 
     scannedThreads++;
-    remainingBudget--;
+    if (!fastRoutePayment) remainingBudget--;
 
     try {
-      const openShopOrder = await findOpenShopOrderForThread(supabase, psid, latestCustomerText);
-      const pendingShopOrderSummary = openShopOrder ? formatPendingShopOrderContext(openShopOrder) : null;
+      let ctx: Awaited<ReturnType<typeof retrieveChatbotContext>>;
+      let generated: Awaited<ReturnType<typeof generateChatbotReply>>;
+      let outboundPhotos: ReturnType<typeof resolveOutboundProductPhotos> = [];
 
-      const searchCtx = chatContextForSearchWithMeta(cls.cleanTranscript, latestCustomerText, {
-        referenceAt: customerLines[customerLines.length - 1]?.created_at ?? null,
-      });
-      const ctx = await retrieveChatbotContext(supabase, {
-        psid,
-        searchText: latestCustomerText,
-        attachmentUrl,
-        contextText: searchCtx.text,
-        contextLatestAt: searchCtx.latestAt,
-      });
-      const prevNeeds = (existingSess?.buyer_needs_json as BuyerNeedsMemory) || {};
-      const prevDraft = (existingSess?.order_draft_json as ChatbotSession['orderDraft']) ?? null;
+      if (fastRoutePayment) {
+        // #1: Fast-route obvious payment receipt photos straight to AI Copilot.
+        ctx = await loadFastRouteCustomerContext(
+          supabase,
+          psid,
+          existingSess?.customer_id ? String(existingSess.customer_id) : null
+        );
+        generated = buildFastRoutePaymentGeneratedReply({ prevNeeds, prevDraft });
+      } else {
+        const transcriptText = earlierTranscriptText(cls.cleanTranscript, customerLines[0]?.created_at ?? null);
+        const openShopOrder = await findOpenShopOrderForThread(supabase, psid, latestCustomerText);
+        const pendingShopOrderSummary = openShopOrder ? formatPendingShopOrderContext(openShopOrder) : null;
 
-      const generated = await generateChatbotReply({
-        settings,
-        enabledTopics,
-        context: ctx,
-        prevBuyerNeeds: prevNeeds,
-        prevOrderDraft: prevDraft,
-        transferReason: cls.transferReason,
-        transcriptText,
-        latestCustomerText,
-        attachmentUrl,
-        pendingShopOrderSummary,
-        pendingHandoff: activePending,
-      });
-      const preEscalationKind = classifyEscalationKind({
-        escalationReason: generated.escalationReason,
-        transferReason: cls.transferReason,
-        copilotHandoffIntent: generated.copilotHandoff.intent,
-        customerText: latestCustomerText,
-        hasImage: Boolean(attachmentUrl),
-      });
-      const initialPhotos = resolveOutboundProductPhotos({
-        requestedProductIds: generated.sendPhotoProductIds,
-        matchedProducts: ctx.matchedProducts,
-        latestCustomerText,
-        customerQuestions: generated.customerQuestions,
-        hasOverdueLayaway: ctx.customer?.hasOverdueLayaway,
-        shouldEscalate: generated.shouldEscalate,
-        allowWithSoftEscalation: true,
-      });
-      const isPendingNudge =
-        preEscalationKind !== 'hard' &&
-        Boolean(activePending) &&
-        isNudgeAboutPending({
-          aboutPending: generated.aboutPending,
-          latestCustomerText,
-          pending: activePending,
-          hasImage: Boolean(attachmentUrl),
-          hasOutboundPhotos: initialPhotos.length > 0,
+        const searchCtx = chatContextForSearchWithMeta(cls.cleanTranscript, latestCustomerText, {
+          referenceAt: customerLines[customerLines.length - 1]?.created_at ?? null,
+        });
+        ctx = await retrieveChatbotContext(supabase, {
+          psid,
+          searchText: latestCustomerText,
+          attachmentUrl,
+          contextText: searchCtx.text,
+          contextLatestAt: searchCtx.latestAt,
         });
 
-      const checkerThreadLines = earlierTranscriptText(
-        cls.cleanTranscript,
-        customerLines[0]?.created_at ?? null,
-        { maxLines: 10, maxChars: 1800 }
-      );
-      const adReferralText = [
-        ctx.adReferral?.adTitle ? `Ad: ${ctx.adReferral.adTitle}` : null,
-        ctx.adReferral?.postCaption ? ctx.adReferral.postCaption.slice(0, 120) : null,
-        ctx.recentPostComment?.commentText ? `Comment: ${ctx.recentPostComment.commentText.slice(0, 120)}` : null,
-      ]
-        .filter(Boolean)
-        .join(' | ');
-      const buyerNeedsSummary = Object.entries(generated.buyerNeeds || prevNeeds || {})
-        .filter(([k, v]) => k !== 'lifeNotes' && k !== 'notes' && Boolean(v))
-        .map(([k, v]) => `${k}=${String(v)}`)
-        .join(', ');
+        generated = await generateChatbotReply({
+          settings, enabledTopics, context: ctx, prevBuyerNeeds: prevNeeds, prevOrderDraft: prevDraft,
+          transferReason: cls.transferReason, transcriptText, latestCustomerText, attachmentUrl,
+          pendingShopOrderSummary, pendingHandoff: activePending,
+        });
+        const preEscalationKind = classifyEscalationKind({
+          escalationReason: generated.escalationReason, transferReason: cls.transferReason,
+          copilotHandoffIntent: generated.copilotHandoff.intent, customerText: latestCustomerText,
+          hasImage: Boolean(attachmentUrl),
+        });
+        const initialPhotos = resolveOutboundProductPhotos({
+          requestedProductIds: generated.sendPhotoProductIds, matchedProducts: ctx.matchedProducts,
+          latestCustomerText, customerQuestions: generated.customerQuestions,
+          hasOverdueLayaway: ctx.customer?.hasOverdueLayaway, shouldEscalate: generated.shouldEscalate,
+          allowWithSoftEscalation: true,
+        });
+        const isPendingNudge =
+          preEscalationKind !== 'hard' &&
+          Boolean(activePending) &&
+          isNudgeAboutPending({
+            aboutPending: generated.aboutPending, latestCustomerText, pending: activePending,
+            hasImage: Boolean(attachmentUrl), hasOutboundPhotos: initialPhotos.length > 0,
+          });
 
-      const checkRes = await checkChatbotAnswer({
-        supabase,
-        mode: settings.answerCheckerMode,
-        dailyCap: settings.answerCheckerDailyCap,
-        skipFixedText: generated.aiFailed || generated.photoDraftReplaced || isPendingNudge,
-        todayAiCallsUsed: todayCheckerAiCalls,
-        draftReply: generated.draftReply,
-        latestCustomerText,
-        recentThreadLines: checkerThreadLines,
-        matchedProducts: ctx.matchedProducts,
-        matchedFaqs: ctx.matchedFaqs,
-        recommendedPicks: generated.recommendedPicks,
-        customer: ctx.customer,
-        customerQuestions: generated.customerQuestions,
-        pendingShopOrderSummary,
-        adReferralText: adReferralText || null,
-        buyerNeedsSummary: buyerNeedsSummary || null,
-        customerSentImage: Boolean(attachmentUrl),
-        preorderLeadTimeNote: settings.preorderLeadTimeNote,
-        outboundPhotos: initialPhotos,
-      });
-      if (checkRes.answerCheck.source === 'rules+ai' || checkRes.answerCheck.source === 'ai_error') {
-        todayCheckerAiCalls++;
+        const checkerThreadLines = earlierTranscriptText(
+          cls.cleanTranscript,
+          customerLines[0]?.created_at ?? null,
+          { maxLines: 10, maxChars: 1800 }
+        );
+        const { adReferralText, buyerNeedsSummary } = buildCheckerContextHints(
+          ctx,
+          generated.buyerNeeds,
+          prevNeeds
+        );
+        const topicRule = ruleMap.get(generated.topic);
+        const checkerGate = shouldSkipAiAnswerChecker({
+          preEscalationKind,
+          ruleMode: topicRule?.mode ?? 'draft_only',
+          confidence: generated.confidence,
+          ruleMinConfidence: topicRule?.minConfidence ?? 0.85,
+          aiFailed: generated.aiFailed,
+          photoDraftReplaced: generated.photoDraftReplaced,
+          isPendingNudge,
+        });
+
+        const checkRes = await checkChatbotAnswer({
+          supabase,
+          mode: settings.answerCheckerMode,
+          dailyCap: settings.answerCheckerDailyCap,
+          skipFixedText: checkerGate.skipAll,
+          skipAiCall: checkerGate.skipAiOnly,
+          todayAiCallsUsed: todayCheckerAiCalls,
+          draftReply: generated.draftReply,
+          latestCustomerText,
+          recentThreadLines: checkerThreadLines,
+          matchedProducts: ctx.matchedProducts,
+          matchedFaqs: ctx.matchedFaqs,
+          recommendedPicks: generated.recommendedPicks,
+          customer: ctx.customer,
+          customerQuestions: generated.customerQuestions,
+          pendingShopOrderSummary,
+          adReferralText,
+          buyerNeedsSummary,
+          customerSentImage: Boolean(attachmentUrl),
+          preorderLeadTimeNote: settings.preorderLeadTimeNote,
+          outboundPhotos: initialPhotos,
+        });
+        if (checkRes.answerCheck.source === 'rules+ai' || checkRes.answerCheck.source === 'ai_error') {
+          todayCheckerAiCalls++;
+        }
+        generated.answerCheck = checkRes.answerCheck;
+        generated.checkerBlocked = checkRes.checkerBlocked && settings.autoSendEnabled;
+        outboundPhotos = generated.checkerBlocked ? [] : initialPhotos;
+
+        generated.draftReply = maybeAppendSignedShopLink(generated.draftReply, {
+          settings,
+          attachShopProductId: generated.attachShopProductId,
+          matchedProducts: ctx.matchedProducts,
+          psid,
+          customerId: ctx.customer?.id ?? null,
+          hasOverdueInstallment: ctx.customer?.hasOverdueLayaway,
+          shouldEscalate: generated.shouldEscalate || generated.checkerBlocked,
+        });
       }
-      generated.answerCheck = checkRes.answerCheck;
-      generated.checkerBlocked = checkRes.checkerBlocked && settings.autoSendEnabled;
-      const outboundPhotos = generated.checkerBlocked ? [] : initialPhotos;
-
-      generated.draftReply = maybeAppendSignedShopLink(generated.draftReply, {
-        settings,
-        attachShopProductId: generated.attachShopProductId,
-        matchedProducts: ctx.matchedProducts,
-        psid,
-        customerId: ctx.customer?.id ?? null,
-        hasOverdueInstallment: ctx.customer?.hasOverdueLayaway,
-        shouldEscalate: generated.shouldEscalate || generated.checkerBlocked,
-      });
 
       const clearExpiredPause =
         !isManualPaused &&
         (isAutoHumanReplyPauseReason(existingPausedReason) ||
           isAgentKeepsReason(existingPausedReason) ||
           isBotEscalationPauseReason(existingPausedReason));
-      const nowIso = new Date().toISOString();
-      await supabase.from('chatbot_sessions').upsert({
-        psid,
-        customer_id: ctx.customer?.id ?? null,
-        meta_thread_state: cls.state,
-        last_transfer_at: cls.transferAt,
-        last_transfer_reason: cls.transferReason,
-        assigned_agent_name: cls.assignedAgentName,
-        buyer_needs_json: generated.buyerNeeds,
-        order_draft_json: generated.orderDraft,
-        ...(pendingCleared ? { pending_handoff_json: null } : {}),
-        ...(clearExpiredPause ? { paused_until: null, paused_reason: null } : {}),
-        last_customer_msg_at: cls.latestCustomerMessageAt,
-        last_bot_draft_at: nowIso,
-        updated_at: nowIso,
+      await upsertChatbotSessionAfterBurst(supabase, {
+        psid, customerId: ctx.customer?.id ?? null, metaThreadState: cls.state,
+        lastTransferAt: cls.transferAt, lastTransferReason: cls.transferReason,
+        assignedAgentName: cls.assignedAgentName, buyerNeeds: generated.buyerNeeds,
+        orderDraft: generated.orderDraft, pendingCleared, clearExpiredPause,
+        lastCustomerMsgAt: cls.latestCustomerMessageAt,
       });
 
-      await enrichEmptyCustomerFields(supabase, ctx.customer?.id ?? null, generated.buyerNeeds);
-      await persistChatbotLifeNotes(supabase, ctx.customer?.id ?? null, generated.detectedLifeNotes).catch(
-        (lifeErr) => console.warn('[ChatbotLifeNotes] skipped:', lifeErr)
-      );
+      if (!fastRoutePayment) {
+        await enrichEmptyCustomerFields(supabase, ctx.customer?.id ?? null, generated.buyerNeeds);
+        await persistChatbotLifeNotes(supabase, ctx.customer?.id ?? null, generated.detectedLifeNotes).catch(
+          (lifeErr) => console.warn('[ChatbotLifeNotes] skipped:', lifeErr)
+        );
+      }
 
       const custName =
         ctx.customer?.fullName ||
