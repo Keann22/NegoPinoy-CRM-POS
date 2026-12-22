@@ -72,7 +72,7 @@ export async function generateCancelSalvageReply(
     } else {
       const apiKey = process.env.GEMINI_API_KEY;
       if (!apiKey) return fallback;
-      const model = process.env.GEMINI_LITE_MODEL?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash-lite';
+      const model = process.env.GEMINI_LITE_MODEL?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-3.1-flash-lite';
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 12_000);
       try {

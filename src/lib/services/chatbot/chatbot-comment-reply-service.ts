@@ -60,7 +60,7 @@ async function callCommentAiJson(promptText: string, postImageUrl: string | null
   }
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) throw new Error('GEMINI_API_KEY is not configured.');
-  const model = process.env.GEMINI_LITE_MODEL?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash-lite';
+  const model = process.env.GEMINI_LITE_MODEL?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-3.1-flash-lite';
   const parts: Array<Record<string, unknown>> = [{ text: promptText }];
   if (inlineImg) {
     parts.push({ text: '--- POST PHOTO ---' });
