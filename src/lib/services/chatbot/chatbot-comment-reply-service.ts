@@ -25,7 +25,7 @@ import { searchVerifiedFaqs } from './chatbot-knowledge-service';
 import { loadInlineImageFromUrl } from './chatbot-photo-guard';
 import { toMessengerText } from './chatbot-reply-engine';
 import { buildAdSearchQuery, buildAdTextOnlyQuery } from './chatbot-ad-referral-service';
-import { namesAProduct } from './chatbot-product-ranking';
+import { extractSearchKeywords, namesAProduct } from './chatbot-product-ranking';
 import { loadProductAliases } from './chatbot-product-search';
 import { searchProductsForInquiry } from './chatbot-retrieval-service';
 import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
@@ -60,44 +60,85 @@ async function callCommentAiJson(promptText: string, postImageUrl: string | null
   }
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) throw new Error('GEMINI_API_KEY is not configured.');
-  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const model = process.env.GEMINI_LITE_MODEL?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash-lite';
   const parts: Array<Record<string, unknown>> = [{ text: promptText }];
   if (inlineImg) {
     parts.push({ text: '--- POST PHOTO ---' });
     parts.push({ inline_data: { mime_type: inlineImg.mimeType, data: inlineImg.data } });
   }
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts }],
-        generationConfig: {
-          temperature: 0.2,
-          responseMimeType: 'application/json',
-          maxOutputTokens: 1024,
-          thinkingConfig: { thinkingBudget: 0 },
-        },
-      }),
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15_000);
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          contents: [{ parts }],
+          generationConfig: {
+            temperature: 0.2,
+            responseMimeType: 'application/json',
+            maxOutputTokens: 1024,
+            thinkingConfig: { thinkingBudget: 0 },
+          },
+        }),
+      }
+    );
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`Gemini comment AI failed (${res.status}): ${errText.slice(0, 150)}`);
     }
-  );
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Gemini comment AI failed (${res.status}): ${errText.slice(0, 150)}`);
+    const json = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+    return json?.candidates?.[0]?.content?.parts?.[0]?.text ?? null;
+  } finally {
+    clearTimeout(timer);
   }
-  const json = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-  return json?.candidates?.[0]?.content?.parts?.[0]?.text ?? null;
 }
 
 /**
- * Text-first product retrieval for FB post comments so a post thumbnail never evicts
- * exact campaign/caption matches, falling back to `postImageUrl` only when text finds nothing.
+ * Returns true only when at least one matched product's name/variant matches a non-unit
+ * product keyword drawn strictly from the post's own caption/campaign text (ignoring any
+ * size tokens prepended from the customer's comment).
  */
-export async function retrieveCommentReplyProducts(
+export function didPostTextMatchProducts(
+  postOnlyText: string,
+  matchedProducts: MatchedProductContext[]
+): boolean {
+  if (!postOnlyText.trim() || matchedProducts.length === 0) return false;
+  const productKeywords = extractSearchKeywords(postOnlyText, 12).filter(
+    (k) => !k.isUnit && namesAProduct(k.label)
+  );
+  if (productKeywords.length === 0) return false;
+  return matchedProducts.some((p) => {
+    const label = `${p.name} ${p.variantName || ''}`;
+    return productKeywords.some((k) => k.test.test(label));
+  });
+}
+
+/**
+ * Skips downloading & sending the FB post image to Gemini Vision only when the post has a
+ * caption AND the post's own caption/campaign matched a catalog product cleanly.
+ * Empty captions, unmatched posts, and non-post-text matches still attach the image so
+ * memes/viral posts and captionless product photos keep visual context.
+ */
+export function shouldAttachCommentPostImage(params: {
+  comment: Pick<PancakePostCommentRecord, 'postCaption' | 'postImageUrl'>;
+  matchedProducts: MatchedProductContext[];
+  matchedFromPostText: boolean;
+}): boolean {
+  if (!params.comment.postImageUrl) return false;
+  if (!params.comment.postCaption?.trim()) return true;
+  if (params.matchedProducts.length === 0) return true;
+  if (!params.matchedFromPostText) return true;
+  return false;
+}
+
+async function retrieveCommentReplyProductsDetailed(
   supabase: SupabaseClient,
   comment: Pick<PancakePostCommentRecord, 'commentText' | 'postCaption' | 'adCampaignName' | 'postImageUrl'>
-): Promise<MatchedProductContext[]> {
+): Promise<{ products: MatchedProductContext[]; matchedFromPostText: boolean }> {
   const aliases = await loadProductAliases(supabase).catch(() => []);
   const adObj = {
     campaignName: comment.adCampaignName,
@@ -123,6 +164,7 @@ export async function retrieveCommentReplyProducts(
   };
 
   let matched: MatchedProductContext[] = [];
+  let matchedFromPostText = false;
   if (userNamesProduct) {
     const own = await searchProductsForInquiry(supabase, comment.commentText, undefined, 6, { aliases });
     if (postNamesProduct) {
@@ -130,6 +172,7 @@ export async function retrieveCommentReplyProducts(
       const viaPost = postQuery
         ? await searchProductsForInquiry(supabase, postQuery, undefined, 10, { aliases })
         : [];
+      matchedFromPostText = didPostTextMatchProducts(postOnlyText, viaPost);
       matched = viaPost.length ? merge(own.slice(0, 10), viaPost.slice(0, 5), own) : own;
     } else {
       matched = own;
@@ -139,6 +182,7 @@ export async function retrieveCommentReplyProducts(
     matched = postQuery
       ? await searchProductsForInquiry(supabase, postQuery, undefined, 10, { aliases })
       : [];
+    matchedFromPostText = didPostTextMatchProducts(postOnlyText, matched);
   }
 
   if (matched.length === 0 && comment.postImageUrl) {
@@ -149,7 +193,19 @@ export async function retrieveCommentReplyProducts(
     matched = await searchProductsForInquiry(supabase, comment.commentText, undefined, 6, { aliases });
   }
 
-  return matched;
+  return { products: matched, matchedFromPostText };
+}
+
+/**
+ * Text-first product retrieval for FB post comments so a post thumbnail never evicts
+ * exact campaign/caption matches, falling back to `postImageUrl` only when text finds nothing.
+ */
+export async function retrieveCommentReplyProducts(
+  supabase: SupabaseClient,
+  comment: Pick<PancakePostCommentRecord, 'commentText' | 'postCaption' | 'adCampaignName' | 'postImageUrl'>
+): Promise<MatchedProductContext[]> {
+  const { products } = await retrieveCommentReplyProductsDetailed(supabase, comment);
+  return products;
 }
 
 /** Generates & persists AI Public Comment + Private PM drafts for a `pancake_post_comments` row. */
@@ -172,8 +228,8 @@ export async function generateCommentReplyDraft(
 
   const settings = opts.settings ?? (await loadChatbotSettingsAndRules(supabase)).settings;
 
-  const [matchedProducts, matchedFaqs, customer] = await Promise.all([
-    retrieveCommentReplyProducts(supabase, comment),
+  const [{ products: matchedProducts, matchedFromPostText }, matchedFaqs, customer] = await Promise.all([
+    retrieveCommentReplyProductsDetailed(supabase, comment),
     searchVerifiedFaqs(supabase, comment.commentText, 3),
     loadCustomerContext(supabase, comment.customerPsid, null).catch(() => null),
   ]);
@@ -196,7 +252,12 @@ export async function generateCommentReplyDraft(
     canPrivateReply,
   });
 
-  const rawAi = await callCommentAiJson(promptText, comment.postImageUrl);
+  const attachPostImage = shouldAttachCommentPostImage({
+    comment,
+    matchedProducts,
+    matchedFromPostText,
+  });
+  const rawAi = await callCommentAiJson(promptText, attachPostImage ? comment.postImageUrl : null);
   let parsed: Record<string, unknown> = {};
   if (rawAi) {
     try {

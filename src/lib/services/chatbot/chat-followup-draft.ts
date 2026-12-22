@@ -1,3 +1,4 @@
+import { logGeminiCacheHit, type GeminiUsageMetadata, type SplitPrompt } from '@/lib/ai/gemini-prompt-utils';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { ChatFollowupReason, ChatFollowupStage } from '@/types/chat-followups.types';
 import type { ChatbotSettings } from '@/types';
@@ -126,25 +127,102 @@ export function buildTemplateFollowupDraft(input: {
   }
 }
 
-async function geminiText(prompt: string): Promise<string> {
+export function buildFollowupPromptParts(input: {
+  settings: ChatbotSettings;
+  stage: ChatFollowupStage;
+  reason: ChatFollowupReason;
+  products: string;
+  recBlock: string;
+  repeatInstallmentLine: string;
+  transcript: string;
+  customerText: string;
+}): SplitPrompt {
+  const { settings } = input;
+  const systemInstruction = `You are "${settings.personaName}"'s Buying Assistant on Facebook Messenger. Write the follow-up message our sales agent will send to a customer who stopped replying.
+
+=== VOICE ===
+${settings.personaVoicePrompt}
+
+=== STORE POLICIES ===
+${settings.storePolicyPrompt}
+
+=== RULES ===
+- ONLY mention a product or price from CATALOG if it clearly matches what the customer asked about in CHAT SO FAR. If they have not named a specific item yet (or asked about something not in CATALOG), do NOT guess or force an unrelated catalog item — send a warm general check-in asking which item they would like to check.
+- Prices only from CATALOG or TAILORED PICK below (today's prices). Never a discount, never a lower price, never a promise of delivery dates.
+- NEVER invent unverified specs not in CATALOG or STORE POLICIES (never claim "dishwasher safe", "oven safe", ply count, or warranty unless explicitly stated).
+- NEVER include any website URL, link, or "click here" (links are disabled).
+- Ways to pay (don't mix them up): LAY-AWAY = cash price, 20% down to reserve, pay any amount anytime, no interest, shipped when fully paid, non-refundable. INSTALLMENT = 1st installment uses the product's Installment price (after a fully paid 1st installment, 2nd+ installment uses Cash price / 0% interest); HALF (50%) of that price as down payment by COD when the item arrives, the rest over 2 months for ~₱1,000 items or 3 months for >₱1,000 items via GCash; needs complete details, 2 character references (spouse or same-household adult) and a valid govt ID.
+- NO urgency or time pressure of any kind: owner rule. Never say or hint the item may run out ("maubusan", "para hindi maubusan", "habang may stock", "ilan na lang", "limited") and no deadlines ("ngayon lang", "hanggang bukas", "price going up").
+- Don't repeat the whole earlier conversation. Don't re-ask what the customer already said.
+- Use the customer's first name with "po"; NEVER write "Ma'am/Sir" or guess "Ma'am"/"Sir". No internal words (AI, bot, system).
+- Plain text for Messenger: no markdown, no asterisks. End with ONE easy next-step question.
+
+Return JSON: {"draft":"the Taglish message"}`;
+
+  const userPrompt = `=== FOLLOW-UP STAGE & ANGLE ===
+- ${STAGE_HINT[input.stage]}
+- ${REASON_HINT[input.reason]}${input.repeatInstallmentLine}
+
+=== CATALOG (today's prices) ===
+${input.products}
+${input.recBlock}
+=== CHAT SO FAR (oldest -> newest) ===
+${input.transcript || '(none)'}
+
+=== WHAT THE CUSTOMER LAST SAID ===
+${input.customerText}`;
+
+  return { systemInstruction, userPrompt };
+}
+
+/** Strips optional markdown code fences and parses `{"draft": "..."}` JSON safely. */
+export function parseFollowupDraftJson(raw: string): string | null {
+  const cleaned = raw.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim();
+  if (!cleaned) return null;
+  try {
+    const parsed = JSON.parse(cleaned) as { draft?: unknown };
+    if (!parsed || typeof parsed !== 'object') return null;
+    return sanitizeFollowupDraft(String(parsed.draft || ''));
+  } catch {
+    return null;
+  }
+}
+
+async function geminiText(prompt: SplitPrompt): Promise<string> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('GEMINI_API_KEY is not configured.');
-  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const model = process.env.GEMINI_LITE_MODEL?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash-lite';
   for (let attempt = 0; ; attempt++) {
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.4, responseMimeType: 'application/json', maxOutputTokens: 600, thinkingConfig: { thinkingBudget: 0 } },
-      }),
-    });
-    if (res.ok) {
-      const json = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-      const parsed = JSON.parse(json.candidates?.[0]?.content?.parts?.[0]?.text || '{}') as { draft?: string };
-      return sanitizeFollowupDraft(String(parsed.draft || ''));
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12_000);
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: prompt.systemInstruction }] },
+          contents: [{ parts: [{ text: prompt.userPrompt }] }],
+          generationConfig: { temperature: 0.4, responseMimeType: 'application/json', maxOutputTokens: 600, thinkingConfig: { thinkingBudget: 0 } },
+        }),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          usageMetadata?: GeminiUsageMetadata;
+        };
+        logGeminiCacheHit('FollowupDraft', json?.usageMetadata);
+        const draft = parseFollowupDraftJson(json.candidates?.[0]?.content?.parts?.[0]?.text || '');
+        if (draft !== null) return draft;
+        if (attempt >= 2) throw new Error('Gemini invalid JSON');
+      } else if (attempt >= 2 || ![429, 500, 502, 503, 504].includes(res.status)) {
+        throw new Error(`Gemini ${res.status}`);
+      }
+    } catch (err) {
+      if (attempt >= 2 || (err instanceof Error && /^Gemini \d+$/.test(err.message))) throw err;
+    } finally {
+      clearTimeout(timer);
     }
-    if (attempt >= 2 || ![429, 500, 502, 503, 504].includes(res.status)) throw new Error(`Gemini ${res.status}`);
     await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
   }
 }
@@ -210,37 +288,16 @@ export async function writeFollowupDraft(
     ? '\n- REPEAT INSTALLMENT STATUS: Qualified for Cash Price (0% interest) because they have a fully paid 1st installment.'
     : '';
 
-  const prompt = `You are "${settings.personaName}"'s Buying Assistant on Facebook Messenger. Write the follow-up message our sales agent will send to a customer who stopped replying.
-
-=== VOICE ===
-${settings.personaVoicePrompt}
-
-=== STORE POLICIES ===
-${settings.storePolicyPrompt}
-
-=== RULES ===
-- ${STAGE_HINT[input.stage]}
-- ${REASON_HINT[input.reason]}
-- ONLY mention a product or price from CATALOG if it clearly matches what the customer asked about in CHAT SO FAR. If they have not named a specific item yet (or asked about something not in CATALOG), do NOT guess or force an unrelated catalog item — send a warm general check-in asking which item they would like to check.
-- Prices only from CATALOG or TAILORED PICK below (today's prices). Never a discount, never a lower price, never a promise of delivery dates.
-- NEVER invent unverified specs not in CATALOG or STORE POLICIES (never claim "dishwasher safe", "oven safe", ply count, or warranty unless explicitly stated).
-- NEVER include any website URL, link, or "click here" (links are disabled).
-- Ways to pay (don't mix them up): LAY-AWAY = cash price, 20% down to reserve, pay any amount anytime, no interest, shipped when fully paid, non-refundable. INSTALLMENT = 1st installment uses the product's Installment price (after a fully paid 1st installment, 2nd+ installment uses Cash price / 0% interest); HALF (50%) of that price as down payment by COD when the item arrives, the rest over 2 months for ~₱1,000 items or 3 months for >₱1,000 items via GCash; needs complete details, 2 character references (spouse or same-household adult) and a valid govt ID.${repeatInstallmentLine}
-- NO urgency or time pressure of any kind: owner rule. Never say or hint the item may run out ("maubusan", "para hindi maubusan", "habang may stock", "ilan na lang", "limited") and no deadlines ("ngayon lang", "hanggang bukas", "price going up").
-- Don't repeat the whole earlier conversation. Don't re-ask what the customer already said.
-- Use the customer's first name with "po"; NEVER write "Ma'am/Sir" or guess "Ma'am"/"Sir". No internal words (AI, bot, system).
-- Plain text for Messenger: no markdown, no asterisks. End with ONE easy next-step question.
-
-=== CATALOG (today's prices) ===
-${products}
-${recBlock}
-=== CHAT SO FAR (oldest -> newest) ===
-${input.transcript || '(none)'}
-
-=== WHAT THE CUSTOMER LAST SAID ===
-${input.customerText}
-
-Return JSON: {"draft":"the Taglish message"}`;
+  const prompt = buildFollowupPromptParts({
+    settings,
+    stage: input.stage,
+    reason: input.reason,
+    products,
+    recBlock,
+    repeatInstallmentLine,
+    transcript: input.transcript,
+    customerText: input.customerText,
+  });
 
   const draft = await geminiText(prompt);
   if (!draft) throw new Error('empty draft');

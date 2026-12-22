@@ -70,13 +70,16 @@ export async function scanAndAnalyzeBursts(
 
   await gradePendingChecksFromSales(supabase, 'Auto-Scan').catch(() => undefined);
 
-  const { data: ruleRows, error: ruleErr } = await supabase.from('messenger_ai_action_rules').select('*');
+  const { data: ruleRows, error: ruleErr } = await supabase
+    .from('messenger_ai_action_rules')
+    .select('*')
+    .order('action_type');
   if (ruleErr) throw ruleErr;
   const rules = (ruleRows ?? []).map((r) => toRule(r as Record<string, unknown>));
   const enabledRules = rules.filter((r) => r.enabled);
   const enabledTypes = Array.from(new Set(
     enabledRules.filter((r) => r.actionType !== 'chatbot_escalation').map((r) => (r.actionType === 'order_create' ? 'order_edit_items' : r.actionType))
-  ));
+  )).sort();
   const ruleMap = new Map(enabledRules.map((r) => [r.actionType, r]));
 
   const { readyBursts, trivialLogIds } = await findReadyMessageBursts(supabase, opts);

@@ -59,13 +59,27 @@ export async function embedPastAnswerTexts(
 export async function searchPastAnswers(
   supabase: SupabaseClient,
   queryText: string,
-  opts: { limit?: number; excludePsid?: string | null; minSimilarity?: number } = {}
+  opts: {
+    limit?: number;
+    excludePsid?: string | null;
+    minSimilarity?: number;
+    precomputedEmbedding?: number[] | null;
+  } = {}
 ): Promise<PastAnswerExample[]> {
   const limit = opts.limit ?? 4;
   const minSimilarity = opts.minSimilarity ?? 0.62;
   if (!queryText.trim()) return [];
   try {
-    const [vec] = await embedPastAnswerTexts([queryText], 'RETRIEVAL_QUERY');
+    let vec: number[] | null;
+    if (opts.precomputedEmbedding !== undefined) {
+      if (!opts.precomputedEmbedding || opts.precomputedEmbedding.length < PAST_ANSWER_DIM) return [];
+      vec =
+        opts.precomputedEmbedding.length === PAST_ANSWER_DIM
+          ? opts.precomputedEmbedding
+          : normalizeVector(opts.precomputedEmbedding.slice(0, PAST_ANSWER_DIM));
+    } else {
+      [vec] = await embedPastAnswerTexts([queryText], 'RETRIEVAL_QUERY');
+    }
     if (!vec) return [];
     const { data, error } = await supabase.rpc('match_chatbot_past_answers', {
       query_embedding: toPgVector(vec),

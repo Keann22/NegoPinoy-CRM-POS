@@ -4,7 +4,7 @@ import type {
   MatchedProductContext,
   PastAnswerExample,
 } from '@/types';
-import { ChatbotError, searchVerifiedFaqs } from './chatbot-knowledge-service';
+import { ChatbotError, embedKnowledgeText, searchVerifiedFaqs, sliceNormalizedEmbedding } from './chatbot-knowledge-service';
 import { syncPancakeAdReferralForPsid } from '@/lib/services/pancake/pancake-ad-context-service';
 import {
   buildAdSearchQuery,
@@ -15,7 +15,7 @@ import {
   type RecentPostCommentContext,
 } from './chatbot-ad-referral-service';
 import { loadCustomerContext, type RetrievedCustomerProfile } from './chatbot-customer-context';
-import { searchPastAnswers } from './chatbot-past-answers-service';
+import { PAST_ANSWER_DIM, searchPastAnswers } from './chatbot-past-answers-service';
 import {
   extractSearchKeywords,
   namesAProduct,
@@ -217,15 +217,26 @@ export async function retrieveChatbotContext(
       }
       return own;
     })();
-    const [customer, matchedProducts, matchedFaqs, pastAnswers, adReferral, recentPostComment] = await Promise.all([
+    const knowledgePromise: Promise<[MatchedFaqItem[], PastAnswerExample[]]> = input.skipKnowledgeSearch
+      ? Promise.resolve([[], []])
+      : (async () => {
+          const sharedEmbedding = await embedKnowledgeText(input.searchText, 'RETRIEVAL_QUERY').catch((err) => {
+            if (err instanceof ChatbotError && err.status === 402) throw err;
+            return null;
+          });
+          const pastVec = sliceNormalizedEmbedding(sharedEmbedding, PAST_ANSWER_DIM);
+          return Promise.all([
+            searchVerifiedFaqs(supabase, input.searchText, 4, { precomputedEmbedding: sharedEmbedding }),
+            searchPastAnswers(supabase, input.searchText, {
+              excludePsid: input.hideOwnPastAnswers ? input.psid : null,
+              precomputedEmbedding: pastVec,
+            }),
+          ]);
+        })();
+    const [customer, matchedProducts, [matchedFaqs, pastAnswers], adReferral, recentPostComment] = await Promise.all([
       loadCustomerContext(supabase, input.psid, input.customerId),
       productSearch,
-      input.skipKnowledgeSearch ? Promise.resolve([] as MatchedFaqItem[]) : searchVerifiedFaqs(supabase, input.searchText, 4),
-      input.skipKnowledgeSearch
-        ? Promise.resolve([] as PastAnswerExample[])
-        : searchPastAnswers(supabase, input.searchText, {
-            excludePsid: input.hideOwnPastAnswers ? input.psid : null,
-          }),
+      knowledgePromise,
       adPromise,
       commentPromise,
     ]);

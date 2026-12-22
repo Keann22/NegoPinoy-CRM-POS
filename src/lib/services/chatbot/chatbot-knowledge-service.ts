@@ -13,11 +13,16 @@ export class ChatbotError extends Error {
   }
 }
 
-const KNOWLEDGE_DIM = 3072;
+export const KNOWLEDGE_DIM = 3072;
+const EMBED_MODEL = 'gemini-embedding-001';
+const EMBED_RETRYABLE_HTTP = new Set([429, 500, 502, 503, 504]);
+const EMBED_BACKOFFS_MS = [500, 1500];
 
 /**
  * Generates a normalized 3072-dim text embedding matching `gold_standard_knowledge.embedding` (`vector(3072)`).
- * Returns null if credits are depleted or embedding fails so keyword fallback can still work.
+ * Uses `gemini-embedding-001` only (shared with `chatbot_past_answers` via Matryoshka 768-dim slicing)
+ * so both vector indexes stay in the same embedding space. Returns null if embedding fails so keyword
+ * fallback can still work.
  */
 export async function embedKnowledgeText(
   text: string,
@@ -26,16 +31,18 @@ export async function embedKnowledgeText(
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || !text.trim()) return null;
 
-  const models = ['gemini-embedding-001', 'gemini-embedding-2-preview'];
-  for (const model of models) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8_000);
     try {
       const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:embedContent?key=${apiKey}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${EMBED_MODEL}:embedContent?key=${apiKey}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: ctrl.signal,
           body: JSON.stringify({
-            model: `models/${model}`,
+            model: `models/${EMBED_MODEL}`,
             content: { parts: [{ text: text.slice(0, 4000) }] },
             taskType,
             outputDimensionality: KNOWLEDGE_DIM,
@@ -43,17 +50,39 @@ export async function embedKnowledgeText(
         }
       );
       if (res.status === 402) throw new ChatbotError('Gemini prepayment credits depleted (HTTP 402).', 402);
-      if (!res.ok) continue;
+      if (!res.ok) {
+        if (EMBED_RETRYABLE_HTTP.has(res.status) && attempt < 2) {
+          await new Promise((r) => setTimeout(r, EMBED_BACKOFFS_MS[attempt]));
+          continue;
+        }
+        break;
+      }
       const json = (await res.json()) as { embedding?: { values?: number[] } };
       const vals = json?.embedding?.values;
       if (Array.isArray(vals) && vals.length === KNOWLEDGE_DIM) {
         return normalizeVector(vals);
       }
+      break;
     } catch (err) {
       if (err instanceof ChatbotError) throw err;
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, EMBED_BACKOFFS_MS[attempt]));
+        continue;
+      }
+    } finally {
+      clearTimeout(timer);
     }
   }
   return null;
+}
+
+/** Slices a wider embedding down to `dim` dimensions (Matryoshka prefix) and L2-normalizes it. */
+export function sliceNormalizedEmbedding(
+  vec: number[] | null | undefined,
+  dim: number
+): number[] | null {
+  if (!vec || !Array.isArray(vec) || vec.length < dim || dim <= 0) return null;
+  return normalizeVector(vec.slice(0, dim));
 }
 
 /**
@@ -63,13 +92,17 @@ export async function embedKnowledgeText(
 export async function searchVerifiedFaqs(
   supabase: SupabaseClient,
   queryText: string,
-  limit = 4
+  limit = 4,
+  opts?: { precomputedEmbedding?: number[] | null }
 ): Promise<MatchedFaqItem[]> {
   const byId = new Map<string, MatchedFaqItem>();
 
   try {
-    const vec = await embedKnowledgeText(queryText, 'RETRIEVAL_QUERY');
-    if (vec) {
+    const vec =
+      opts?.precomputedEmbedding !== undefined
+        ? opts.precomputedEmbedding
+        : await embedKnowledgeText(queryText, 'RETRIEVAL_QUERY');
+    if (Array.isArray(vec) && vec.length === KNOWLEDGE_DIM) {
       const { data } = await supabase.rpc('match_knowledge', {
         query_embedding: toPgVector(vec),
         match_count: limit,

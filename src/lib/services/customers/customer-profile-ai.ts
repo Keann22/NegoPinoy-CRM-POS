@@ -212,7 +212,7 @@ export async function analyzeCustomerPersona(
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return buildHeuristicPersona(ctx);
 
-  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const model = process.env.GEMINI_LITE_MODEL?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash-lite';
   const promptText = buildPrompt(ctx, existingCorrection);
   const backoffs = [1500, 4000];
 
@@ -269,99 +269,111 @@ export async function analyzeCustomerPersona(
     if (!rawText) return buildHeuristicPersona(ctx);
 
     const parsed = JSON.parse(rawText) as Record<string, unknown>;
-    const fallback = buildHeuristicPersona(ctx);
-
-    const rawPersona = String(parsed.persona_type || '') as PersonaType;
-    const personaType = VALID_PERSONAS.has(rawPersona) ? rawPersona : fallback.personaType;
-
-    let nextActionType = String(parsed.next_action_type || '') as NextActionType;
-    if (!VALID_ACTIONS.has(nextActionType)) nextActionType = fallback.nextActionType;
-    if (ctx.metrics.overdueLayawayCount > 0) nextActionType = 'payment_followup';
-
-    const catalogById = new Map(ctx.catalogShortlist.map((p) => [p.id, p]));
-    const rawRecs = Array.isArray(parsed.recommended_items) ? parsed.recommended_items : [];
-    const recommendedItems: CustomerRecommendation[] =
-      nextActionType === 'payment_followup'
-        ? []
-        : rawRecs
-            .map((r): CustomerRecommendation | null => {
-              if (!r || typeof r !== 'object') return null;
-              const rec = r as Record<string, unknown>;
-              const pid = typeof rec.productId === 'string' ? rec.productId : null;
-              const matched = pid ? catalogById.get(pid) : undefined;
-              if (!matched) return null;
-              return {
-                productId: matched.id,
-                productName: matched.name,
-                price: matched.price,
-                reason: String(rec.reason || 'Fits customer profile').slice(0, 160),
-              };
-            })
-            .filter((x): x is CustomerRecommendation => Boolean(x))
-            .slice(0, 3);
-
-    const rawStyle = (parsed.buying_style && typeof parsed.buying_style === 'object'
-      ? parsed.buying_style
-      : {}) as Record<string, unknown>;
-    const rawTier = String(rawStyle.price_tier || '') as PriceTier;
-
-    const rawInferred = (parsed.inferred_customer_fields && typeof parsed.inferred_customer_fields === 'object'
-      ? parsed.inferred_customer_fields
-      : {}) as Record<string, unknown>;
-    const strOrNull = (v: unknown) => (typeof v === 'string' && v.trim() && v.trim() !== 'null' ? v.trim() : null);
-
-    const toStrings = (arr: unknown, max: number) =>
-      Array.isArray(arr) ? arr.map((x) => String(x || '').trim()).filter(Boolean).slice(0, max) : [];
-
-    const lifeClues: CustomerLifeClue[] = Array.isArray(parsed.life_clues)
-      ? parseDetectedLifeNotes(parsed.life_clues, { source: 'persona', maxItems: 6 })
-      : fallback.lifeClues;
-
-    const unboughtInquiries: UnboughtInquiry[] = Array.isArray(parsed.unbought_inquiries)
-      ? parsed.unbought_inquiries
-          .map((x): UnboughtInquiry | null => {
-            if (!x || typeof x !== 'object') return null;
-            const o = x as Record<string, unknown>;
-            const item = String(o.item || '').trim();
-            return item ? { item, context: String(o.context || '').trim(), wasOutOfStock: Boolean(o.wasOutOfStock) } : null;
-          })
-          .filter((x): x is UnboughtInquiry => Boolean(x))
-          .slice(0, 6)
-      : [];
-
-    const confNum = Number(parsed.confidence);
-    return {
-      personaType,
-      personaLabel: strOrNull(parsed.persona_label) || fallback.personaLabel,
-      summary: strOrNull(parsed.summary) || fallback.summary,
-      confidence: Number.isFinite(confNum) ? Math.min(1, Math.max(0.1, confNum)) : fallback.confidence,
-      interests: toStrings(parsed.interests, 6),
-      unboughtInquiries,
-      lifeClues,
-      objectionsAndPainPoints: toStrings(parsed.objections_and_pain_points, 5),
-      buyingStyle: {
-        paymentPreference: strOrNull(rawStyle.payment_preference) || fallback.buyingStyle.paymentPreference,
-        shippingPreference: strOrNull(rawStyle.shipping_preference) || fallback.buyingStyle.shippingPreference,
-        priceTier: VALID_TIERS.has(rawTier) ? rawTier : fallback.buyingStyle.priceTier,
-        favoriteCategories: toStrings(rawStyle.favorite_categories, 4),
-        communicationStyle: strOrNull(rawStyle.communication_style) || fallback.buyingStyle.communicationStyle,
-        paydayPattern: strOrNull(rawStyle.payday_pattern) ?? ctx.paydayHint,
-      },
-      salesTips: toStrings(parsed.sales_tips, 4),
-      nextActionType,
-      recommendedItems,
-      draftMessage: strOrNull(parsed.draft_message) || fallback.draftMessage,
-      inferredFields: {
-        stoveType: strOrNull(rawInferred.stove_type),
-        familySize: strOrNull(rawInferred.family_size),
-        specialtyCuisine: strOrNull(rawInferred.specialty_cuisine),
-        preferredHonorific: strOrNull(rawInferred.preferred_honorific),
-        preferredPayment: strOrNull(rawInferred.preferred_payment),
-      },
-      modelUsed: model,
-    };
+    return normalizeParsedPersona(parsed, ctx, model);
   } catch (err) {
     console.warn('analyzeCustomerPersona failed, falling back to heuristic:', err);
     return buildHeuristicPersona(ctx);
   }
+}
+
+/**
+ * Validates and normalizes a raw JSON persona object (from Gemini or Antigravity Automation)
+ * against strict catalog, overdue lay-away, and privacy-safe life-clue rules.
+ */
+export function normalizeParsedPersona(
+  parsed: Record<string, unknown>,
+  ctx: CustomerProfileContext,
+  modelUsed: string
+): AnalyzedPersonaResult {
+  const fallback = buildHeuristicPersona(ctx);
+
+  const rawPersona = String(parsed.persona_type || '') as PersonaType;
+  const personaType = VALID_PERSONAS.has(rawPersona) ? rawPersona : fallback.personaType;
+
+  let nextActionType = String(parsed.next_action_type || '') as NextActionType;
+  if (!VALID_ACTIONS.has(nextActionType)) nextActionType = fallback.nextActionType;
+  if (ctx.metrics.overdueLayawayCount > 0) nextActionType = 'payment_followup';
+
+  const catalogById = new Map(ctx.catalogShortlist.map((p) => [p.id, p]));
+  const rawRecs = Array.isArray(parsed.recommended_items) ? parsed.recommended_items : [];
+  const recommendedItems: CustomerRecommendation[] =
+    nextActionType === 'payment_followup'
+      ? []
+      : rawRecs
+          .map((r): CustomerRecommendation | null => {
+            if (!r || typeof r !== 'object') return null;
+            const rec = r as Record<string, unknown>;
+            const pid = typeof rec.productId === 'string' ? rec.productId : null;
+            const matched = pid ? catalogById.get(pid) : undefined;
+            if (!matched) return null;
+            return {
+              productId: matched.id,
+              productName: matched.name,
+              price: matched.price,
+              reason: String(rec.reason || 'Fits customer profile').slice(0, 160),
+            };
+          })
+          .filter((x): x is CustomerRecommendation => Boolean(x))
+          .slice(0, 3);
+
+  const rawStyle = (parsed.buying_style && typeof parsed.buying_style === 'object'
+    ? parsed.buying_style
+    : {}) as Record<string, unknown>;
+  const rawTier = String(rawStyle.price_tier || '') as PriceTier;
+
+  const rawInferred = (parsed.inferred_customer_fields && typeof parsed.inferred_customer_fields === 'object'
+    ? parsed.inferred_customer_fields
+    : {}) as Record<string, unknown>;
+  const strOrNull = (v: unknown) => (typeof v === 'string' && v.trim() && v.trim() !== 'null' ? v.trim() : null);
+
+  const toStrings = (arr: unknown, max: number) =>
+    Array.isArray(arr) ? arr.map((x) => String(x || '').trim()).filter(Boolean).slice(0, max) : [];
+
+  const lifeClues: CustomerLifeClue[] = Array.isArray(parsed.life_clues)
+    ? parseDetectedLifeNotes(parsed.life_clues, { source: 'persona', maxItems: 6 })
+    : fallback.lifeClues;
+
+  const unboughtInquiries: UnboughtInquiry[] = Array.isArray(parsed.unbought_inquiries)
+    ? parsed.unbought_inquiries
+        .map((x): UnboughtInquiry | null => {
+          if (!x || typeof x !== 'object') return null;
+          const o = x as Record<string, unknown>;
+          const item = String(o.item || '').trim();
+          return item ? { item, context: String(o.context || '').trim(), wasOutOfStock: Boolean(o.wasOutOfStock) } : null;
+        })
+        .filter((x): x is UnboughtInquiry => Boolean(x))
+        .slice(0, 6)
+    : [];
+
+  const confNum = Number(parsed.confidence);
+  return {
+    personaType,
+    personaLabel: strOrNull(parsed.persona_label) || fallback.personaLabel,
+    summary: strOrNull(parsed.summary) || fallback.summary,
+    confidence: Number.isFinite(confNum) ? Math.min(1, Math.max(0.1, confNum)) : fallback.confidence,
+    interests: toStrings(parsed.interests, 6),
+    unboughtInquiries,
+    lifeClues,
+    objectionsAndPainPoints: toStrings(parsed.objections_and_pain_points, 5),
+    buyingStyle: {
+      paymentPreference: strOrNull(rawStyle.payment_preference) || fallback.buyingStyle.paymentPreference,
+      shippingPreference: strOrNull(rawStyle.shipping_preference) || fallback.buyingStyle.shippingPreference,
+      priceTier: VALID_TIERS.has(rawTier) ? rawTier : fallback.buyingStyle.priceTier,
+      favoriteCategories: toStrings(rawStyle.favorite_categories, 4),
+      communicationStyle: strOrNull(rawStyle.communication_style) || fallback.buyingStyle.communicationStyle,
+      paydayPattern: strOrNull(rawStyle.payday_pattern) ?? ctx.paydayHint,
+    },
+    salesTips: toStrings(parsed.sales_tips, 4),
+    nextActionType,
+    recommendedItems,
+    draftMessage: strOrNull(parsed.draft_message) || fallback.draftMessage,
+    inferredFields: {
+      stoveType: strOrNull(rawInferred.stove_type),
+      familySize: strOrNull(rawInferred.family_size),
+      specialtyCuisine: strOrNull(rawInferred.specialty_cuisine),
+      preferredHonorific: strOrNull(rawInferred.preferred_honorific),
+      preferredPayment: strOrNull(rawInferred.preferred_payment),
+    },
+    modelUsed,
+  };
 }

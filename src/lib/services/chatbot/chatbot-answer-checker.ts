@@ -21,7 +21,8 @@ import {
   runChatbotAnswerRules,
   type AnswerRuleCustomerContext,
 } from './chatbot-answer-rules';
-import { buildCheckerPrompt } from './chatbot-answer-checker-prompt';
+import { logGeminiCacheHit, type GeminiUsageMetadata, type SplitPrompt } from '@/lib/ai/gemini-prompt-utils';
+import { buildCheckerPromptParts } from './chatbot-answer-checker-prompt';
 import { startOfTodayPhtIso } from './chatbot-dashboard-service';
 
 // Gemini 2.5 Flash pricing (keep in one place for 7-day cost estimate & replay report)
@@ -130,7 +131,7 @@ export function parseAnswerCheckerJson(
   }
 }
 
-async function callGeminiChecker(prompt: string): Promise<{
+async function callGeminiChecker(prompt: SplitPrompt): Promise<{
   parsed: { verdict: AnswerCheckerVerdict; problems: AnswerProblem[] } | null;
   tokensIn: number | null;
   tokensOut: number | null;
@@ -149,7 +150,8 @@ async function callGeminiChecker(prompt: string): Promise<{
         headers: { 'Content-Type': 'application/json' },
         signal: ctrl.signal,
         body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
+          systemInstruction: { parts: [{ text: prompt.systemInstruction }] },
+          contents: [{ parts: [{ text: prompt.userPrompt }] }],
           generationConfig: {
             temperature: 0,
             responseMimeType: 'application/json',
@@ -166,8 +168,9 @@ async function callGeminiChecker(prompt: string): Promise<{
     }
     const json = (await res.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+      usageMetadata?: GeminiUsageMetadata;
     };
+    logGeminiCacheHit('AnswerChecker', json?.usageMetadata);
     const tokensIn =
       typeof json?.usageMetadata?.promptTokenCount === 'number' ? json.usageMetadata.promptTokenCount : null;
     const tokensOut =
@@ -272,7 +275,7 @@ export async function checkChatbotAnswer(input: {
     }
   }
 
-  const prompt = buildCheckerPrompt({
+  const prompt = buildCheckerPromptParts({
     latestCustomerText: input.latestCustomerText,
     recentThreadLines: input.recentThreadLines,
     draftReply: input.draftReply,

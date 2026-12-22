@@ -1,3 +1,4 @@
+import type { SplitPrompt } from '@/lib/ai/gemini-prompt-utils';
 import type {
   BuyerNeedsMemory,
   ChatbotSettings,
@@ -26,8 +27,9 @@ export interface PromptInput {
   pendingHandoff?: PendingHandoff | null;
 }
 
-export function buildChatbotPrompt(input: PromptInput): string {
+export function buildChatbotPromptParts(input: PromptInput): SplitPrompt {
   const { settings, enabledTopics, context, buyerNeeds, orderDraft, transferReason } = input;
+  const sortedEnabledTopics = [...enabledTopics].sort();
   const cust = context.customer;
   const todayPht = phtToday();
   const activeSessionLifeNotes = filterActiveLifeClues(buyerNeeds.lifeNotes, todayPht);
@@ -157,9 +159,7 @@ RULES WHILE PENDING:
 - Set "about_pending": true ONLY if NEW CUSTOMER MESSAGES only nudge/follow up about the pending item(s) (e.g. "update po?", "nandyan na ba si sales?", "may sagot na ba?", "hello??") without asking a new answerable question; otherwise set "about_pending": false.`
     : '';
 
-  return `You are "${settings.personaName}"'s Buying Assistant on Facebook Messenger (default honorific: "${settings.defaultHonorific}"; see rule 6 before using Ma'am, Sir, Ate or Kuya).
-Today (PHT): ${todayPht}
-Meta Transfer Context: ${transferReason ? `Meta AI transferred this chat (${transferReason}). Read EARLIER CONVERSATION carefully so you NEVER re-ask details the customer already gave!` : 'Direct inquiry'}
+  const systemInstruction = `You are "${settings.personaName}"'s Buying Assistant on Facebook Messenger (default honorific: "${settings.defaultHonorific}"; see rule 6 before using Ma'am, Sir, Ate or Kuya).
 
 === WAIS NA NANAY PERSONA & VOICE ===
 ${settings.personaVoicePrompt}
@@ -194,7 +194,7 @@ ${settings.storePolicyPrompt}
      * If the requested product is NOT in RETRIEVED CATALOG PRODUCTS, has HasPhoto=no, or the customer asks for a video: leave "send_photo_product_ids": [], set should_escalate=true, say the team will send the photo/video, and still share any catalog prices/sizes you have.
    - A spec that isn't in the product description (thickness, country made): say honestly it isn't listed and that the team will confirm, plus what you do know.
    - On "ready_to_buy" transfers: extract any variant, qty, payment method, receiver name, phone, and address from the conversation into order_draft_update! If anything is missing (or variant is ambiguous), ask only for the missing pieces warmly.
-5. Allowed topics: ${enabledTopics.join(', ')}
+5. Allowed topics: ${sortedEnabledTopics.join(', ')}
 6. HONORIFIC: NEVER guess Ma'am or Sir from the customer's name (a backtest called men "Ma'am"). Use the first name with "po" (e.g. "Hello po, Juan!") or the neutral "${settings.defaultHonorific}". Use Ma'am / Sir / Ate / Kuya only if the customer profile has a preferred honorific or the customer used it about themself.
 7. NO INTERNAL TERMS: The draft goes to a customer. Never mention "Sales Copilot", AI, bot, system, CRM, escalation or other internal tools; say "team namin" or "aming sales team".
 8. NO PROMISES: Never promise a refund, replacement, discount, delivery date or that something is already done (processed, booked, refunded, cancelled, order confirmed, payment received). Say the team will check or arrange it. Giving prices, terms and policies is not a promise: give them.
@@ -237,52 +237,9 @@ ${settings.storePolicyPrompt}
 === STYLE EXAMPLES ===
 ${examplesBlock}
 
-=== ${customerBlock} ===
-
-=== CURRENT ORDER INTAKE DRAFT ===
-${orderDraft ? JSON.stringify(orderDraft) : 'None yet'}${
-  input.pendingShopOrderSummary
-    ? `\n\n=== PENDING MESSENGER CART ORDER ===\n${input.pendingShopOrderSummary}\nIf the customer asks to edit/change this cart order or asks a question about it, answer warmly and let them know our sales team will update it.`
-    : ''
-}
-
-=== RETRIEVED VERIFIED FAQS ===
-${faqsBlock}
-
-=== AD THE CUSTOMER CLICKED ===
-${
-  context.adReferral
-    ? `Came from Ad: ${context.adReferral.isFromAd ? 'YES' : 'Link/Referral'}${context.adReferral.campaignName ? ` | Campaign: "${context.adReferral.campaignName}"` : ''}${context.adReferral.adTitle ? ` | Ad: "${context.adReferral.adTitle}"` : ''} (clicked ${new Date(context.adReferral.clickedAt).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', timeZone: 'Asia/Manila' })}).${
-        context.adReferral.postCaption
-          ? `\nAd Post Caption (context only — ALWAYS use RETRIEVED CATALOG PRODUCTS prices as authoritative):\n"${context.adReferral.postCaption.slice(0, 350)}"`
-          : ''
-      }\nIf they ask "hm / how much / magkano ito / available?" without naming a product, they mean the product in this ad (see RETRIEVED CATALOG PRODUCTS).`
-    : 'None recorded.'
-}${
-  context.recentPostComment
-    ? `\n\n=== RECENT POST COMMENT BY THIS CUSTOMER ===\nCommented on ${new Date(context.recentPostComment.commentedAt).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', timeZone: 'Asia/Manila' })}: "${context.recentPostComment.commentText.slice(0, 200)}"${
-        context.recentPostComment.postCaption
-          ? `\nPost Caption: "${context.recentPostComment.postCaption.slice(0, 280)}"`
-          : ''
-      }`
-    : ''
-}
-
-=== HOW OUR SALES TEAM ANSWERED SIMILAR QUESTIONS (past chats; prices may be outdated) ===
-${pastAnswersBlock}
-
-=== RETRIEVED CATALOG PRODUCTS (VARIANTS) ===
-${productsBlock}${pendingSection}
-
-=== EARLIER CONVERSATION (already handled; oldest -> newest) ===
-${input.transcriptText || '(none)'}
-
-=== NEW CUSTOMER MESSAGES (not answered yet: reply to these) ===
-${input.latestCustomerText}${input.hasImage ? '\n[Customer attached an image — inspect if it is a product photo vs payment screenshot]' : ''}
-
 Return ONLY valid JSON:
 {
-  "topic": "${enabledTopics.join('|')}",
+  "topic": "${sortedEnabledTopics.join('|')}",
   "confidence": 0.0 to 1.0,
   "should_escalate": true/false,
   "escalation_reason": "string or null",
@@ -334,4 +291,57 @@ Return ONLY valid JSON:
   "attach_shop_product_id": "exact productId from RETRIEVED CATALOG PRODUCTS ONLY when customer wants to browse variants/photos or is ready to order (never on overdue installments, complaints, or life moments), else null",
   "send_photo_product_ids": ["up to 4 exact productIds from RETRIEVED CATALOG PRODUCTS with HasPhoto=yes ONLY when customer explicitly asks for a photo/picture/look/sample of those items, else []"]
 }`;
+
+  const userPrompt = `Today (PHT): ${todayPht}
+Meta Transfer Context: ${transferReason ? `Meta AI transferred this chat (${transferReason}). Read EARLIER CONVERSATION carefully so you NEVER re-ask details the customer already gave!` : 'Direct inquiry'}
+
+=== ${customerBlock} ===
+
+=== CURRENT ORDER INTAKE DRAFT ===
+${orderDraft ? JSON.stringify(orderDraft) : 'None yet'}${
+  input.pendingShopOrderSummary
+    ? `\n\n=== PENDING MESSENGER CART ORDER ===\n${input.pendingShopOrderSummary}\nIf the customer asks to edit/change this cart order or asks a question about it, answer warmly and let them know our sales team will update it.`
+    : ''
+}
+
+=== RETRIEVED VERIFIED FAQS ===
+${faqsBlock}
+
+=== AD THE CUSTOMER CLICKED ===
+${
+  context.adReferral
+    ? `Came from Ad: ${context.adReferral.isFromAd ? 'YES' : 'Link/Referral'}${context.adReferral.campaignName ? ` | Campaign: "${context.adReferral.campaignName}"` : ''}${context.adReferral.adTitle ? ` | Ad: "${context.adReferral.adTitle}"` : ''} (clicked ${new Date(context.adReferral.clickedAt).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', timeZone: 'Asia/Manila' })}).${
+        context.adReferral.postCaption
+          ? `\nAd Post Caption (context only — ALWAYS use RETRIEVED CATALOG PRODUCTS prices as authoritative):\n"${context.adReferral.postCaption.slice(0, 350)}"`
+          : ''
+      }\nIf they ask "hm / how much / magkano ito / available?" without naming a product, they mean the product in this ad (see RETRIEVED CATALOG PRODUCTS).`
+    : 'None recorded.'
+}${
+  context.recentPostComment
+    ? `\n\n=== RECENT POST COMMENT BY THIS CUSTOMER ===\nCommented on ${new Date(context.recentPostComment.commentedAt).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', timeZone: 'Asia/Manila' })}: "${context.recentPostComment.commentText.slice(0, 200)}"${
+        context.recentPostComment.postCaption
+          ? `\nPost Caption: "${context.recentPostComment.postCaption.slice(0, 280)}"`
+          : ''
+      }`
+    : ''
+}
+
+=== HOW OUR SALES TEAM ANSWERED SIMILAR QUESTIONS (past chats; prices may be outdated) ===
+${pastAnswersBlock}
+
+=== RETRIEVED CATALOG PRODUCTS (VARIANTS) ===
+${productsBlock}${pendingSection}
+
+=== EARLIER CONVERSATION (already handled; oldest -> newest) ===
+${input.transcriptText || '(none)'}
+
+=== NEW CUSTOMER MESSAGES (not answered yet: reply to these) ===
+${input.latestCustomerText}${input.hasImage ? '\n[Customer attached an image — inspect if it is a product photo vs payment screenshot]' : ''}`;
+
+  return { systemInstruction, userPrompt };
+}
+
+export function buildChatbotPrompt(input: PromptInput): string {
+  const { systemInstruction, userPrompt } = buildChatbotPromptParts(input);
+  return `${systemInstruction}\n\n${userPrompt}`;
 }

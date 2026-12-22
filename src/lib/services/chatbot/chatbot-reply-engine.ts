@@ -14,10 +14,11 @@ import type {
 import { phtToday } from '@/lib/shipping/ship-hold-rules';
 import { stripDataUri } from '@/lib/services/product-image-embedding-service';
 import { callColabChatJson, isColabLlmEnabled } from '@/lib/ai/colab-llm';
+import { logGeminiCacheHit, type GeminiUsageMetadata } from '@/lib/ai/gemini-prompt-utils';
 import { ChatbotError } from './chatbot-knowledge-service';
 import { mergeBuyerNeeds, parseDetectedLifeNotes } from './chatbot-life-notes';
 import { mergeOrderIntakeDraft } from './chatbot-order-intake';
-import { buildChatbotPrompt } from './chatbot-persona-prompt';
+import { buildChatbotPromptParts } from './chatbot-persona-prompt';
 import {
   applyUnverifiedPhotoGuard,
   loadInlineImageFromUrl,
@@ -123,7 +124,7 @@ export async function generateChatbotReply(input: {
   if (!useColab && !apiKey) throw new ChatbotError('GEMINI_API_KEY is not configured on the server.', 500);
 
   const enabled = input.enabledTopics.length ? input.enabledTopics : Array.from(VALID_TOPICS);
-  const promptText = buildChatbotPrompt({
+  const { systemInstruction, userPrompt } = buildChatbotPromptParts({
     settings: input.settings,
     enabledTopics: enabled,
     context: input.context,
@@ -138,7 +139,7 @@ export async function generateChatbotReply(input: {
   });
 
   const inlineImg = await resolveInlineImage(input.attachmentUrl, input.imageDataUri);
-  const parts: Array<Record<string, unknown>> = [{ text: promptText }];
+  const parts: Array<Record<string, unknown>> = [{ text: userPrompt }];
   let referencePhotosSent = 0;
   if (inlineImg) {
     parts.push({ text: '--- IMAGE 1: CUSTOMER ATTACHED PHOTO ---' });
@@ -173,7 +174,7 @@ export async function generateChatbotReply(input: {
 
   if (useColab) {
     rawText = await callColabChatJson({
-      promptText,
+      promptText: `${systemInstruction}\n\n${userPrompt}`,
       inlineImageBase64: inlineImg?.data,
       temperature: 0.25,
       maxTokens: 2048,
@@ -190,6 +191,7 @@ export async function generateChatbotReply(input: {
           headers: { 'Content-Type': 'application/json' },
           signal: ctrl.signal,
           body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemInstruction }] },
             contents: [{ parts }],
             generationConfig: {
               temperature: 0.25,
@@ -212,7 +214,11 @@ export async function generateChatbotReply(input: {
         const errBody = await res.text().catch(() => '');
         throw new ChatbotError(`Gemini request failed (${res.status}): ${errBody.slice(0, 180)}`, 502);
       }
-      const json = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+      const json = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        usageMetadata?: GeminiUsageMetadata;
+      };
+      logGeminiCacheHit('ChatbotReply', json?.usageMetadata);
       rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text;
       if (rawText) break;
     } catch (err) {

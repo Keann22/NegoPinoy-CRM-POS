@@ -1,9 +1,22 @@
 /**
  * chatbot-answer-checker-prompt.ts — Store Facts & prompt builder for Layer 2 Answer Checker.
  */
+import type { SplitPrompt } from '@/lib/ai/gemini-prompt-utils';
 import type { MatchedFaqItem, MatchedProductContext, OutboundProductPhoto } from '@/types';
 import { extractPesoAmounts } from './chatbot-answer-price-rules';
 import { formatPolicyFactsForChecker, type AnswerRuleCustomerContext } from './chatbot-answer-rules';
+
+export const MAX_CHECKER_MENTIONED_PRODUCTS = 20;
+export const MAX_CHECKER_UNMENTIONED_PRODUCTS = 6;
+
+const CHECKER_GENERIC_TOKENS = new Set([
+  'with', 'para', 'cooker', 'stainless', 'steel', 'kaisa', 'villa', 'pcs', 'set', 'sets',
+  'size', 'sizes', 'color', 'colors', 'black', 'white', 'gold', 'silver', 'pink', 'blue',
+  'heavy', 'duty', 'kitchen', 'layer', 'layers', 'tier', 'tiers', 'piece', 'pieces',
+  'glass', 'handle', 'cover', 'takip',
+]);
+
+const CHECKER_SHORT_PRODUCT_WORDS = new Set(['wok', 'pot', 'pan', 'lid', 'mug']);
 
 function productAppearsInDraft(p: MatchedProductContext, draftLow: string, draftAmounts: number[]): boolean {
   if (!draftLow) return false;
@@ -13,49 +26,88 @@ function productAppearsInDraft(p: MatchedProductContext, draftLow: string, draft
   if (roundedPrices.some((rp) => draftAmounts.some((a) => Math.abs(a - rp) <= 1))) {
     return true;
   }
+  const derivedDownPayments = [
+    p.effectivePrice > 0 ? Math.round(p.effectivePrice * 0.2) : null,
+    p.installmentPrice && p.installmentPrice > 0 ? Math.round(p.installmentPrice * 0.5) : null,
+    p.effectivePrice > 0 ? Math.round(p.effectivePrice * 0.5) : null,
+  ].filter((v): v is number => v != null && Number.isFinite(v) && v >= 50);
+  if (derivedDownPayments.some((dp) => draftAmounts.some((a) => Math.abs(a - dp) <= 2))) {
+    return true;
+  }
   const tokens = `${p.name} ${p.variantName || ''}`
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, ' ')
     .split(/\s+/)
-    .filter((w) => w.length >= 4);
-  return tokens.some((t) => draftLow.includes(t));
+    .filter(Boolean);
+  return tokens.some((w) => {
+    if (w.length >= 4) {
+      return !CHECKER_GENERIC_TOKENS.has(w) && draftLow.includes(w);
+    }
+    if ((/\d/.test(w) && w.length >= 2) || CHECKER_SHORT_PRODUCT_WORDS.has(w)) {
+      return new RegExp(`\\b${w}\\b`).test(draftLow);
+    }
+    return false;
+  });
 }
 
-export function compactProductsBlock(products: MatchedProductContext[], draftReply?: string): string {
+export function compactProductsBlock(
+  products: MatchedProductContext[],
+  draftReply?: string,
+  pinnedProductIds?: Iterable<string>
+): string {
   if (!products.length) return '(no matched catalog products)';
-  const draftLow = (draftReply || '').toLowerCase();
-  const draftAmounts = draftReply ? extractPesoAmounts(draftReply) : [];
-  const prioritized = draftReply
-    ? [
-        ...products.filter((p) => productAppearsInDraft(p, draftLow, draftAmounts)),
-        ...products.filter((p) => !productAppearsInDraft(p, draftLow, draftAmounts)),
-      ]
-    : products;
+  const pinnedSet = pinnedProductIds ? new Set(pinnedProductIds) : null;
+  const formatLine = (p: MatchedProductContext, includeSnippet: boolean) => {
+    const priceParts = [`₱${Math.round(p.effectivePrice)}`];
+    if (p.sellingPrice && Math.round(p.sellingPrice) !== Math.round(p.effectivePrice)) {
+      priceParts.push(`reg ₱${Math.round(p.sellingPrice)}`);
+    }
+    if (p.installmentPrice && p.installmentPrice > 0) {
+      priceParts.push(`inst ₱${Math.round(p.installmentPrice)}`);
+    }
+    const stockTag =
+      p.availabilityStatus === 'unavailable_discontinued' ||
+      (p.supplierFlagStatus === 'stop_selling' && p.shelfStock <= 0)
+        ? 'STOP_SELLING (0 shelf)'
+        : p.availabilityStatus === 'waiting_restock' ||
+            (p.supplierFlagStatus === 'waiting_restock' && p.shelfStock <= 0)
+          ? 'WAITING_RESTOCK (0 shelf)'
+          : p.shelfStock > 0
+            ? `shelf ${p.shelfStock}${p.supplierFlagStatus ? ` (${p.supplierFlagStatus}, remaining shelf OK to sell)` : ''}`
+            : 'available_preorder (0 shelf — allowed to say available with configured processing lead time)';
+    const snippet = includeSnippet && p.descriptionSnippet ? ` | ${p.descriptionSnippet.slice(0, 220)}` : '';
+    return `- ${p.name}${p.variantName ? ` [${p.variantName}]` : ''} | ${priceParts.join(', ')} | ${stockTag}${snippet}`;
+  };
 
-  return prioritized
-    .slice(0, 35)
-    .map((p) => {
-      const priceParts = [`₱${Math.round(p.effectivePrice)}`];
-      if (p.sellingPrice && Math.round(p.sellingPrice) !== Math.round(p.effectivePrice)) {
-        priceParts.push(`reg ₱${Math.round(p.sellingPrice)}`);
+  if (!draftReply) {
+    if (pinnedSet && pinnedSet.size > 0) {
+      const pinned: MatchedProductContext[] = [];
+      const rest: MatchedProductContext[] = [];
+      for (const p of products) {
+        if (pinnedSet.has(p.productId)) pinned.push(p);
+        else rest.push(p);
       }
-      if (p.installmentPrice && p.installmentPrice > 0) {
-        priceParts.push(`inst ₱${Math.round(p.installmentPrice)}`);
-      }
-      const stockTag =
-        p.availabilityStatus === 'unavailable_discontinued' ||
-        (p.supplierFlagStatus === 'stop_selling' && p.shelfStock <= 0)
-          ? 'STOP_SELLING (0 shelf)'
-          : p.availabilityStatus === 'waiting_restock' ||
-              (p.supplierFlagStatus === 'waiting_restock' && p.shelfStock <= 0)
-            ? 'WAITING_RESTOCK (0 shelf)'
-            : p.shelfStock > 0
-              ? `shelf ${p.shelfStock}${p.supplierFlagStatus ? ` (${p.supplierFlagStatus}, remaining shelf OK to sell)` : ''}`
-              : 'available_preorder (0 shelf — allowed to say available with configured processing lead time)';
-      const snippet = p.descriptionSnippet ? ` | ${p.descriptionSnippet.slice(0, 220)}` : '';
-      return `- ${p.name}${p.variantName ? ` [${p.variantName}]` : ''} | ${priceParts.join(', ')} | ${stockTag}${snippet}`;
-    })
-    .join('\n');
+      return [...pinned, ...rest].slice(0, 12).map((p) => formatLine(p, true)).join('\n');
+    }
+    return products.slice(0, 12).map((p) => formatLine(p, true)).join('\n');
+  }
+
+  const draftLow = draftReply.toLowerCase();
+  const draftAmounts = extractPesoAmounts(draftReply);
+  const mentioned: MatchedProductContext[] = [];
+  const unmentioned: MatchedProductContext[] = [];
+  for (const p of products) {
+    if (pinnedSet?.has(p.productId) || productAppearsInDraft(p, draftLow, draftAmounts)) {
+      mentioned.push(p);
+    } else {
+      unmentioned.push(p);
+    }
+  }
+
+  return [
+    ...mentioned.slice(0, MAX_CHECKER_MENTIONED_PRODUCTS).map((p) => formatLine(p, true)),
+    ...unmentioned.slice(0, MAX_CHECKER_UNMENTIONED_PRODUCTS).map((p) => formatLine(p, false)),
+  ].join('\n');
 }
 
 function compactFaqsBlock(faqs: MatchedFaqItem[]): string {
@@ -66,7 +118,7 @@ function compactFaqsBlock(faqs: MatchedFaqItem[]): string {
     .join('\n');
 }
 
-export function buildCheckerPrompt(params: {
+export interface CheckerPromptParams {
   latestCustomerText: string;
   recentThreadLines: string;
   draftReply: string;
@@ -78,7 +130,9 @@ export function buildCheckerPrompt(params: {
   buyerNeedsSummary?: string | null;
   preorderLeadTimeNote?: string | null;
   outboundPhotos?: OutboundProductPhoto[];
-}): string {
+}
+
+export function buildCheckerPromptParts(params: CheckerPromptParams): SplitPrompt {
   const orderSummary = params.customer?.orders?.length
     ? params.customer.orders
         .slice(0, 8)
@@ -119,27 +173,11 @@ export function buildCheckerPrompt(params: {
     .filter(Boolean)
     .join('\n');
 
-  return `You check a Philippine home-goods Messenger sales chatbot draft BEFORE it is sent to a customer.
+  const systemInstruction = `You check a Philippine home-goods Messenger sales chatbot draft BEFORE it is sent to a customer.
 Verify facts against the Store Facts below and the chat. Keep it strict on facts, lenient on Taglish phrasing.
 
-=== CUSTOMER'S NEW MESSAGE(S) ===
-${params.latestCustomerText.slice(0, 800)}
-
-=== RECENT CHAT (oldest to newest) ===
-${(params.recentThreadLines || '(none)').slice(-1800)}
-
-=== BOT DRAFT TO CHECK ===
-${params.draftReply.slice(0, 1200)}
-
-=== STORE FACTS ===
-Store Policy:
+=== STORE POLICY ===
 ${formatPolicyFactsForChecker(params.preorderLeadTimeNote)}
-Customer: ${custDetails}
-Orders: ${orderSummary}${extraContextLines ? `\n${extraContextLines}` : ''}
-Matched Catalog Products:
-${compactProductsBlock(params.matchedProducts, params.draftReply)}
-Matched FAQs:
-${compactFaqsBlock(params.matchedFaqs)}
 
 Check:
 1. Does every fact in the draft (price, size, color, specs, stock, delivery time, policy) match the Store Facts or chat?
@@ -164,4 +202,28 @@ Verdict rules:
 - "ok": all facts are grounded (or it honestly hands off without inventing facts). Do NOT nitpick Taglish warmth or /shop links.
 
 Return JSON only: {"verdict":"ok"|"fix"|"hold","problems":[{"code":"unsupported_fact"|"wrong_product"|"missed_question"|"promise"|"contradicts_chat"|"other","detail":"short English sentence (<100 chars)"}]}`;
+
+  const userPrompt = `=== CUSTOMER'S NEW MESSAGE(S) ===
+${params.latestCustomerText.slice(0, 800)}
+
+=== RECENT CHAT (oldest to newest) ===
+${(params.recentThreadLines || '(none)').slice(-1800)}
+
+=== BOT DRAFT TO CHECK ===
+${params.draftReply.slice(0, 1200)}
+
+=== STORE FACTS ===
+Customer: ${custDetails}
+Orders: ${orderSummary}${extraContextLines ? `\n${extraContextLines}` : ''}
+Matched Catalog Products:
+${compactProductsBlock(params.matchedProducts, params.draftReply, params.outboundPhotos?.map((p) => p.productId))}
+Matched FAQs:
+${compactFaqsBlock(params.matchedFaqs)}`;
+
+  return { systemInstruction, userPrompt };
+}
+
+export function buildCheckerPrompt(params: CheckerPromptParams): string {
+  const { systemInstruction, userPrompt } = buildCheckerPromptParts(params);
+  return `${systemInstruction}\n\n${userPrompt}`;
 }

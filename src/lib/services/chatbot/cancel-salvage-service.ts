@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { callColabChatJson, isColabLlmEnabled } from '@/lib/ai/colab-llm';
+import { logGeminiCacheHit, type GeminiUsageMetadata } from '@/lib/ai/gemini-prompt-utils';
 import { loadCustomerContext } from './chatbot-customer-context';
 import { toMessengerText } from './chatbot-reply-engine';
 import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
@@ -71,28 +72,38 @@ export async function generateCancelSalvageReply(
     } else {
       const apiKey = process.env.GEMINI_API_KEY;
       if (!apiKey) return fallback;
-      const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: `${system}\n\n${user}` }] }],
-            generationConfig: {
-              responseMimeType: 'application/json',
-              temperature: 0.35,
-              maxOutputTokens: 1024,
-              thinkingConfig: { thinkingBudget: 0 },
-            },
-          }),
-        }
-      );
-      if (!resp.ok) return fallback;
-      const json = (await resp.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      };
-      raw = json.candidates?.[0]?.content?.parts?.[0]?.text;
+      const model = process.env.GEMINI_LITE_MODEL?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash-lite';
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 12_000);
+      try {
+        const resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: ctrl.signal,
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: system }] },
+              contents: [{ role: 'user', parts: [{ text: user }] }],
+              generationConfig: {
+                responseMimeType: 'application/json',
+                temperature: 0.35,
+                maxOutputTokens: 1024,
+                thinkingConfig: { thinkingBudget: 0 },
+              },
+            }),
+          }
+        );
+        if (!resp.ok) return fallback;
+        const json = (await resp.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          usageMetadata?: GeminiUsageMetadata;
+        };
+        logGeminiCacheHit('CancelSalvage', json?.usageMetadata);
+        raw = json.candidates?.[0]?.content?.parts?.[0]?.text;
+      } finally {
+        clearTimeout(timer);
+      }
     }
 
     if (!raw) return fallback;
