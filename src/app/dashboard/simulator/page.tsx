@@ -2,7 +2,7 @@
 
 import React, { Suspense, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { Bot, Lock, RefreshCw, Sparkles } from 'lucide-react';
+import { Bot, Lock, RefreshCw, Send, Sparkles } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
 import { useChatbotHub } from '@/hooks/useChatbotHub';
@@ -112,13 +112,31 @@ function SimulatorPageInner() {
         </div>
       </div>
 
-      {/* Meta Permission Pending Notice */}
-      <div className="flex items-start gap-2 rounded-xl border border-blue-500/25 bg-blue-500/5 px-3.5 py-2.5 text-xs text-blue-900 dark:text-blue-200">
-        <Lock className="w-4 h-4 shrink-0 mt-0.5" />
-        <span>
-          <b>Meta Send permission pending:</b> Draft &amp; Copy mode only. No messages are sent automatically to customers — copy drafts from Shadow Queue or Live Chat into Meta Business Suite.
-        </span>
-      </div>
+      {/* Live Delivery Status Notice */}
+      {data && (
+        data.settings.autoSendEnabled && data.deliveryStatus?.pancakeConfigured ? (
+          <div className="flex items-start gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-900 dark:text-emerald-200">
+            <Send className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              <b>Live Auto-Send ON (via Pancake):</b> Approved topics reply automatically in Messenger. Draft-only topics, escalations, and sent replies are logged in <b>Reply Log &amp; Accuracy</b> for review.
+            </span>
+          </div>
+        ) : data.settings.autoSendEnabled && !data.deliveryStatus?.pancakeConfigured ? (
+          <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+            <Lock className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              <b>Auto-Send ON (delivery channel not configured):</b> Replies remain as drafts in <b>Reply Log &amp; Accuracy</b> until Pancake or Meta Send is configured under <b>Settings &amp; Auto-Send</b>.
+            </span>
+          </div>
+        ) : (
+          <div className="flex items-start gap-2 rounded-xl border border-blue-500/25 bg-blue-500/5 px-3.5 py-2.5 text-xs text-blue-900 dark:text-blue-200">
+            <Lock className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              <b>Draft &amp; Copy mode (Auto-Send OFF):</b> No messages are sent automatically to customers — review or copy drafts from <b>Reply Log &amp; Accuracy</b> or Live Chat, or enable Master Auto-Send under <b>Settings &amp; Auto-Send</b>.
+            </span>
+          </div>
+        )
+      )}
 
       {error && (
         <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300">
@@ -130,7 +148,7 @@ function SimulatorPageInner() {
       <div className="flex flex-wrap gap-1.5 border-b border-border pb-2">
         {[
           { key: 'simulator' as const, label: 'Live Simulator' },
-          { key: 'shadow' as const, label: `Shadow Queue & Accuracy (${unreviewedCount})` },
+          { key: 'shadow' as const, label: `Reply Log & Accuracy (${unreviewedCount})` },
           { key: 'reports' as const, label: 'Bot Reports' },
           { key: 'persona' as const, label: 'Wais na Nanay Persona' },
           { key: 'knowledge' as const, label: `Knowledge & FAQs (${pendingFaqs.length} pending)` },
