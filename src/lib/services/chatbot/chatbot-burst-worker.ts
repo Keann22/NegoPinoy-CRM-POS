@@ -24,6 +24,7 @@ import {
   buildFastRoutePaymentGeneratedReply,
   isFastRoutePaymentReceiptBurst,
   loadFastRouteCustomerContext,
+  normalizeSafeOrderClosingTopic,
   pairShadowStaffReply,
   shouldSkipAiAnswerChecker,
   skipPureCourtesyClosingIfNeeded,
@@ -298,10 +299,11 @@ export async function scanTransferredInquiries(
         });
 
         generated = await generateChatbotReply({
-          settings, enabledTopics, context: ctx, prevBuyerNeeds: prevNeeds, prevOrderDraft: prevDraft,
+          supabase, settings, enabledTopics, context: ctx, prevBuyerNeeds: prevNeeds, prevOrderDraft: prevDraft,
           transferReason: cls.transferReason, transcriptText, latestCustomerText, attachmentUrl,
           pendingShopOrderSummary, pendingHandoff: activePending,
         });
+        normalizeSafeOrderClosingTopic({ generated, latestCustomerText, ruleMap });
         const preEscalationKind = classifyEscalationKind({
           escalationReason: generated.escalationReason, transferReason: cls.transferReason,
           copilotHandoffIntent: generated.copilotHandoff.intent, customerText: latestCustomerText,
@@ -340,6 +342,7 @@ export async function scanTransferredInquiries(
           aiFailed: generated.aiFailed,
           photoDraftReplaced: generated.photoDraftReplaced,
           isPendingNudge,
+          topic: generated.topic, draftReply: generated.draftReply,
         });
 
         const checkRes = await checkChatbotAnswer({

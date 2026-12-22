@@ -98,7 +98,7 @@ export async function scanAndAnalyzeBursts(
     if (!(await claimBurstLogs(supabase, burst.logIds).catch(() => false))) continue;
     try {
       const ctx = await buildBurstContext(supabase, burst, catalog);
-      const result = await analyzeMessengerBurst(ctx, enabledTypes);
+      const result = await analyzeMessengerBurst(ctx, enabledTypes, { supabase });
       // A ₱0 payment card with no reference has nothing to log, photo or not (owner, 2026-11-30:
       // "will send", a refund GCash number, or a photo that isn't a receipt).
       const emptyPaymentProof =

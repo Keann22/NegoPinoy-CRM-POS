@@ -1,3 +1,4 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
   BuyerNeedsMemory,
   ChatbotAnswerCheckResult,
@@ -15,6 +16,12 @@ import { phtToday } from '@/lib/shipping/ship-hold-rules';
 import { stripDataUri } from '@/lib/services/product-image-embedding-service';
 import { callColabChatJson, isColabLlmEnabled } from '@/lib/ai/colab-llm';
 import { logGeminiCacheHit, type GeminiUsageMetadata } from '@/lib/ai/gemini-prompt-utils';
+import {
+  buildGenerateContentBody,
+  getOrCreateExplicitCache,
+  invalidateExplicitCache,
+  isCachedContentError,
+} from '@/lib/ai/gemini-context-cache';
 import { ChatbotError } from './chatbot-knowledge-service';
 import { mergeBuyerNeeds, parseDetectedLifeNotes } from './chatbot-life-notes';
 import { mergeOrderIntakeDraft } from './chatbot-order-intake';
@@ -106,6 +113,7 @@ async function resolveInlineImage(
 export { mergeBuyerNeeds };
 
 export async function generateChatbotReply(input: {
+  supabase?: SupabaseClient;
   settings: ChatbotSettings;
   enabledTopics: ChatbotTopic[];
   context: RetrievedChatbotContext;
@@ -180,6 +188,15 @@ export async function generateChatbotReply(input: {
       maxTokens: 2048,
     });
   } else {
+    const cacheHeader = "You are NegosyantengPinoy.Ph's Buying Assistant on Facebook Messenger. Follow the cached persona, policy, grounding, and JSON format instructions strictly.";
+    let cachedContentName = await getOrCreateExplicitCache({
+      supabase: input.supabase, apiKey: apiKey!, cacheKey: 'chatbot_reply', model,
+      systemHeader: cacheHeader, staticPromptText: systemInstruction,
+    });
+    const generationConfig = {
+      temperature: 0.25, responseMimeType: 'application/json',
+      maxOutputTokens: 2048, thinkingConfig: { thinkingBudget: 0 },
+    };
     for (let attempt = 0; attempt < 3; attempt++) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 28_000);
@@ -190,16 +207,7 @@ export async function generateChatbotReply(input: {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: ctrl.signal,
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: systemInstruction }] },
-            contents: [{ parts }],
-            generationConfig: {
-              temperature: 0.25,
-              responseMimeType: 'application/json',
-              maxOutputTokens: 2048,
-              thinkingConfig: { thinkingBudget: 0 },
-            },
-          }),
+          body: JSON.stringify(buildGenerateContentBody({ cachedContentName, systemInstruction, parts, generationConfig })),
         }
       );
 
@@ -207,11 +215,19 @@ export async function generateChatbotReply(input: {
         throw new ChatbotError('Gemini AI Studio prepayment credits are depleted (HTTP 402).', 402);
       }
       if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        if (cachedContentName && isCachedContentError(res.status, errBody)) {
+          await invalidateExplicitCache({
+            supabase: input.supabase, cacheKey: 'chatbot_reply', model,
+            systemHeader: cacheHeader, staticPromptText: systemInstruction,
+          });
+          cachedContentName = null;
+          continue;
+        }
         if (RETRYABLE_HTTP.has(res.status) && attempt < 2) {
           await sleep(backoffs[attempt]);
           continue;
         }
-        const errBody = await res.text().catch(() => '');
         throw new ChatbotError(`Gemini request failed (${res.status}): ${errBody.slice(0, 180)}`, 502);
       }
       const json = (await res.json()) as {

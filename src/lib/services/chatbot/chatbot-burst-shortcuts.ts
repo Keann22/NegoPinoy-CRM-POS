@@ -1,42 +1,24 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
   BuyerNeedsMemory,
+  ChatbotSettings,
+  ChatbotTopic,
   EscalationKind,
   MetaTransferReason,
   OrderIntakeDraft,
 } from '@/types';
 import { assuranceLineForCopilotAction } from './chatbot-assurance-lines';
+import {
+  isPureCourtesyClosingBurst,
+  normalizeSafeOrderClosingTopic,
+} from './chatbot-closing-classifier';
 import { loadCustomerContext } from './chatbot-customer-context';
 import { isPaymentReceiptCaption } from './chatbot-product-ranking';
 import type { GeneratedChatbotReply } from './chatbot-reply-engine';
 import type { RetrievedChatbotContext } from './chatbot-retrieval-service';
-import { isStickerImageUrl } from './meta-thread-state';
 
-const CONFIRMATION_PROMPT_RE =
-  /\b(confirm|ituloy|tuloy\s+na|pa-?send\s+po|name\s+and\s+address|delivery\s+address|contact\s+number|mobile\s+number|aling?\s+(?:size|color|variant)|anong?\s+(?:size|color|variant|payment))\b/i;
+export { isPureCourtesyClosingBurst, normalizeSafeOrderClosingTopic };
 
-const NON_CLOSING_CONTENT_RE =
-  /\b(magkano|hm|how|price|avail|available|order|cancel|bayad|paid|gcash|ship|deliver|track|status|follow\s*up|update\s+po|may\s+update|kelan|kailan|saan|ano|alin|ilan|pwede|puwede|pede|palit|dagdag|kulang|sira|basag|refund|issue|problem|hold|wait|hintay|bukas|mamaya|next|sahod|reserve|mine|kuha|bili|bibili|patingin|pic|photo|video|installment|lay-?away|hulog|cod)\b/i;
-
-const GRATITUDE_WORDS = new Set([
-  'ty', 'tysm', 'tnx', 'thx', 'thanks', 'thank',
-  'salamat', 'slamat', 'salamt', 'salmat', 'tyvm', 'appreciate',
-]);
-
-const COURTESY_CLOSING_WORDS = new Set([
-  ...GRATITUDE_WORDS,
-  'you', 'so', 'much', 'very', 'po', 'opo', 'maraming', 'madami', 'madaming',
-  'ok', 'okay', 'oki', 'okie', 'cge', 'sige', 'sge', 'noted', 'copy',
-  'lang', 'na', 'din', 'rin', 'naman', 'maam', 'mam', 'sir', 'sis', 'ate', 'kuya', 'boss', 'ms',
-  'sa', 'for', 'the', 'info', 'update', 'reply', 'response', 'sagot', 'tulong', 'help', 'time',
-  'god', 'bless', 'ingat', 'take', 'care', 'have', 'a', 'good', 'day', 'night', 'morning', 'afternoon', 'evening',
-  'pooo', 'poo', 'he', 'hehe', 'hihi', 'haha',
-]);
-
-const COURTESY_EMOJI_PUNCT_RE =
-  /[👍🙏❤️❤😊☺👌🥰😍😄😁💕💖🫶✨🤗🙂👋😂🤣😘😉👏🙌🎉\uFE0F.,!~'"…]+/g;
-
-const STICKER_OR_THUMB_TEXT_RE = /^(\[sent a sticker\]|\[thumbs up\])$/i;
 const PLACEHOLDER_MEDIA_TEXT_RE = /\[(sent a photo|sent an attachment|sent a sticker)\]/gi;
 
 const FAST_ROUTE_QUESTION_RE =
@@ -44,85 +26,6 @@ const FAST_ROUTE_QUESTION_RE =
 
 const NON_PAYMENT_INTENT_RE =
   /\b(cancel|pa-?cancel|refund|sira|basag|kulang|mali(?:ng)?\s+item|dagdag|pa-?add|isabay|palit|swap|mag-?order|order\s+(?:pa|ulit|din|rin)|bili|bibili|anong?\s+size|ilang?\s+(?:pcs|liters|kg|kilo)|sf\s+to|shipping\s+fee|lalamove|bus\s+shipping|victory\s+liner)\b/i;
-
-function isStickerOrEmojiOnlyLine(
-  text: string,
-  imageUrl: string | null
-): boolean {
-  if (
-    isStickerImageUrl(imageUrl) &&
-    (!text ||
-      text === '[Sent a photo]' ||
-      text === '[Sent a sticker]' ||
-      text === '[Thumbs up]')
-  ) {
-    return true;
-  }
-  if (!text) return false;
-  if (STICKER_OR_THUMB_TEXT_RE.test(text)) return true;
-  if (text.includes('?') || /[a-z0-9]/i.test(text)) return false;
-  const stripped = text.replace(COURTESY_EMOJI_PUNCT_RE, '').trim();
-  return stripped.length === 0;
-}
-
-function isGratitudeClosingLine(text: string): boolean {
-  if (!text || text.includes('?') || /\d/.test(text)) return false;
-  if (NON_CLOSING_CONTENT_RE.test(text)) return false;
-  const normalized = text
-    .replace(COURTESY_EMOJI_PUNCT_RE, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
-  if (!normalized) return false;
-  const words = normalized.split(' ');
-  if (words.length < 1 || words.length > 8) return false;
-  const hasGratitude =
-    words.some((w) => GRATITUDE_WORDS.has(w)) || normalized.includes('god bless');
-  if (!hasGratitude) return false;
-  return words.every((w) => COURTESY_CLOSING_WORDS.has(w));
-}
-
-/**
- * #4: True only for pure thank-you / sticker / emoji-only closings where no
- * confirmation prompt or active order draft is waiting. Never skips bare
- * confirmations like "Opo", "Yes po", "Ok po", "Sige po", or "Noted po".
- */
-export function isPureCourtesyClosingBurst(params: {
-  customerLines: Array<{
-    message_text?: string | null;
-    metadata?: Record<string, unknown> | null;
-  }>;
-  attachmentUrl: string | null;
-  earlierTranscript: Array<{
-    sender: 'customer' | 'agent' | 'bot' | 'sales' | 'our_bot' | 'meta_ai';
-    text: string;
-    createdAt: string;
-  }>;
-  hasActiveOrderDraft: boolean;
-  hasActivePendingHandoff: boolean;
-}): boolean {
-  if (params.attachmentUrl) return false;
-  if (params.customerLines.length === 0) return false;
-  if (params.hasActiveOrderDraft) return false;
-
-  for (let i = params.earlierTranscript.length - 1; i >= 0; i--) {
-    const entry = params.earlierTranscript[i];
-    if (entry.sender === 'customer') continue;
-    if (CONFIRMATION_PROMPT_RE.test(entry.text || '')) return false;
-    break;
-  }
-
-  return params.customerLines.every((line) => {
-    const text = String(line.message_text || '').trim();
-    const imgUrl =
-      typeof line.metadata?.image_url === 'string'
-        ? line.metadata.image_url
-        : null;
-    return (
-      isStickerOrEmojiOnlyLine(text, imgUrl) || isGratitudeClosingLine(text)
-    );
-  });
-}
 
 /**
  * #1: Fast-route obvious payment receipt photos straight to AI Copilot,
@@ -206,6 +109,8 @@ export function shouldSkipAiAnswerChecker(params: {
   aiFailed: boolean;
   photoDraftReplaced: boolean;
   isPendingNudge: boolean;
+  topic?: ChatbotTopic;
+  draftReply?: string;
 }): { skipAll: boolean; skipAiOnly: boolean; reason: string | null } {
   if (params.aiFailed || params.photoDraftReplaced || params.isPendingNudge) {
     return { skipAll: true, skipAiOnly: true, reason: 'fixed_text' };
@@ -222,6 +127,16 @@ export function shouldSkipAiAnswerChecker(params: {
   }
   if (params.confidence < params.ruleMinConfidence) {
     return { skipAll: false, skipAiOnly: true, reason: 'below_min_confidence' };
+  }
+  if (params.topic === 'general_greeting' && params.draftReply) {
+    const hasPriceOrNumber = /₱|\b\d{3,}\b/.test(params.draftReply);
+    const hasPolicyKeyword =
+      /\b(?:cod|lay-?away|layaway|installment|warranty|gcash|free\s+shipping|refund|discount|spx|bus\s+shipping)\b/i.test(
+        params.draftReply
+      );
+    if (!hasPriceOrNumber && !hasPolicyKeyword) {
+      return { skipAll: false, skipAiOnly: true, reason: 'greeting_no_price' };
+    }
   }
   return { skipAll: false, skipAiOnly: false, reason: null };
 }

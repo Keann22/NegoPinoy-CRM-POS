@@ -1,3 +1,4 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
   CopilotActionPayload,
   MessengerAiActionType,
@@ -6,8 +7,19 @@ import { CopilotError, type BurstContext } from './messenger-context-builder';
 import { parseAnalyzedPayload } from './messenger-payload-parser';
 import { callColabChatJson, isColabLlmEnabled } from '@/lib/ai/colab-llm';
 import { logGeminiCacheHit, type GeminiUsageMetadata } from '@/lib/ai/gemini-prompt-utils';
+import {
+  buildGenerateContentBody,
+  getOrCreateExplicitCache,
+  invalidateExplicitCache,
+  isCachedContentError,
+} from '@/lib/ai/gemini-context-cache';
 import { isFuturePaymentPromiseText } from '@/lib/messenger-ai/card-guard-rules';
 import { buildAnalyzerPrompt, buildAnalyzerPromptParts } from './messenger-ai-analyzer-prompt';
+import {
+  resolveCopilotThinkingBudget,
+  screenBurstWithLiteModel,
+  shouldBypassCopilotScreener,
+} from './copilot-prefilter';
 
 export { buildAnalyzerPrompt, buildAnalyzerPromptParts };
 
@@ -45,13 +57,33 @@ async function fetchImageInline(url: string): Promise<{ mimeType: string; data: 
 
 export async function analyzeMessengerBurst(
   ctx: BurstContext,
-  enabledTypes: MessengerAiActionType[]
+  enabledTypes: MessengerAiActionType[],
+  opts?: { supabase?: SupabaseClient }
 ): Promise<AnalyzedBurstAction> {
   const useColab = isColabLlmEnabled();
   const apiKey = process.env.GEMINI_API_KEY;
   if (!useColab && !apiKey) throw new CopilotError('GEMINI_API_KEY is not configured on the server.', 500);
   if (enabledTypes.length === 0) {
     return { actionType: 'none', confidence: 0, ambiguousOrder: false, orderId: null, aiReasoning: 'No enabled actions.', summaryTaglish: '', draftReply: null, proposedPayload: null };
+  }
+
+  if (!useColab) {
+    const bypass = shouldBypassCopilotScreener(ctx);
+    if (!bypass.bypass) {
+      const screen = await screenBurstWithLiteModel(ctx, apiKey!);
+      if (!screen.needsCopilot) {
+        return {
+          actionType: 'none',
+          confidence: 0.9,
+          ambiguousOrder: false,
+          orderId: null,
+          aiReasoning: `Lite screener skipped full scan: ${screen.reason}`,
+          summaryTaglish: '',
+          draftReply: null,
+          proposedPayload: null,
+        };
+      }
+    }
   }
 
   const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
@@ -71,6 +103,17 @@ export async function analyzeMessengerBurst(
       maxTokens: 2048,
     });
   } else {
+    const cacheHeader = 'You are the AI Sales Copilot for NegosyantengPinoy.Ph. Follow the cached rules and JSON schema strictly.';
+    let cachedContentName = await getOrCreateExplicitCache({
+      supabase: opts?.supabase, apiKey: apiKey!, cacheKey: 'copilot_analyzer', model,
+      systemHeader: cacheHeader, staticPromptText: systemInstruction,
+    });
+    const generationConfig = {
+      temperature: 0.15,
+      responseMimeType: 'application/json',
+      maxOutputTokens: 2560,
+      thinkingConfig: { thinkingBudget: resolveCopilotThinkingBudget(ctx, Boolean(inlineImg)) },
+    };
     for (let attempt = 0; attempt < 3; attempt++) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 28_000);
@@ -81,16 +124,7 @@ export async function analyzeMessengerBurst(
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: ctrl.signal,
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: systemInstruction }] },
-            contents: [{ parts }],
-            generationConfig: {
-              temperature: 0.15,
-              responseMimeType: 'application/json',
-              maxOutputTokens: 2560,
-              thinkingConfig: { thinkingBudget: Math.max(0, Number(process.env.COPILOT_THINKING_BUDGET ?? 512)) },
-            },
-          }),
+          body: JSON.stringify(buildGenerateContentBody({ cachedContentName, systemInstruction, parts, generationConfig })),
         }
       );
 
@@ -98,11 +132,19 @@ export async function analyzeMessengerBurst(
         throw new CopilotError('Gemini AI Studio prepayment credits are depleted (HTTP 402). Top up credits to scan chats.', 402);
       }
       if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        if (cachedContentName && isCachedContentError(res.status, errBody)) {
+          await invalidateExplicitCache({
+            supabase: opts?.supabase, cacheKey: 'copilot_analyzer', model,
+            systemHeader: cacheHeader, staticPromptText: systemInstruction,
+          });
+          cachedContentName = null;
+          continue;
+        }
         if (RETRYABLE_HTTP.has(res.status) && attempt < 2) {
           await sleep(backoffs[attempt]);
           continue;
         }
-        const errBody = await res.text().catch(() => '');
         throw new CopilotError(`Gemini request failed (${res.status}): ${errBody.slice(0, 180)}`, 502);
       }
       const json = (await res.json()) as {

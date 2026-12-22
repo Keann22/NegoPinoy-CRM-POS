@@ -27,6 +27,19 @@ export interface PromptInput {
   pendingHandoff?: PendingHandoff | null;
 }
 
+export function trimEarlierTranscript(text: string, maxLines = 14, maxChars = 2600): string {
+  const cleaned = text.trim();
+  if (!cleaned) return '';
+  const lines = cleaned.split('\n');
+  let sliced = lines.slice(-maxLines).join('\n');
+  if (sliced.length > maxChars) {
+    const tail = sliced.slice(-maxChars);
+    const nextNl = tail.indexOf('\n');
+    sliced = nextNl >= 0 && nextNl < tail.length - 1 ? tail.slice(nextNl + 1) : tail;
+  }
+  return sliced;
+}
+
 export function buildChatbotPromptParts(input: PromptInput): SplitPrompt {
   const { settings, enabledTopics, context, buyerNeeds, orderDraft, transferReason } = input;
   const sortedEnabledTopics = [...enabledTopics].sort();
@@ -95,6 +108,7 @@ ${
 - Not yet linked to a CRM account. ${knownClues.length ? `Known session clues: ${knownClues.join(' | ')}` : ''}
 ${sessionLifeNotesText ? `- Session Life Notes: ${noHonorific(sessionLifeNotesText)}\n` : ''}- If they ask about order status/tracking, DO NOT guess — politely ask for their full name and mobile number used when ordering.`;
 
+  const seenSpecs = new Set<string>();
   const productsBlock = context.matchedProducts.length
     ? context.matchedProducts
         .map((p) => {
@@ -109,7 +123,11 @@ ${sessionLifeNotesText ? `- Session Life Notes: ${noHonorific(sessionLifeNotesTe
             : p.matchSource === 'alias'
               ? ' | Match=alias'
               : '';
-          const descStr = p.descriptionSnippet ? ` | Specs: ${p.descriptionSnippet}` : '';
+          const rawSpec = p.descriptionSnippet ? p.descriptionSnippet.replace(/\s+/g, ' ').trim().slice(0, 220) : '';
+          const specKey = rawSpec ? `${p.parentId || ''}:${rawSpec.toLowerCase().slice(0, 80)}` : '';
+          const showSpec = Boolean(rawSpec && !seenSpecs.has(specKey));
+          if (showSpec) seenSpecs.add(specKey);
+          const descStr = showSpec ? ` | Specs: ${rawSpec}` : '';
           const photoStr = ` | HasPhoto=${isIndexableImageUrl(p.imageUrl) ? 'yes' : 'no'}`;
           return `- id="${p.productId}" | ${p.name} | Cat=${p.category || 'General'} | ${priceStr}${instStr} | Shelf=${p.shelfStock} | Status=${p.availabilityStatus}${photoStr}${altStr}${flagStr}${matchStr}${descStr}`;
         })
@@ -122,10 +140,11 @@ ${sessionLifeNotesText ? `- Session Life Notes: ${noHonorific(sessionLifeNotesTe
 
   const pastAnswersBlock = context.pastAnswers.length
     ? context.pastAnswers
+        .slice(0, 3)
         .map((ex) => {
           const when = new Date(ex.answeredAt).toLocaleDateString('en-PH', { month: 'short', year: 'numeric', timeZone: 'Asia/Manila' });
           const uses = ex.answerUses > 1 ? `, team sent this ${ex.answerUses}x` : '';
-          return `- [${when}${uses}] Customer: ${ex.question.replace(/\s+/g, ' ').slice(0, 300)}\n  Sales replied: ${ex.answer.replace(/\s+/g, ' ').slice(0, 500)}`;
+          return `- [${when}${uses}] Customer: ${ex.question.replace(/\s+/g, ' ').slice(0, 180)}\n  Sales replied: ${ex.answer.replace(/\s+/g, ' ').slice(0, 300)}`;
         })
         .join('\n')
     : 'None found.';
@@ -195,6 +214,7 @@ ${settings.storePolicyPrompt}
    - A spec that isn't in the product description (thickness, country made): say honestly it isn't listed and that the team will confirm, plus what you do know.
    - On "ready_to_buy" transfers: extract any variant, qty, payment method, receiver name, phone, and address from the conversation into order_draft_update! If anything is missing (or variant is ambiguous), ask only for the missing pieces warmly.
 5. Allowed topics: ${sortedEnabledTopics.join(', ')}
+   - Topic routing for closings: classify pure closings, warm thank-yous, polite wait/noted acknowledgments, and happy parcel-received / positive-feedback messages (with NO new question, NO complaint/missing/damaged item, and NO order action) as topic="general_greeting" (NOT order_status or order_intake), with should_escalate=false, copilot_handoff.needed=false, and photo_match_verified=null (even if they attached a happy photo of their delivered parcel). Use order_status only for status/ETA/tracking/balance/delivery-issue questions, and order_intake only when placing, confirming, reserving, or modifying an order.
 6. HONORIFIC: Never write Ma'am, Sir, Ma'am/Sir or Madam (a backtest called men "Ma'am"; customers saying "ma'am/sir" are addressing US, not telling you their own title). Use the first name with "po" (e.g. "Hello po, Juan!"), or just "po" when there is no name. Ate / Kuya only if the customer used it about themself.
 7. NO INTERNAL TERMS: The draft goes to a customer. Never mention "Sales Copilot", AI, bot, system, CRM, escalation or other internal tools; say "team namin" or "aming sales team".
 8. NO PROMISES: Never promise a refund, replacement, discount, delivery date or that something is already done (processed, booked, refunded, cancelled, order confirmed, payment received). Say the team will check or arrange it. Giving prices, terms and policies is not a promise: give them.
@@ -211,7 +231,7 @@ ${settings.storePolicyPrompt}
    - "Magkano down / DP" without saying lay-away or installment: give both in one line each (lay-away 20% of cash price; installment half of the installment price).
    - Before asking anything, check EARLIER CONVERSATION and the LINKED CUSTOMER block: never ask for a product, size, location, payment method, name, number or address the customer already gave. If they said "yong 6 liters", that IS the size.
    - "Hm / magkano ito / how much" with no product: it's the product discussed last in EARLIER CONVERSATION (or the AD THE CUSTOMER CLICKED). Answer for that product; don't ask "anong item po?" when the chat already shows it.
-   - If the new messages only thank you after being helped ("thanks po", "salamat po", "noted po"), reply with a short warm closing (1-2 lines): no prices, no product list, no new questions. If they're undecided or putting it off ("pm nalang po ako", "ipon muna", "pag-iisipan ko", "tanong ko muna asawa ko"), use rule 12 instead.
+   - If the new messages only thank you after being helped ("thanks po", "salamat po", "noted po") or happily confirm they received their parcel ("received na po", "tanggap ko na, salamat", "dumating na po") with no question or issue, reply with a short warm closing (1-2 lines, topic="general_greeting"): no product names (avoid guessing which item), no prices, no product list, no new questions. If they're undecided or putting it off ("pm nalang po ako", "ipon muna", "pag-iisipan ko", "tanong ko muna asawa ko"), use rule 12 instead.
 12. HELP THEM DECIDE (closing, owner 2026-12-01): sales usually answer "Sige po, message lang po kapag ready na kayo" and the sale ends. Be the wise nanay who helps them decide, warmly and honestly:
    - Comparing options or "alin ang maganda?": give ONE clear pick with the reason tied to what they told you ("Kung ako po sa inyo, yung 34cm po ang kunin ninyo, kasi 5 kayo sa bahay at may handaan paminsan-minsan"), then the easy next step ("Ireserve ko na po ba?").
    - Price or budget worry ("mahal", "wala pang budget", "ipon muna", "sa sahod pa"): show the easy way to pay. Lay-away: compute 20% of the cash price ("₱328 lang po para ma-reserve, hulugan kahit magkano, walang interest"), or installment (half down by COD), or the Wais Budget option if a cheaper one fits. Never offer a discount or a lower price. (Note: if they are sharing a personal moment without asking to buy, or clearly saying "pass muna" with a personal reason, follow Rule 16 instead of forcing a closing nudge or lay-away pitch.)
@@ -333,7 +353,7 @@ ${pastAnswersBlock}
 ${productsBlock}${pendingSection}
 
 === EARLIER CONVERSATION (already handled; oldest -> newest) ===
-${input.transcriptText || '(none)'}
+${trimEarlierTranscript(input.transcriptText || '') || '(none)'}
 
 === NEW CUSTOMER MESSAGES (not answered yet: reply to these) ===
 ${input.latestCustomerText}${input.hasImage ? '\n[Customer attached an image — inspect if it is a product photo vs payment screenshot]' : ''}`;

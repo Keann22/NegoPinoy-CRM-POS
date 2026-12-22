@@ -251,7 +251,7 @@ export async function handleChatbotCopilotHandoff(
     }
 
     // Case C: Complex CRM action or ambiguous photo -> run Copilot analyzer with Chatbot's instruction in context.
-    const result = await analyzeMessengerBurst(ctx, analyzerEnabledTypes);
+    const result = await analyzeMessengerBurst(ctx, analyzerEnabledTypes, { supabase });
     const emptyPay =
       result.actionType === 'payment_proof' &&
       result.proposedPayload?.kind === 'payment_proof' &&

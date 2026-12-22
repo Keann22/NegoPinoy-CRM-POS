@@ -8,8 +8,11 @@ import {
   buildFastRoutePaymentGeneratedReply,
   isFastRoutePaymentReceiptBurst,
   isPureCourtesyClosingBurst,
+  normalizeSafeOrderClosingTopic,
   shouldSkipAiAnswerChecker,
 } from '@/lib/services/chatbot/chatbot-burst-shortcuts';
+import { isHappyOrderReceivedCaption } from '@/lib/services/chatbot/chatbot-closing-classifier';
+import type { ChatbotTopicRule } from '@/types';
 import { checkChatbotAnswer } from '@/lib/services/chatbot/chatbot-answer-checker';
 
 async function main() {
@@ -323,6 +326,148 @@ async function main() {
     true,
     'thank-you after generic closing should skip'
   );
+
+  // Diacritic & ma'am contraction gratitude closings
+  for (const msg of [
+    "Thank you po ma'am",
+    'Thank u po',
+    'Ay salamat',
+    'Sege mam salamat',
+    'Salamat po, no problemo po.',
+    'OK po. No problem po. Thank you po',
+    "Ok napo ma'am salamat po",
+    'salamàt po',
+  ]) {
+    assert.equal(closingOk(msg), true, `expected Taglish gratitude closing to skip: "${msg}"`);
+  }
+
+  // Affirmative + gratitude protection
+  assert.equal(
+    closingOk('Yes po salamat po', 'Na-ship na po parcel ninyo.'),
+    true,
+    'affirmative+gratitude after statement should skip'
+  );
+  assert.equal(
+    closingOk('Yes po salamat po', 'Pwede po bang rectangle na lang ang placemat?'),
+    false,
+    'affirmative+gratitude after non-generic question must NOT skip'
+  );
+
+  // Passive acks & patient-wait closings after statement
+  const statementReply = 'Na-ship na po parcel ninyo. Hintayin na lang po ang rider.';
+  for (const msg of [
+    'Noted ms.',
+    'Copy po',
+    'Ahh ok',
+    'Ah ok ....',
+    'Okie',
+    'Ok lng po',
+    'Ok lang po no prob',
+    'Ok lng take ur time',
+    'Ok lng willing to wait',
+    'Ok wait ko nlang',
+    'Oky hinty q',
+    'Sige po, wait ko na lang po text/call ng rider.',
+  ]) {
+    assert.equal(closingOk(msg, statementReply), true, `expected passive ack/wait after statement to skip: "${msg}"`);
+  }
+
+  // Negative safety cases after statement (must NOT skip)
+  for (const msg of ['Opo', 'Yes po', 'Ok po', 'Sige po', 'Cge po', 'Cge po ok lang', 'Opo oks lang', 'Wait ko lang yun ate ko kung sasabay sya']) {
+    assert.equal(closingOk(msg, statementReply), false, `unsafe confirmation must NOT skip after statement: "${msg}"`);
+  }
+  assert.equal(
+    isPureCourtesyClosingBurst({
+      customerLines: [{ message_text: 'Noted po' }],
+      attachmentUrl: null,
+      earlierTranscript: [],
+      hasActiveOrderDraft: false,
+      hasActivePendingHandoff: false,
+    }),
+    false,
+    'Noted po with empty earlierTranscript must NOT skip'
+  );
+
+  // Happy parcel-received & normalizeSafeOrderClosingTopic
+  for (const msg of [
+    'Ok n maam recieved n un parcel',
+    'Thnx sis Rcvd n item pressure cooker',
+    'Tanggap ko na, salamat',
+    "Ok napo ma'am received items na po salamat po ng marami",
+    'Maam na received na po ng family ko po ang order kung rice barrel …thank you po',
+    '[Sent a photo] Natanggap Kona po.. A gift for myself 💐',
+    '[Sent a photo] Thank you po received order ☺️☺️ I love it',
+  ]) {
+    assert.equal(isHappyOrderReceivedCaption(msg), true, `expected happy received caption: "${msg}"`);
+  }
+
+  for (const msg of [
+    'Ok mam mgkanu po lahat Nakuha kuna mam thank u',
+    '[Sent a photo] Ito wala naman po itong takip maam Dumating na order ko',
+    '[Sent a photo] Dlawa ang upi',
+    'Ok n po tumawag n Doble singil😁Pero ok lng pasko nmn po',
+    '[Sent a photo] Paid na po thank u',
+    'Thank you po, kelan po darating yung isa?',
+  ]) {
+    assert.equal(isHappyOrderReceivedCaption(msg), false, `issue/question/payment must NOT match happy received: "${msg}"`);
+  }
+
+  const ruleMap = new Map<string, ChatbotTopicRule>([
+    [
+      'general_greeting',
+      {
+        topic: 'general_greeting',
+        label: 'Greetings',
+        description: '',
+        enabled: true,
+        mode: 'auto_send',
+        minConfidence: 0.85,
+        updatedAt: '2026-12-23T00:00:00Z',
+        updatedByName: null,
+      },
+    ],
+  ]);
+
+  const makeGen = (over: Partial<{ topic: 'order_status' | 'order_intake'; shouldEscalate: boolean; aiFailed: boolean; needed: boolean; draftReply: string }> = {}) => ({
+    topic: over.topic ?? ('order_status' as const),
+    shouldEscalate: over.shouldEscalate ?? false,
+    aiFailed: over.aiFailed ?? false,
+    copilotHandoff: { needed: over.needed ?? false, intent: 'none' as const, instruction: null, orderId: null },
+    draftReply: over.draftReply ?? 'Maraming salamat po sa tiwala! Enjoy po sa order ninyo! 😊',
+  });
+
+  const flipped = makeGen({ topic: 'order_status' });
+  assert.equal(
+    normalizeSafeOrderClosingTopic({ generated: flipped, latestCustomerText: 'Tanggap ko na, salamat', ruleMap }),
+    true
+  );
+  assert.equal(flipped.topic, 'general_greeting');
+
+  const flippedIntake = makeGen({ topic: 'order_intake' });
+  assert.equal(
+    normalizeSafeOrderClosingTopic({ generated: flippedIntake, latestCustomerText: 'Salamat po, no problemo po.', ruleMap }),
+    true
+  );
+  assert.equal(flippedIntake.topic, 'general_greeting');
+
+  for (const [label, gen, text] of [
+    ['price in draft', makeGen({ draftReply: 'Salamat po! Yung rice barrel ay ₱1,640 po.' }), 'Tanggap ko na, salamat'],
+    ['shouldEscalate', makeGen({ shouldEscalate: true }), 'Tanggap ko na, salamat'],
+    ['copilotHandoff needed', makeGen({ needed: true }), 'Tanggap ko na, salamat'],
+    ['question in message', makeGen(), 'Thank you po, kelan po darating yung isa?'],
+    ['damage complaint', makeGen(), '[Sent a photo] Dlawa ang upi'],
+    ['missing lid', makeGen(), '[Sent a photo] Ito wala naman po itong takip maam Dumating na order ko'],
+    ['double billing', makeGen(), 'Ok n po tumawag n Doble singil😁Pero ok lng pasko nmn po'],
+    ['paid receipt', makeGen(), '[Sent a photo] Paid na po thank u'],
+    ['mgkanu shorthand', makeGen(), 'Ok mam mgkanu po lahat Nakuha kuna mam thank u'],
+  ] as const) {
+    assert.equal(
+      normalizeSafeOrderClosingTopic({ generated: gen, latestCustomerText: text, ruleMap }),
+      false,
+      `should NOT reclassify (${label})`
+    );
+    assert.notEqual(gen.topic, 'general_greeting', `topic should stay unchanged (${label})`);
+  }
 
   console.log('CHATBOT_BURST_SHORTCUTS_TESTS_PASSED');
 }
