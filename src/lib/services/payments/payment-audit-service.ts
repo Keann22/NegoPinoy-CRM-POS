@@ -12,6 +12,9 @@ import type {
 
 const AUDIT_START_DATE = '2026-07-01T00:00:00+08:00';
 const OVERDUE_DAYS = 10;
+// Completed with no ship date (walk-in, Lalamove/Grab pick-up, rider COD): the money should come in
+// within days, not after a courier remittance (review 2026-12-23: 40 such orders owed ~₱119k unlisted).
+const NO_SHIP_DATE_OVERDUE_DAYS = 3;
 const DAY_MS = 86400000;
 
 interface RawAuditOrder {
@@ -20,6 +23,7 @@ interface RawAuditOrder {
   order_date: string | null;
   created_at: string;
   shipped_at: string | null;
+  completed_at: string | null;
   status: string;
   payment_method: string | null;
   shipping_payment_type: string | null;
@@ -47,7 +51,7 @@ async function allAuditOrders(supabase: SupabaseClient): Promise<RawAuditOrder[]
     const { data, error } = await supabase
       .from('orders')
       .select(
-        'id, customer_id, order_date, created_at, shipped_at, status, payment_method, shipping_payment_type, total_amount, amount_paid, balance_due, subtotal, total_discount, insurance_fee, shipping_fee, tracking_number, notes, sales_person_name, boxes_config, customers(full_name, store_credit), payments(amount, status)',
+        'id, customer_id, order_date, created_at, shipped_at, completed_at, status, payment_method, shipping_payment_type, total_amount, amount_paid, balance_due, subtotal, total_discount, insurance_fee, shipping_fee, tracking_number, notes, sales_person_name, boxes_config, customers(full_name, store_credit), payments(amount, status)',
       )
       .gte('created_at', AUDIT_START_DATE)
       .neq('status', 'Cancelled')
@@ -113,9 +117,19 @@ export async function getPaymentAuditData(supabase: SupabaseClient): Promise<Pay
     const orderDate = o.order_date || o.created_at;
 
     // 1. Unremitted Shipped (>10d)
-    if (['Shipped', 'Completed'].includes(o.status) && balance > 0.99 && o.shipped_at) {
-      const daysSinceShipped = Math.max(0, Math.floor((now - new Date(o.shipped_at).getTime()) / DAY_MS));
-      if (daysSinceShipped >= OVERDUE_DAYS) {
+    // A Completed order with no ship date left the warehouse when it was completed (walk-in,
+    // customer pick-up, Lalamove rider COD). Installment / lay-away balances there are expected.
+    const leftAt =
+      o.shipped_at ||
+      (o.status === 'Completed' &&
+      o.completed_at &&
+      !['Installment', 'Lay-away'].includes(o.payment_method || '')
+        ? o.completed_at
+        : null);
+    const overdueAfterDays = o.shipped_at ? OVERDUE_DAYS : NO_SHIP_DATE_OVERDUE_DAYS;
+    if (['Shipped', 'Completed'].includes(o.status) && balance > 0.99 && leftAt) {
+      const daysSinceShipped = Math.max(0, Math.floor((now - new Date(leftAt).getTime()) / DAY_MS));
+      if (daysSinceShipped >= overdueAfterDays) {
         unremittedCod.push({
           id: o.id,
           shortId,
@@ -125,7 +139,7 @@ export async function getPaymentAuditData(supabase: SupabaseClient): Promise<Pay
           paymentMethod: o.payment_method || 'COD',
           orderStatus: o.status,
           trackingNumber: o.tracking_number,
-          shippedAt: o.shipped_at,
+          shippedAt: leftAt,
           daysSinceShipped,
           totalAmount: total,
           amountPaid: paid,

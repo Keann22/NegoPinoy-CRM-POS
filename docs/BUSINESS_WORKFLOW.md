@@ -852,6 +852,10 @@ receipt). One save:
   tips "Address her using 'Ma'am'"; 2,778 profiles, Lloyd among them): cleaned to the first name,
   and honorific tips removed (backup local: scripts/reports/2026-12-03-persona-honorific-text-backup.json).
   The chatbot also strips "Ma'am/Sir + name" and drops honorific tips from any persona text it reads.
+  **Enforced in code (2026-12-23):** with Auto-Send on, 109 of 678 replies the bot sent on Dec 21-22
+  still said Ma'am / Sir (it copied customers' "ma'am/sir", which is addressed to us). Every bot-written
+  text (replies, follow-ups, comment replies, cancel-save) now loses Ma'am / Sir / Madam before it is
+  saved or sent; what staff type is never changed.
 - **Open question for the owners:** should an installment that was delivered
   but still owes count as overdue (payment follow-up, no pitch)? Today only
   lay-aways and installments not yet shipped count. Found 2026-11-25: Marilyn
@@ -1772,6 +1776,7 @@ Owner decisions (2026-12-01):
   - **Touch 2 (~10h high-intent / ~20h standard):** **Tailored Product Recommendation** — picks 1 in-stock (`shelfNumberOf() > 0`, no active Out-at-Supplier flag, not recently bought) alternative or natural pairing + catalog product photo + exact price (**no product links/URLs** until reviewed by owner).
   - **Touch 3 (~21.5h, high-intent `ready` / `deciding` / `budget` ONLY, `>= 6h` after Touch 2):** ultra-short zero-pressure closing door-opener. Cold `asked`/`thinking` leads stop at Touch 2.
   - Quiet hours remain 9 PM–8 AM PHT; stops immediately if the customer replies, orders, complains, or has an overdue lay-away.
+  - **They went out late (Claude review, 2026-12-23):** the scan ran last in the 1-minute cron, on whatever time was left (usually none), so only ~6-12 follow-ups were drafted an hour and Touch 1 reached customers 18-23 h after their last message (Dec 21: 51 expired unsent, 6 of 72 customers got a 2nd touch). It now starts alongside the chatbot scan with its own 25 s (one run per 3 minutes, up to 5 drafts each).
 - **Delivered via Pancake (1-click Send via Pancake or controlled Auto-Send):** Sales can send directly from the follow-up pop-up (with optional Stage 2 catalog photo toggle), or Copy + Mark Sent. Auto-Send only fires when **both** `auto_send_enabled` (Master Auto-Send) and `followup_auto_send_enabled` are ON in `/dashboard/simulator` (guarded by live Pancake sync, real-reply & recent-human-followup checks, active session-pause & open Copilot/escalation card blocks, and same-family product matching). While Auto-Send is ON, Sales pop-up & Messenger Desk → Follow-ups surface only failed sends (`delivery_error`) instead of nagging on auto-queued rows. Touch 1/2/3 reply rates and 7-day orders/revenue are tracked on `/dashboard/simulator`.
 
 How it works (built 2026-12-01):
@@ -2100,3 +2105,4 @@ How it works (built 2026-12-01):
 - **Stock & Priority List:** Entering `Customer Pick-up` keeps pieces committed off `shelf_stock` (just like `Packed`), clears the order from the Priority List and Procurement Need-to-Buy, auto-releases active ship holds, and auto-completes prior open fulfillment tasks. Cancelling from `Customer Pick-up` returns pieces to `shelf_stock` and creates the put-back task.
 - **Release → `Completed` with Payment Gate:** Tapping **Mark Picked Up** runs `evaluateDispatchPaymentGate`: Walk-in orders require full payment (Cash via Cash Box or GCash/Bank) unless overridden by Owner/Admin; Lalamove/Grab orders allow rider COD/COP confirmation or Owner/Admin override. Online payments logged while in `Customer Pick-up` do not auto-complete the order before physical handoff.
 - **Overdue Reminders:** Daily cron (`remindOverdueCustomerPickups` in `/api/cron/recount-reminder`) creates one `customer_pickup_overdue` task for the customer's assigned Sales Agent (fallback: order's sales rep → Owners) once `pickup_expected_date < today` (PHT), stamped via `pickup_reminded_on` so it only alerts once per day and auto-closes when rescheduled, moved back, or picked up.
+- **Released but still owing (Claude review, 2026-12-23):** a Lalamove/Grab release on "rider collected COD" (or an owner override) completes the order with the balance still owed and no ship date, so no list showed it (40 older walk-in / Lalamove orders owed ₱129k this way). The Payment & Remittance Audit now lists any Completed order with no ship date that still owes (not installment / lay-away) 3 days after completion, and Owner To-Do counts those from the last 60 days.

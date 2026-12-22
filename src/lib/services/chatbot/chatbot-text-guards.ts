@@ -29,6 +29,33 @@ export function withoutUrgency(text: string): string {
   return out.replace(/[ \t]+\n/g, '\n').trim();
 }
 
+const HONORIFIC = String.raw`(?:ma['’]?am\s*\/\s*sir|sir\s*\/\s*ma['’]?am|ma['’]?am|maam|mam|madam|sir)`;
+const HONORIFIC_ANY_RE = new RegExp(String.raw`\b${HONORIFIC}\b`, 'iu');
+// A line that starts with one ("Sir, available po"): drop it and its comma, capitalize what follows.
+const HONORIFIC_LINE_START_RE = new RegExp(String.raw`(^|\n)([ \t]*)${HONORIFIC}\b\.?[ \t]*[,;]?[ \t]*(\p{L})`, 'giu');
+// ", Ma'am/Sir!" / "po Ma'am." / "Hi Sir 😊": the word and the comma before it go.
+const HONORIFIC_ALONE_RE = new RegExp(
+  String.raw`,?[ \t]*\b${HONORIFIC}\b(?=[ \t]*(?:[!?.,;:)\n]|$|\p{Extended_Pictographic}))`,
+  'giu'
+);
+// "Ma'am Luz" / "Ma'am/Sir Luz" / "opo ma'am pwede": the word goes, the rest stays.
+const HONORIFIC_BEFORE_WORD_RE = new RegExp(String.raw`\b${HONORIFIC}\b\.?[ \t]+(?=\S)`, 'giu');
+
+/**
+ * Owner rule (2026-12-03): never guess Ma'am / Sir. The prompt says so, but 109 of 678 replies the
+ * bot sent on Dec 21-22 still had one (it copied customers' "ma'am/sir", meant for us), so bot
+ * text loses them in code. Only bot-written text passes here, never what staff type.
+ */
+export function withoutHonorific(text: string): string {
+  if (!HONORIFIC_ANY_RE.test(text)) return text;
+  return text
+    .replace(HONORIFIC_LINE_START_RE, (_m, a: string, b: string, c: string) => a + b + c.toUpperCase())
+    .replace(HONORIFIC_ALONE_RE, '')
+    .replace(HONORIFIC_BEFORE_WORD_RE, '')
+    .replace(/[ \t]+([!?.,;:])/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ');
+}
+
 const URL_RE = /https?:\/\/[^\s<>()]+/gi;
 
 function withProtectedUrls(text: string, transform: (safeText: string) => string): string {
@@ -48,7 +75,7 @@ function withProtectedUrls(text: string, transform: (safeText: string) => string
 }
 
 function applyMessengerText(text: string): string {
-  return withoutUrgency(text)
+  return withoutHonorific(withoutUrgency(text))
     .replace(/\*\*(.+?)\*\*/g, '$1')
     .replace(/__(.+?)__/g, '$1')
     .replace(/^[ \t]*[*-][ \t]+/gm, '• ')

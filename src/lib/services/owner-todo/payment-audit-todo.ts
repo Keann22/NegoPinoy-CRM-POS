@@ -4,7 +4,8 @@ import { getPaymentAuditData } from '@/lib/services/payments/payment-audit-servi
 
 /**
  * Surfaces duplicate tracking conflicts, recent (60d) SF-only/zero-payment
- * anomalies, and overdue (>10d) unremitted SPX COD shipments on Owner To-Do.
+ * anomalies, overdue (>10d) unremitted SPX COD shipments, and walk-in / Lalamove / bus orders
+ * released in the last 60 days still unpaid (a pick-up released on "rider collected COD") on Owner To-Do.
  */
 export async function paymentAuditTodoRow(supabase: SupabaseClient, now: number): Promise<OwnerTodoItem | null> {
   const audit = await getPaymentAuditData(supabase);
@@ -15,14 +16,18 @@ export async function paymentAuditTodoRow(supabase: SupabaseClient, now: number)
     (o) => new Date(o.orderDate).getTime() >= cutoff60,
   ).length;
   const dupCount = audit.duplicateTracking.length;
+  const handOverUnpaid = audit.unremittedCod.filter(
+    (o) => o.channel === 'walkin_bus_lalamove' && new Date(o.shippedAt).getTime() >= cutoff60,
+  ).length;
 
-  const total = spxOverdue + recentAnomalies + dupCount;
+  const total = spxOverdue + recentAnomalies + dupCount + handOverUnpaid;
   if (total === 0) return null;
 
   const parts = [
     dupCount ? `${dupCount} duplicate tracking` : '',
     recentAnomalies ? `${recentAnomalies} unlogged paid / SF-only (60d)` : '',
     spxOverdue ? `${spxOverdue} SPX shipped >10d unpaid` : '',
+    handOverUnpaid ? `${handOverUnpaid} walk-in / Lalamove / bus released but unpaid (60d)` : '',
   ].filter(Boolean);
 
   return {

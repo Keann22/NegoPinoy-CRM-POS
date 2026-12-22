@@ -280,6 +280,8 @@ export async function getFollowupPerformanceSummary(
 }
 
 export const FOLLOWUP_SCAN_INTERVAL_MS = 3 * 60_000;
+/** Budget for the follow-up scan when the cron runs it alongside the chatbot scan. */
+export const FOLLOWUP_PARALLEL_BUDGET_MS = 25_000;
 const FOLLOWUP_STALE_MS = 10 * 60_000;
 
 /**

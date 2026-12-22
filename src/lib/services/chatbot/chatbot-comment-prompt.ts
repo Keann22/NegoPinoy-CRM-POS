@@ -56,7 +56,7 @@ ${productsBlock}
 ${faqsBlock}
 
 === CUSTOMER ===
-Name: ${comment.customerName || settings.defaultHonorific}
+Name: ${comment.customerName || '(no name)'}
 ${customerSummary ? `CRM Summary: ${customerSummary}` : 'New or unlinked Messenger profile'}
 OVERDUE INSTALLMENT FLAG: ${hasOverdueLayaway ? 'YES — STRICTLY DO NOT PITCH NEW PRODUCTS OR LAY-AWAY/INSTALLMENT; acknowledge politely and let the sales team follow up on their existing account (set should_escalate=true, should_send_pm=false).' : 'No'}
 Private Reply Eligible: ${canPrivateReply === false ? 'NO — DO NOT say "Nag-PM na po kami!" in public_reply; instead invite the customer to message our page inbox directly and set should_send_pm=false.' : 'Yes'}
