@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, Camera, CheckCircle2, FileText, Image as ImageIcon, Loader2, RotateCcw, XCircle } from "lucide-react";
+import { ArrowRight, Camera, CheckCircle2, FileText, Image as ImageIcon, Loader2, RotateCcw, Trash2, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { DeliverySlipItem } from "@/types";
@@ -10,15 +10,31 @@ import { useGalleryImageAccept } from "@/hooks/useGalleryImageAccept";
 import { useSnapReceipt, type SnapPhoto, type RecentReceipt } from "@/hooks/useSnapReceipt";
 import { isLikelyReceiptImage } from "@/lib/receipt-image";
 import { DeliverySlipDialog } from "@/components/dashboard/inventory/delivery-slip-dialog";
+import { DeleteReceiptDialog } from "./delete-receipt-dialog";
 import { SnapReceiptCheckTab } from "./snap-receipt-check-tab";
 
 const peso = (n: number) => `₱${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const timeOf = (iso: string) =>
   new Date(iso).toLocaleString("en-PH", { timeZone: "Asia/Manila", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
-function PhotoRow({ photo, onRetry }: { photo: SnapPhoto; onRetry: () => void }) {
+function PhotoRow({
+  photo,
+  removing,
+  anyRemoving,
+  onRetry,
+  onRemove,
+}: {
+  photo: SnapPhoto;
+  removing: boolean;
+  anyRemoving: boolean;
+  onRetry: () => void;
+  onRemove: () => Promise<boolean> | void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const canRemove = photo.status === "done" || photo.status === "failed";
+  const busy = removing || anyRemoving;
   return (
-    <div className="flex items-center gap-3 rounded-lg border bg-white p-2">
+    <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-white p-2">
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={photo.previewUrl} alt="" decoding="async" className="h-14 w-14 rounded object-cover" />
       <div className="min-w-0 flex-1 text-sm">
@@ -39,21 +55,66 @@ function PhotoRow({ photo, onRetry }: { photo: SnapPhoto; onRetry: () => void })
           <p className="flex items-center gap-1.5 text-red-700"><XCircle className="h-4 w-4 shrink-0" /> {photo.error}</p>
         )}
       </div>
-      {photo.status === "failed" && (
-        <Button size="sm" variant="outline" onClick={onRetry}><RotateCcw className="mr-1 h-4 w-4" />Retry</Button>
-      )}
+      <div className="flex items-center gap-1.5">
+        {photo.status === "failed" && !confirming && (
+          <Button size="sm" variant="outline" disabled={busy} onClick={onRetry}>
+            <RotateCcw className="mr-1 h-4 w-4" />Retry
+          </Button>
+        )}
+        {canRemove && (confirming ? (
+          <>
+            <span className="text-xs font-medium text-red-700">Remove?</span>
+            <Button
+              size="sm"
+              variant="destructive"
+              className="h-8 px-2.5 text-xs"
+              disabled={busy}
+              onClick={async () => {
+                await onRemove();
+                setConfirming(false);
+              }}
+            >
+              {removing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Yes"}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-8 px-2 text-xs"
+              disabled={busy}
+              onClick={() => setConfirming(false)}
+            >
+              Cancel
+            </Button>
+          </>
+        ) : (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-8 px-2 text-xs text-red-600 hover:bg-red-50 hover:text-red-700"
+            disabled={busy}
+            aria-label="Remove photo"
+            onClick={() => setConfirming(true)}
+          >
+            {removing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+          </Button>
+        ))}
+      </div>
     </div>
   );
 }
 
 function ReceiptCard({
   r,
+  deleting,
   onCounterCheck,
   onStaffSlip,
+  onDelete,
 }: {
   r: RecentReceipt;
+  deleting: boolean;
   onCounterCheck: () => void;
   onStaffSlip: () => void;
+  onDelete: () => void;
 }) {
   const failed = r.photos.filter((p) => p.status === "failed").length;
   return (
@@ -84,6 +145,15 @@ function ReceiptCard({
           >
             Counter-check <ArrowRight className="h-3 w-3" />
           </button>
+          <button
+            type="button"
+            disabled={deleting}
+            onClick={onDelete}
+            className="inline-flex items-center gap-1 text-xs font-medium text-red-600 hover:text-red-700 hover:underline disabled:opacity-50"
+          >
+            {deleting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Trash2 className="h-3 w-3" />}
+            Delete
+          </button>
         </div>
       </div>
       {r.notInList.length > 0 && (
@@ -111,6 +181,7 @@ export function SnapReceiptView() {
   const [activeSlip, setActiveSlip] = useState<DeliverySlipItem | null>(null);
   const galleryAccept = useGalleryImageAccept();
   const [pickerNotice, setPickerNotice] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<RecentReceipt | null>(null);
 
   const openStaffSlip = async (id: string) => {
     setSlipOpen(true);
@@ -128,7 +199,8 @@ export function SnapReceiptView() {
   const {
     suppliers, receipts, loading, recentIds,
     supplierId, setSupplierId, receiptId, photos, working,
-    addPhotos, retry, newReceipt,
+    removingPhotoKey, deletingReceiptId,
+    reload, addPhotos, retry, newReceipt, removePhoto, deleteReceipt,
   } = useSnapReceipt();
 
   const recent = recentIds.map((id) => suppliers.find((s) => s.id === id)).filter(Boolean) as { id: string; name: string }[];
@@ -151,6 +223,7 @@ export function SnapReceiptView() {
 
   const switchTab = (next: "snap" | "check", receipt?: string) => {
     setTab(next);
+    if (next === "snap") reload();
     if (receipt) setFocusedReceiptId(receipt);
     const params = new URLSearchParams(searchParams.toString());
     params.set("tab", next);
@@ -235,7 +308,16 @@ export function SnapReceiptView() {
             {pickerNotice && <p className="text-xs text-amber-700">{pickerNotice}</p>}
             {photos.length > 0 && (
               <div className="space-y-2">
-                {photos.map((p) => <PhotoRow key={p.key} photo={p} onRetry={() => retry(p.key)} />)}
+                {photos.map((p) => (
+                  <PhotoRow
+                    key={p.key}
+                    photo={p}
+                    removing={removingPhotoKey === p.key}
+                    anyRemoving={!!removingPhotoKey}
+                    onRetry={() => retry(p.key)}
+                    onRemove={() => removePhoto(p.key)}
+                  />
+                ))}
                 {working && <p className="text-xs text-amber-700">Keep this page open until every photo shows ✓.</p>}
                 {!working && (
                   <Button
@@ -264,8 +346,10 @@ export function SnapReceiptView() {
                 <ReceiptCard
                   key={r.id}
                   r={r}
+                  deleting={deletingReceiptId === r.id}
                   onCounterCheck={() => switchTab("check", r.id)}
                   onStaffSlip={() => openStaffSlip(r.id)}
+                  onDelete={() => setConfirmDelete(r)}
                 />
               ))
             )}
@@ -273,7 +357,14 @@ export function SnapReceiptView() {
         </TabsContent>
 
         <TabsContent value="check" className="mt-4">
-          <SnapReceiptCheckTab active={tab === "check"} focusedReceiptId={focusedReceiptId} />
+          <SnapReceiptCheckTab
+            active={tab === "check"}
+            focusedReceiptId={focusedReceiptId}
+            onReceiptMutated={(deletedId) => {
+              if (deletedId && deletedId === receiptId) newReceipt();
+              reload();
+            }}
+          />
         </TabsContent>
       </Tabs>
 
@@ -282,6 +373,23 @@ export function SnapReceiptView() {
         slip={activeSlip}
         loading={slipLoading}
         onClose={() => setSlipOpen(false)}
+      />
+
+      <DeleteReceiptDialog
+        open={!!confirmDelete}
+        title="Delete this receipt?"
+        description={
+          confirmDelete
+            ? `${confirmDelete.supplierName || "Supplier not picked"} (${timeOf(confirmDelete.createdAt)}) — ${confirmDelete.photos.length} ${confirmDelete.photos.length === 1 ? "photo" : "photos"}, ${confirmDelete.recorded} recorded line(s). Pending purchase items will be removed (claimed staff requests go back to the shopping list). Receipts with stock already received cannot be deleted.`
+            : ""
+        }
+        busy={!!confirmDelete && deletingReceiptId === confirmDelete.id}
+        onClose={() => setConfirmDelete(null)}
+        onConfirm={async () => {
+          if (!confirmDelete) return;
+          await deleteReceipt(confirmDelete.id);
+          setConfirmDelete(null);
+        }}
       />
     </div>
   );

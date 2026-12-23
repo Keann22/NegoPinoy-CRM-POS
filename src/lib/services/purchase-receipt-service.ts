@@ -172,7 +172,7 @@ export async function processReceiptPhoto(
     if (lines.length === 0) {
       await supabase.from('purchase_receipt_photos')
         .update({ status: 'failed', engine, error: "Couldn't read any items" }).eq('id', photoId);
-      return { lines: 0, recorded: 0, toMatch: 0, engine };
+      return { photoId, lines: 0, recorded: 0, toMatch: 0, engine };
     }
 
     // 3. Match: exact alias -> exact code/SKU -> safe fuzzy alias -> strong name match.
@@ -238,12 +238,14 @@ export async function processReceiptPhoto(
 
     await supabase.from('purchase_receipt_photos').update({ status: 'read', engine }).eq('id', photoId);
     const recorded = rows.filter((r) => r.status === 'recorded').length;
-    return { lines: rows.length, recorded, toMatch: rows.length - recorded, engine };
+    return { photoId, lines: rows.length, recorded, toMatch: rows.length - recorded, engine };
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
     await supabase.from('purchase_receipt_photos')
       .update({ status: 'failed', error: msg.slice(0, 300) }).eq('id', photoId);
-    throw e;
+    const err = e instanceof Error ? e : new Error(msg);
+    (err as Error & { photoId?: string }).photoId = photoId;
+    throw err;
   }
 }
 

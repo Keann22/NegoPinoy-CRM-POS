@@ -400,6 +400,13 @@ Receipts:
     remainder (it used to reset it to the whole quantity); if there is none, edit the
     variant lines.
   - Only owners, admins and inventory can match lines (sales could).
+- **Deleting a mistaken Snap Receipt or photo (owners/admins only, 2026-12-23):**
+  on `/dashboard/inventory/snap-receipt` (both the Snap Receipt tab and Counter-Check,
+  including **Remove photo** inside the photo viewer), owners can delete a mistaken
+  photo or entire receipt. It removes the private Storage photo, receipt lines, and
+  unreceived pending PO items (emptying unused PO headers; claimed `STAFF_DRAFT`
+  requests go back to the shopping list), while strictly refusing deletion if any
+  stock was already received or closed short. Valid learned aliases are kept.
 
 ## Unallocated stock is kept and counted, not calculated (owner, 2026-10-30; on screens 2026-11-13)
 

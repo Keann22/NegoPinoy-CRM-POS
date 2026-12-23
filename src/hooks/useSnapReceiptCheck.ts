@@ -182,6 +182,83 @@ export function useSnapReceiptCheck(active: boolean) {
     [runPatch],
   );
 
+  const deleteReceipt = useCallback(
+    async (receiptId: string): Promise<boolean> => {
+      setBusyKey(`delete-receipt:${receiptId}`);
+      try {
+        const res = await fetch('/api/inventory/purchase-receipts', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ receiptId }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Could not delete receipt');
+        setPhotosByReceipt((prev) => {
+          const next = { ...prev };
+          delete next[receiptId];
+          return next;
+        });
+        setSuggestionsByReceipt((prev) => {
+          const next = { ...prev };
+          delete next[receiptId];
+          return next;
+        });
+        toast({ title: 'Receipt deleted' });
+        await load(true);
+        return true;
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : 'Could not delete receipt';
+        toast({ variant: 'destructive', title: 'Delete failed', description: msg });
+        return false;
+      } finally {
+        setBusyKey(null);
+      }
+    },
+    [load, toast],
+  );
+
+  const deletePhoto = useCallback(
+    async (receiptId: string, photoId: string): Promise<{ ok: boolean; deletedReceipt: boolean }> => {
+      setBusyKey(`delete-photo:${photoId}`);
+      try {
+        const res = await fetch('/api/inventory/purchase-receipts/photo', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ photoId }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Could not remove photo');
+        const deletedReceipt = Boolean(data.deletedReceipt);
+        setPhotosByReceipt((prev) => {
+          const next = { ...prev };
+          if (deletedReceipt) {
+            delete next[receiptId];
+          } else if (next[receiptId]) {
+            next[receiptId] = next[receiptId].filter((p) => p.id !== photoId);
+          }
+          return next;
+        });
+        if (deletedReceipt) {
+          setSuggestionsByReceipt((prev) => {
+            const next = { ...prev };
+            delete next[receiptId];
+            return next;
+          });
+        }
+        toast({ title: 'Receipt photo removed' });
+        await load(true);
+        return { ok: true, deletedReceipt };
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : 'Could not remove photo';
+        toast({ variant: 'destructive', title: 'Delete failed', description: msg });
+        return { ok: false, deletedReceipt: false };
+      } finally {
+        setBusyKey(null);
+      }
+    },
+    [load, toast],
+  );
+
   return {
     days,
     setDays,
@@ -202,5 +279,7 @@ export function useSnapReceiptCheck(active: boolean) {
     resolveLine,
     splitLine,
     unmatchLine,
+    deleteReceipt,
+    deletePhoto,
   };
 }

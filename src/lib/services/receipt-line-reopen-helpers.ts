@@ -10,11 +10,19 @@ import { safeSupplierCode } from './purchase-receipt-service';
 
 type SourceRow = { id: string; order_id: string | null; quantity: number | string };
 
+export class PoItemConflictError extends Error {
+  constructor(message = 'Stock on this receipt was just received or updated. Refresh the page and try again.') {
+    super(message);
+    this.name = 'PoItemConflictError';
+  }
+}
+
 export type ReopenPoItem = {
   id: string;
   po_id: string;
   product_id: string;
   expected_qty: number | string | null;
+  received_qty?: number | string | null;
   manual_qty?: number | string | null;
 };
 
@@ -23,11 +31,13 @@ const num = (v: unknown) => Number(v) || 0;
 /** The product plus its variants (two levels), for movement lookups. */
 export async function productFamilyIds(supabase: SupabaseClient, productId: string): Promise<string[]> {
   const ids = new Set([productId]);
-  const { data: l1 } = await supabase.from('products').select('id').eq('parent_id', productId);
+  const { data: l1, error: l1Err } = await supabase.from('products').select('id').eq('parent_id', productId);
+  if (l1Err) throw l1Err;
   const l1Ids = (l1 || []).map((p: { id: string }) => p.id);
   l1Ids.forEach((id) => ids.add(id));
   if (l1Ids.length > 0) {
-    const { data: l2 } = await supabase.from('products').select('id').in('parent_id', l1Ids);
+    const { data: l2, error: l2Err } = await supabase.from('products').select('id').in('parent_id', l1Ids);
+    if (l2Err) throw l2Err;
     (l2 || []).forEach((p: { id: string }) => ids.add(p.id));
   }
   return Array.from(ids);
@@ -82,7 +92,21 @@ async function openStaffDraftPoId(supabase: SupabaseClient): Promise<string> {
  * undone the request goes back on the shopping list instead of being deleted.
  * Returns false when the line carried no request (the caller deletes it).
  */
-export async function returnItemToStaffRequests(supabase: SupabaseClient, item: ReopenPoItem): Promise<boolean> {
+export async function returnItemToStaffRequests(
+  supabase: SupabaseClient,
+  item: ReopenPoItem,
+  opts: { requireUnreceived?: boolean } = {},
+): Promise<boolean> {
+  const unreceivedFilter = <
+    R extends { select: (cols: string) => PromiseLike<{ data: { id: string }[] | null; error: unknown }> },
+  >(query: {
+    eq: (col: string, val: unknown) => R;
+    is: (col: string, val: null) => R;
+  }) =>
+    item.received_qty == null
+      ? query.is('received_qty', null)
+      : query.eq('received_qty', item.received_qty);
+
   const { data: rawSources, error: sErr } = await supabase
     .from('procurement_request_sources')
     .select('id, order_id, quantity')
@@ -110,19 +134,40 @@ export async function returnItemToStaffRequests(supabase: SupabaseClient, item: 
   if (!open) {
     // Nothing left on the list for it: the line itself becomes the request again.
     const draftPoId = await openStaffDraftPoId(supabase);
-    const { error } = await supabase
+    let updQuery = supabase
       .from('purchase_order_items')
       .update({ po_id: draftPoId, expected_qty: requested, unit_cost: 0, supplier_id: null, status: 'pending_receipt' })
       .eq('id', item.id);
-    if (error) throw error;
+    if (opts.requireUnreceived) {
+      const { data: updated, error } = await unreceivedFilter(updQuery.eq('status', 'pending_receipt')).select('id');
+      if (error) throw error;
+      if (!updated || updated.length === 0) throw new PoItemConflictError();
+    } else {
+      const { error } = await updQuery;
+      if (error) throw error;
+    }
     return true;
   }
 
+  if (opts.requireUnreceived) {
+    const baseCheck = supabase
+      .from('purchase_order_items')
+      .select('id')
+      .eq('id', item.id)
+      .eq('status', 'pending_receipt');
+    const { data: stillOpen, error: chkErr } = await (item.received_qty == null
+      ? baseCheck.is('received_qty', null)
+      : baseCheck.eq('received_qty', item.received_qty));
+    if (chkErr) throw chkErr;
+    if (!stillOpen || stillOpen.length === 0) throw new PoItemConflictError();
+  }
+
   // Part of the request is still open (bought less than asked): add it back there.
-  const { data: openSources } = await supabase
+  const { data: openSources, error: osErr } = await supabase
     .from('procurement_request_sources')
     .select('id, order_id, quantity')
     .eq('purchase_order_item_id', open.id);
+  if (osErr) throw osErr;
   const byOrder = new Map(
     ((openSources || []) as SourceRow[]).filter((s) => s.order_id).map((s) => [s.order_id as string, s]),
   );
@@ -148,8 +193,15 @@ export async function returnItemToStaffRequests(supabase: SupabaseClient, item: 
     .eq('id', open.id);
   if (upErr) throw upErr;
   // Merged sources were added to the open line; whatever is left here goes with the row.
-  const { error: delErr } = await supabase.from('purchase_order_items').delete().eq('id', item.id);
-  if (delErr) throw delErr;
+  let delQuery = supabase.from('purchase_order_items').delete().eq('id', item.id);
+  if (opts.requireUnreceived) {
+    const { data: deleted, error: delErr } = await unreceivedFilter(delQuery.eq('status', 'pending_receipt')).select('id');
+    if (delErr) throw delErr;
+    if (!deleted || deleted.length === 0) throw new PoItemConflictError();
+  } else {
+    const { error: delErr } = await delQuery;
+    if (delErr) throw delErr;
+  }
   return true;
 }
 

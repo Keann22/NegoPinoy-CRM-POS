@@ -12,6 +12,7 @@ import type {
   SnapReceiptDaysOption,
 } from '@/types';
 import { DeliverySlipDialog } from '@/components/dashboard/inventory/delivery-slip-dialog';
+import { DeleteReceiptDialog } from './delete-receipt-dialog';
 import { SnapReceiptCheckCard } from './snap-receipt-check-card';
 import { SnapReceiptPhotoDialog } from './snap-receipt-photo-dialog';
 
@@ -59,9 +60,11 @@ const peso = (n: number) =>
 export function SnapReceiptCheckTab({
   active,
   focusedReceiptId,
+  onReceiptMutated,
 }: {
   active: boolean;
   focusedReceiptId: string | null;
+  onReceiptMutated?: (deletedReceiptId?: string) => void;
 }) {
   const {
     days,
@@ -83,6 +86,8 @@ export function SnapReceiptCheckTab({
     resolveLine,
     splitLine,
     unmatchLine,
+    deleteReceipt,
+    deletePhoto,
   } = useSnapReceiptCheck(active);
 
   const [filter, setFilter] = useState<FilterMode>(focusedReceiptId ? 'all' : 'needs_attention');
@@ -90,6 +95,7 @@ export function SnapReceiptCheckTab({
   const [search, setSearch] = useState('');
   const [photoDialog, setPhotoDialog] = useState<{ receiptId: string; title: string } | null>(null);
   const [staffSlip, setStaffSlip] = useState<DeliverySlipItem | null>(null);
+  const [confirmDeleteReceipt, setConfirmDeleteReceipt] = useState<SnapReceiptCounterCheckItem | null>(null);
 
   const counts = useMemo(
     () => ({
@@ -150,6 +156,18 @@ export function SnapReceiptCheckTab({
     const title = receipt.supplierName ? `${receipt.supplierName} — Receipt Photo` : 'Receipt Photo';
     setPhotoDialog({ receiptId: receipt.id, title });
     await loadPhotos(receipt.id);
+  };
+
+  const photoDialogReceipt = photoDialog
+    ? receipts.find((r) => r.id === photoDialog.receiptId) || null
+    : null;
+
+  const canDeletePhotoFromDialog = (photoId: string) => {
+    if (!photoDialogReceipt) return false;
+    const photoLines = photoDialogReceipt.lines.filter((l) => l.photoId === photoId);
+    return !photoLines.some(
+      (l) => l.receivedQty > 0 || l.cancelledAfterPartial || l.checkStatus === 'short' || l.receiveEvents.length > 0,
+    );
   };
 
   const pills: { key: FilterMode; label: string; count: number }[] = [
@@ -283,6 +301,7 @@ export function SnapReceiptCheckTab({
               onLoadSuggestions={() => loadSuggestions(r.id)}
               onOpenPhotos={() => openPhotoModal(r)}
               onOpenStaffSlip={() => setStaffSlip(toStaffSlip(r))}
+              onDeleteReceipt={() => setConfirmDeleteReceipt(r)}
               onToggleChecked={toggleChecked}
               onEditLine={editLine}
               onResolveLine={resolveLine}
@@ -298,6 +317,21 @@ export function SnapReceiptCheckTab({
         title={photoDialog?.title || 'Receipt Photo'}
         photos={photoDialog ? photosByReceipt[photoDialog.receiptId] || [] : []}
         loading={!!photoDialog && loadingPhotoId === photoDialog.receiptId}
+        deletingPhotoId={busyKey?.startsWith('delete-photo:') ? busyKey.slice('delete-photo:'.length) : null}
+        canDeletePhoto={canDeletePhotoFromDialog}
+        onDeletePhoto={
+          photoDialog
+            ? async (photoId) => {
+                const currentCount = (photosByReceipt[photoDialog.receiptId] || []).length;
+                const { ok, deletedReceipt } = await deletePhoto(photoDialog.receiptId, photoId);
+                if (ok) {
+                  onReceiptMutated?.(deletedReceipt ? photoDialog.receiptId : undefined);
+                  if (deletedReceipt || currentCount <= 1) setPhotoDialog(null);
+                }
+                return ok;
+              }
+            : undefined
+        }
         onClose={() => setPhotoDialog(null)}
       />
 
@@ -305,6 +339,25 @@ export function SnapReceiptCheckTab({
         open={!!staffSlip}
         slip={staffSlip}
         onClose={() => setStaffSlip(null)}
+      />
+
+      <DeleteReceiptDialog
+        open={!!confirmDeleteReceipt}
+        title="Delete this receipt?"
+        description={
+          confirmDeleteReceipt
+            ? `${confirmDeleteReceipt.supplierName || 'Supplier not picked'} — ${confirmDeleteReceipt.photos.length} ${confirmDeleteReceipt.photos.length === 1 ? 'photo' : 'photos'}, ${confirmDeleteReceipt.lines.length} line(s). Pending purchase items will be removed (claimed staff requests go back to the shopping list).`
+            : ''
+        }
+        busy={!!confirmDeleteReceipt && busyKey === `delete-receipt:${confirmDeleteReceipt.id}`}
+        onClose={() => setConfirmDeleteReceipt(null)}
+        onConfirm={async () => {
+          if (!confirmDeleteReceipt) return;
+          const targetId = confirmDeleteReceipt.id;
+          const ok = await deleteReceipt(targetId);
+          setConfirmDeleteReceipt(null);
+          if (ok) onReceiptMutated?.(targetId);
+        }}
       />
     </div>
   );

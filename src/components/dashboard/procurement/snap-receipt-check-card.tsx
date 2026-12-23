@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { CheckCircle2, ChevronDown, ChevronRight, FileText, Image as ImageIcon, Loader2, RotateCcw } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronRight, FileText, Image as ImageIcon, Loader2, RotateCcw, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -50,6 +50,7 @@ export function SnapReceiptCheckCard({
   onLoadSuggestions,
   onOpenPhotos,
   onOpenStaffSlip,
+  onDeleteReceipt,
   onToggleChecked,
   onEditLine,
   onResolveLine,
@@ -66,6 +67,7 @@ export function SnapReceiptCheckCard({
   onLoadSuggestions?: () => void;
   onOpenPhotos: () => void;
   onOpenStaffSlip: () => void;
+  onDeleteReceipt?: () => void;
   onToggleChecked: (receiptId: string, checked: boolean, note?: string) => Promise<boolean>;
   onEditLine: (lineId: string, qty: number, unitCost: number) => Promise<boolean>;
   onResolveLine: (lineId: string, action: LineAction, productId?: string, qty?: number, unitCost?: number) => Promise<boolean>;
@@ -87,6 +89,11 @@ export function SnapReceiptCheckCard({
 
   const { summary } = receipt;
   const checking = busyKey === `check:${receipt.id}`;
+  const deleting = busyKey === `delete-receipt:${receipt.id}`;
+  const canDelete =
+    summary.totalReceivedQty === 0 &&
+    summary.shortCount === 0 &&
+    !receipt.lines.some((l) => l.cancelledAfterPartial || l.receiveEvents.length > 0);
   const borderTone =
     summary.overallStatus === 'mismatch'
       ? 'border-red-200'
@@ -188,6 +195,24 @@ export function SnapReceiptCheckCard({
             <FileText className="mr-1.5 h-3.5 w-3.5" />
             Staff Slip
           </Button>
+
+          {canDelete && onDeleteReceipt && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 border-red-200 text-xs text-red-600 hover:bg-red-50 hover:text-red-700"
+              disabled={deleting || checking}
+              onClick={onDeleteReceipt}
+            >
+              {deleting ? (
+                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+              )}
+              Delete
+            </Button>
+          )}
 
           {receipt.checkedAt ? (
             <Button
