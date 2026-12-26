@@ -21,6 +21,7 @@ import type {
   ProbingStyle,
   RecommendedPick,
 } from '@/types';
+import { normalizeStaffNonWorkingDays } from '@/lib/chatbot/staff-schedule';
 import { DEFAULT_ESCALATION_HANDOFF_MESSAGE } from './chatbot-escalation-handoff';
 
 export function mapSettingsRow(r: Record<string, unknown>): ChatbotSettings {
@@ -67,6 +68,9 @@ export function mapSettingsRow(r: Record<string, unknown>): ChatbotSettings {
       ? String(r.answer_checker_mode)
       : 'shadow') as AnswerCheckerMode,
     answerCheckerDailyCap: Math.max(10, Math.min(2000, Number(r.answer_checker_daily_cap ?? 300))),
+    staffOffSundays: r.staff_off_sundays !== false,
+    staffNonWorkingDays: normalizeStaffNonWorkingDays(r.staff_non_working_days_json),
+    offDayEscalationMessage: String(r.off_day_escalation_message || ''),
     updatedAt: String(r.updated_at || new Date().toISOString()),
     updatedByName: r.updated_by_name ? String(r.updated_by_name) : null,
   };
@@ -226,6 +230,15 @@ export async function updateChatbotSettings(
   }
   if (typeof patch.answerCheckerDailyCap === 'number') {
     dbPatch.answer_checker_daily_cap = Math.max(10, Math.min(2000, Math.round(patch.answerCheckerDailyCap)));
+  }
+  if (typeof patch.staffOffSundays === 'boolean') {
+    dbPatch.staff_off_sundays = patch.staffOffSundays;
+  }
+  if (Array.isArray(patch.staffNonWorkingDays)) {
+    dbPatch.staff_non_working_days_json = normalizeStaffNonWorkingDays(patch.staffNonWorkingDays);
+  }
+  if (typeof patch.offDayEscalationMessage === 'string') {
+    dbPatch.off_day_escalation_message = patch.offDayEscalationMessage.trim().slice(0, 1000);
   }
 
   const { data, error } = await supabase

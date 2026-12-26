@@ -6,6 +6,15 @@
  *   (or 12:00 PM next day if reply >= 4:00 PM PHT), then owner alert next morning (8:30 AM PHT).
  */
 
+import {
+  findNextWorkingDate,
+  getHalfDayEntry,
+  isStaffOffAt,
+  isStaffOffDate,
+  parseHmToMinutes,
+  type StaffScheduleConfig,
+} from './staff-schedule';
+
 export const SHIFT_START_HOUR = 8;
 export const SHIFT_END_HOUR = 21;
 const PHT_OFFSET_MS = 8 * 3_600_000;
@@ -50,7 +59,11 @@ export function findFirstHumanReplyAfter(
 }
 
 /** Total shift minutes (08:00 - 21:00 PHT) elapsed between `startIso` and `endIso`. */
-export function shiftMinutesBetween(startIso: string, endIso: string): number {
+export function shiftMinutesBetween(
+  startIso: string,
+  endIso: string,
+  schedule?: StaffScheduleConfig
+): number {
   const startMs = new Date(startIso).getTime();
   const endMs = new Date(endIso).getTime();
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return 0;
@@ -58,29 +71,44 @@ export function shiftMinutesBetween(startIso: string, endIso: string): number {
   let cursorDayStart = phtParts(startMs).dayStartUtcMs;
   let totalMs = 0;
   while (cursorDayStart < endMs) {
-    const shiftOpen = cursorDayStart + SHIFT_START_HOUR * 3_600_000;
-    const shiftClose = cursorDayStart + SHIFT_END_HOUR * 3_600_000;
-    const overlapStart = Math.max(startMs, shiftOpen);
-    const overlapEnd = Math.min(endMs, shiftClose);
-    if (overlapEnd > overlapStart) totalMs += overlapEnd - overlapStart;
+    const dayDateStr = phtParts(cursorDayStart).dateStr;
+    if (!schedule || !isStaffOffDate(dayDateStr, schedule)) {
+      const halfDay = schedule ? getHalfDayEntry(dayDateStr, schedule) : null;
+      const openMin = halfDay ? parseHmToMinutes(halfDay.openFrom)! : SHIFT_START_HOUR * 60;
+      const closeMin = halfDay ? parseHmToMinutes(halfDay.openUntil)! : SHIFT_END_HOUR * 60;
+      const shiftOpen = cursorDayStart + openMin * 60_000;
+      const shiftClose = cursorDayStart + closeMin * 60_000;
+      const overlapStart = Math.max(startMs, shiftOpen);
+      const overlapEnd = Math.min(endMs, shiftClose);
+      if (overlapEnd > overlapStart) totalMs += overlapEnd - overlapStart;
+    }
     cursorDayStart += DAY_MS;
   }
   return Math.floor(totalMs / 60_000);
 }
 
-/** Agent nudge due time: 6:00 PM same day if reply < 4:00 PM PHT, else 12:00 PM next day PHT. */
-export function computeNoOrderAgentDueAt(replyAtIso: string): string {
+/** Agent nudge due time: 6:00 PM same day if reply < 4:00 PM PHT on a working day, else 12:00 PM next working day PHT. */
+export function computeNoOrderAgentDueAt(replyAtIso: string, schedule?: StaffScheduleConfig): string {
   const ms = new Date(replyAtIso).getTime();
   const { dateStr, hour } = phtParts(ms);
+  if (schedule) {
+    const halfDay = getHalfDayEntry(dateStr, schedule);
+    const closesBefore6pm = Boolean(halfDay && parseHmToMinutes(halfDay.openUntil)! < 18 * 60);
+    if (isStaffOffDate(dateStr, schedule) || hour >= 16 || closesBefore6pm) {
+      return `${findNextWorkingDate(dateStr, schedule, { strictAfter: true })}T12:00:00+08:00`;
+    }
+    return `${dateStr}T18:00:00+08:00`;
+  }
   if (hour < 16) return `${dateStr}T18:00:00+08:00`;
   return `${addPhtDays(dateStr, 1)}T12:00:00+08:00`;
 }
 
-/** Owner escalation time: 8:30 AM PHT the morning after the agent nudge date. */
-export function computeNoOrderOwnerDueAt(agentDueAtIso: string): string {
+/** Owner escalation time: 8:30 AM PHT the next working morning after the agent nudge date. */
+export function computeNoOrderOwnerDueAt(agentDueAtIso: string, schedule?: StaffScheduleConfig): string {
   const ms = new Date(agentDueAtIso).getTime();
   const { dateStr } = phtParts(ms);
-  return `${addPhtDays(dateStr, 1)}T08:30:00+08:00`;
+  const nextDate = schedule ? findNextWorkingDate(dateStr, schedule, { strictAfter: true }) : addPhtDays(dateStr, 1);
+  return `${nextDate}T08:30:00+08:00`;
 }
 
 export type HandoverAlertKind = 'none' | 'owner_no_reply' | 'agent_no_order' | 'owner_no_order';
@@ -94,15 +122,21 @@ export function activeHandoverAlerts(
     firstHumanReplyAt: string | null;
     orderId: string | null;
   },
-  nowIso: string
+  nowIso: string,
+  schedule?: StaffScheduleConfig
 ): { ownerAlert: 'owner_no_reply' | 'owner_no_order' | null; agentAlert: 'agent_no_order' | null } {
   if (row.orderId || row.status === 'ordered' || row.status === 'dismissed') {
     return { ownerAlert: null, agentAlert: null };
   }
 
+  const nowMs = new Date(nowIso).getTime();
+  if (schedule && isStaffOffAt(nowMs, schedule)) {
+    return { ownerAlert: null, agentAlert: null };
+  }
+
   if (!row.firstHumanReplyAt) {
     return {
-      ownerAlert: shiftMinutesBetween(row.transferAt, nowIso) >= 120 ? 'owner_no_reply' : null,
+      ownerAlert: shiftMinutesBetween(row.transferAt, nowIso, schedule) >= 120 ? 'owner_no_reply' : null,
       agentAlert: null,
     };
   }
@@ -112,9 +146,8 @@ export function activeHandoverAlerts(
     return { ownerAlert: null, agentAlert: null };
   }
 
-  const nowMs = new Date(nowIso).getTime();
-  const agentDueMs = new Date(computeNoOrderAgentDueAt(row.firstHumanReplyAt)).getTime();
-  const ownerDueMs = new Date(computeNoOrderOwnerDueAt(new Date(agentDueMs).toISOString())).getTime();
+  const agentDueMs = new Date(computeNoOrderAgentDueAt(row.firstHumanReplyAt, schedule)).getTime();
+  const ownerDueMs = new Date(computeNoOrderOwnerDueAt(new Date(agentDueMs).toISOString(), schedule)).getTime();
 
   return {
     ownerAlert: nowMs >= ownerDueMs ? 'owner_no_order' : null,
@@ -132,9 +165,10 @@ export function evaluateHandoverWatchAlert(
     ownerAlertedAt: string | null;
     agentAlertedAt: string | null;
   },
-  nowIso: string
+  nowIso: string,
+  schedule?: StaffScheduleConfig
 ): HandoverAlertKind {
-  const { ownerAlert, agentAlert } = activeHandoverAlerts(row, nowIso);
+  const { ownerAlert, agentAlert } = activeHandoverAlerts(row, nowIso, schedule);
   if (ownerAlert && !row.ownerAlertedAt) return ownerAlert;
   if (agentAlert && !row.agentAlertedAt) return agentAlert;
   return 'none';

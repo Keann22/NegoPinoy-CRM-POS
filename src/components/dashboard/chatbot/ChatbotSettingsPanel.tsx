@@ -16,6 +16,7 @@ import type {
 } from '@/types';
 import { HandoverWatchSettingsCard } from './handover-watch-settings-card';
 import { EscalationHandoffSettingsCard, draftOnlyHandoffWarning } from './escalation-handoff-settings-card';
+import { StaffScheduleSettingsCard } from './staff-schedule-settings-card';
 import { AnswerCheckerSettingsCard } from './answer-checker-settings-card';
 import { CommentAiSettingsCard } from './comment-ai-settings-card';
 import { FollowupSettingsCard } from './followup-settings-card';
@@ -303,6 +304,12 @@ export function ChatbotSettingsPanel({
         rules={rules}
         busyId={busyId}
         testPsid={testPsid}
+        onSaveSettings={onSaveSettings}
+      />
+
+      <StaffScheduleSettingsCard
+        settings={settings}
+        busyId={busyId}
         onSaveSettings={onSaveSettings}
       />
 

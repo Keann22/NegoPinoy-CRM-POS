@@ -4,6 +4,7 @@ import { runTier2SafetySweep } from './chatbot-tier2-safety';
 import { extractOrderNumbers, extractPhones } from '@/lib/messenger-ai/card-guard-rules';
 import { findMatchingOrderForChat, type OrderMatchRow } from '@/lib/services/messenger-ai/order-match-helper';
 import { activeHandoverAlerts, findFirstHumanReplyAfter } from '@/lib/chatbot/handover-watch-clock';
+import { getStaffScheduleFromSettings, normalizeStaffNonWorkingDays } from '@/lib/chatbot/staff-schedule';
 
 const SCAN_INTERVAL_MS = 5 * 60_000;
 const LOOKBACK_HOURS = 72;
@@ -98,10 +99,14 @@ export async function recordChatbotEscalationWatch(
 export async function runHandoverWatchScan(supabase: SupabaseClient): Promise<{ scanned: number; dryRun: boolean }> {
   const { data: settingsRow } = await supabase
     .from('chatbot_settings')
-    .select('handover_watch_popups_enabled')
+    .select('handover_watch_popups_enabled, staff_off_sundays, staff_non_working_days_json')
     .eq('id', 1)
     .maybeSingle();
   const dryRun = !Boolean(settingsRow?.handover_watch_popups_enabled);
+  const staffSchedule = getStaffScheduleFromSettings({
+    staffOffSundays: settingsRow?.staff_off_sundays !== false,
+    staffNonWorkingDays: normalizeStaffNonWorkingDays(settingsRow?.staff_non_working_days_json),
+  });
 
   const sinceIso = new Date(Date.now() - LOOKBACK_HOURS * 3_600_000).toISOString();
   const [{ data: transferLogs, error: tErr }, { data: openWatchRows }] = await Promise.all([
@@ -250,7 +255,8 @@ export async function runHandoverWatchScan(supabase: SupabaseClient): Promise<{ 
 
       const { ownerAlert, agentAlert } = activeHandoverAlerts(
         { status: nextStatus, transferAt, transferReason, firstHumanReplyAt, orderId },
-        nowIso
+        nowIso,
+        staffSchedule
       );
 
       const patch: Record<string, unknown> = {
@@ -276,7 +282,7 @@ export async function runHandoverWatchScan(supabase: SupabaseClient): Promise<{ 
     }
   }
 
-  await runTier2SafetySweep(supabase).catch((err) => {
+  await runTier2SafetySweep(supabase, { staffSchedule }).catch((err) => {
     console.warn('[Tier2Safety] sweep failed:', err);
   });
 
@@ -303,10 +309,14 @@ export async function listDueHandoverWatchAlerts(
 ): Promise<{ popupsEnabled: boolean; alerts: HandoverWatchAlertItem[]; missedHandovers: HandoverWatchAlertItem[] }> {
   const { data: s } = await supabase
     .from('chatbot_settings')
-    .select('handover_watch_popups_enabled')
+    .select('handover_watch_popups_enabled, staff_off_sundays, staff_non_working_days_json')
     .eq('id', 1)
     .maybeSingle();
   const popupsEnabled = Boolean(s?.handover_watch_popups_enabled);
+  const staffSchedule = getStaffScheduleFromSettings({
+    staffOffSundays: s?.staff_off_sundays !== false,
+    staffNonWorkingDays: normalizeStaffNonWorkingDays(s?.staff_non_working_days_json),
+  });
   if (!popupsEnabled && !(opts?.dryRunPreview && caller.isManagement)) {
     return { popupsEnabled, alerts: [], missedHandovers: [] };
   }
@@ -340,7 +350,8 @@ export async function listDueHandoverWatchAlerts(
         firstHumanReplyAt: r.first_human_reply_at ? String(r.first_human_reply_at) : null,
         orderId: r.order_id ? String(r.order_id) : null,
       },
-      nowIso
+      nowIso,
+      staffSchedule
     );
 
     const agentId = r.assigned_agent_id ? String(r.assigned_agent_id) : null;

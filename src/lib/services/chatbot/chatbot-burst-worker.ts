@@ -17,6 +17,7 @@ import {
   isNudgeAboutPending,
 } from './chatbot-pending-handoff';
 import { prepareThreadWithLiveSync, type ThreadLogWithCustomerName } from './chatbot-live-sync';
+import { getStaffScheduleFromSettings } from '@/lib/chatbot/staff-schedule';
 import { loadOrderedCandidatePsids } from './chatbot-candidate-queue';
 import { loadChatbotSettingsAndRules } from './chatbot-settings-service';
 import {
@@ -280,7 +281,7 @@ export async function scanTransferredInquiries(
           psid,
           existingSess?.customer_id ? String(existingSess.customer_id) : null
         );
-        generated = buildFastRoutePaymentGeneratedReply({ prevNeeds, prevDraft });
+        generated = buildFastRoutePaymentGeneratedReply({ prevNeeds, prevDraft, staffSchedule: getStaffScheduleFromSettings(settings) });
       } else {
         const transcriptText = earlierTranscriptText(cls.cleanTranscript, customerLines[0]?.created_at ?? null);
         const openShopOrder = await findOpenShopOrderForThread(supabase, psid, latestCustomerText);
@@ -327,11 +328,7 @@ export async function scanTransferredInquiries(
           customerLines[0]?.created_at ?? null,
           { maxLines: 10, maxChars: 1800 }
         );
-        const { adReferralText, buyerNeedsSummary } = buildCheckerContextHints(
-          ctx,
-          generated.buyerNeeds,
-          prevNeeds
-        );
+        const { adReferralText, buyerNeedsSummary, staffScheduleFact } = buildCheckerContextHints(ctx, generated.buyerNeeds, prevNeeds, settings);
         const topicRule = ruleMap.get(generated.topic);
         const checkerGate = shouldSkipAiAnswerChecker({
           preEscalationKind,
@@ -364,8 +361,7 @@ export async function scanTransferredInquiries(
           adReferralText,
           buyerNeedsSummary,
           customerSentImage: Boolean(attachmentUrl),
-          preorderLeadTimeNote: settings.preorderLeadTimeNote,
-          outboundPhotos: initialPhotos,
+          preorderLeadTimeNote: settings.preorderLeadTimeNote, outboundPhotos: initialPhotos, staffScheduleFact,
         });
         if (checkRes.answerCheck.source === 'rules+ai' || checkRes.answerCheck.source === 'ai_error') {
           todayCheckerAiCalls++;

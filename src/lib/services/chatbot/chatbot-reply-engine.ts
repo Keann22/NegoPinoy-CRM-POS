@@ -12,6 +12,7 @@ import type {
   PendingHandoff,
   RecommendedPick,
 } from '@/types';
+import { buildOffDayEscalationHoldingMessage, getStaffScheduleFromSettings } from '@/lib/chatbot/staff-schedule';
 import { phtToday } from '@/lib/shipping/ship-hold-rules';
 import { stripDataUri } from '@/lib/services/product-image-embedding-service';
 import { callColabChatJson, isColabLlmEnabled } from '@/lib/ai/colab-llm';
@@ -263,7 +264,7 @@ export async function generateChatbotReply(input: {
       shouldEscalate: true,
       escalationReason: 'Empty AI response',
       aiReasoning: 'Gemini returned an empty response.',
-      draftReply: 'Hello po! Sandali lang po, ipapasa ko lang sa aming sales team para ma-assist kayo nang maayos. Salamat po!',
+      draftReply: buildOffDayEscalationHoldingMessage(getStaffScheduleFromSettings(input.settings)) || 'Hello po! Sandali lang po, ipapasa ko lang sa aming sales team para ma-assist kayo nang maayos. Salamat po!',
       customerQuestions: [],
       aboutPending: false,
       buyerNeeds: input.prevBuyerNeeds,

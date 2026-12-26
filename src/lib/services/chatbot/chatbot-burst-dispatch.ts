@@ -5,6 +5,7 @@ import type {
   OutboundProductPhoto,
   PendingHandoff,
 } from '@/types';
+import { getStaffScheduleFromSettings } from '@/lib/chatbot/staff-schedule';
 import { handleChatbotCopilotHandoff } from '@/lib/services/messenger-ai/messenger-chatbot-bridge';
 import { maybeDispatchAutoReply } from './chatbot-auto-dispatch';
 import { escalateFailedPhotoDelivery } from './chatbot-photo-sender';
@@ -66,6 +67,7 @@ export async function dispatchBurstReplyAndHandoff(
     attachmentUrl, cls, settings, ruleMap, isManualPaused, generated, activePending, ctx,
   } = params;
   const outboundPhotos = params.outboundPhotos ?? [];
+  const staffSchedule = getStaffScheduleFromSettings(settings);
   const nowIso = new Date().toISOString();
 
   const handoffResult: Awaited<ReturnType<typeof handleChatbotCopilotHandoff>> =
@@ -126,7 +128,7 @@ export async function dispatchBurstReplyAndHandoff(
 
   if (isNudge && activePending) {
     if (canReassureNudge(activePending)) {
-      const reassuranceText = sanitizeCustomerFacingText(buildPendingReassuranceLine(activePending));
+      const reassuranceText = sanitizeCustomerFacingText(buildPendingReassuranceLine(activePending, staffSchedule));
       const nextPending = markPendingReassured(activePending, nowIso);
       await savePendingHandoffSession(supabase, psid, nextPending, nowIso);
 
@@ -274,10 +276,11 @@ export async function dispatchBurstReplyAndHandoff(
       checkerBlocked,
     });
 
-    const copilotLine = assuranceLineForCopilotAction(stagedActionType);
+    const copilotLine = assuranceLineForCopilotAction(stagedActionType, staffSchedule);
     const shadowHandoffLine = !draftOnlyOnly && !hasSalesTeamHandoffLine(generated.draftReply)
       ? buildSoftEscalationAssuranceLine(itemLabel, {
           isFollowupUnknown: Boolean(activePending?.holdingSentAt),
+          schedule: staffSchedule,
         })
       : null;
     const shadowDraft = softMsg.sentDraft
@@ -361,7 +364,7 @@ export async function dispatchBurstReplyAndHandoff(
   // 3. Normal answer (may include Copilot assurance line and/or pending reminder)
   let finalText = generated.draftReply;
   const assuranceLines: string[] = [];
-  const copilotLine = assuranceLineForCopilotAction(stagedActionType);
+  const copilotLine = assuranceLineForCopilotAction(stagedActionType, staffSchedule);
   if (copilotLine) {
     finalText = appendUniqueLine(finalText, copilotLine);
     assuranceLines.push(copilotLine);

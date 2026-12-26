@@ -6,6 +6,7 @@ import type {
   EscalationKind,
   OutboundProductPhoto,
 } from '@/types';
+import { buildOffDayEscalationHoldingMessage, getStaffScheduleFromSettings } from '@/lib/chatbot/staff-schedule';
 import { sendTelegramMessage } from '@/lib/services/inventory/inventory-guardian-telegram-service';
 import { hasHumanInterventionDuringGeneration, saveBotSentLogRow } from './chatbot-auto-dispatch';
 import { createOrExtendEscalationCard } from './chatbot-escalation-card';
@@ -63,7 +64,11 @@ export function pickEscalationMessage(params: {
   if (params.photoGuarded && params.photoDraftReplaced === true && params.draftReply.trim()) {
     return params.draftReply.trim();
   }
-  return params.settings.escalationHandoffMessage.trim() || DEFAULT_ESCALATION_HANDOFF_MESSAGE;
+  return (
+    buildOffDayEscalationHoldingMessage(getStaffScheduleFromSettings(params.settings)) ||
+    params.settings.escalationHandoffMessage.trim() ||
+    DEFAULT_ESCALATION_HANDOFF_MESSAGE
+  );
 }
 
 function escapeHtml(raw: string): string {

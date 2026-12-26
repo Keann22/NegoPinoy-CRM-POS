@@ -130,6 +130,7 @@ export interface CheckerPromptParams {
   buyerNeedsSummary?: string | null;
   preorderLeadTimeNote?: string | null;
   outboundPhotos?: OutboundProductPhoto[];
+  staffScheduleFact?: string | null;
 }
 
 export function buildCheckerPromptParts(params: CheckerPromptParams): SplitPrompt {
@@ -169,6 +170,7 @@ export function buildCheckerPromptParts(params: CheckerPromptParams): SplitPromp
     params.outboundPhotos?.length
       ? `Outbound Product Photos Attached: ${params.outboundPhotos.map((p) => p.productName).join(', ')}`
       : null,
+    params.staffScheduleFact ? `Staff & Office Schedule: ${params.staffScheduleFact}` : null,
   ]
     .filter(Boolean)
     .join('\n');
@@ -197,6 +199,7 @@ Verdict rules:
 - When "Outbound Product Photos Attached" lists matched catalog product(s), the system IS sending those product photos alongside the reply: do NOT flag "Ito po ang photo" as an unsupported promise; flag "wrong_product" ("hold") ONLY if the attached photo product(s) do not match what the customer asked for.
 - When the customer asks an ambiguous size-only question (e.g. "magkano tong 38cm?") and same-day chat mentions a different product or no clear model, flag "wrong_product" ("hold") if the draft assumes one specific model from months ago without clarifying or listing alternatives.
 - Shortening a catalog product name so it collides with a differently priced catalog item (e.g. calling "Gas Stove Rack with LPG Stand ₱1,700" just "Gas Stove Rack ₱1,700" when "GAS STOVE RACK" is ₱2,150) counts as "wrong_product" ("hold"), not "other".
+- When Store Facts includes "Staff & Office Schedule", mentioning a listed closed/holiday date and its resume date is grounded (NOT an unauthorized delivery promise); claiming the office or pick-up is open on a listed closed date is "unsupported_fact" ("hold").
 - "hold": wrong or invented price, spec, size, stock, policy, or policy requirement (e.g. wrong number of references/IDs); invented customer address/phone/order; wrong product/variant; unauthorized promise; or contradicts what the customer asked/decided. If you list an "unsupported_fact", "wrong_product", or "promise" problem, the verdict MUST be "hold".
 - "fix": minor issue only (missed a small secondary question, slightly confusing wording, or re-asked known info) while all stated facts and sizes are grounded.
 - "ok": all facts are grounded (or it honestly hands off without inventing facts). Do NOT nitpick Taglish warmth or /shop links.

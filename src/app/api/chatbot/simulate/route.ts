@@ -20,6 +20,7 @@ import {
 } from '@/lib/services/chatbot/chatbot-assurance-lines';
 import { classifyEscalationKind } from '@/lib/services/chatbot/chatbot-handback';
 import { normalizeSafeOrderClosingTopic } from '@/lib/services/chatbot/chatbot-closing-classifier';
+import { formatStaffScheduleForChecker, getStaffScheduleFromSettings } from '@/lib/chatbot/staff-schedule';
 import { checkChatbotAnswer } from '@/lib/services/chatbot/chatbot-answer-checker';
 import { ChatbotError } from '@/lib/services/chatbot/chatbot-knowledge-service';
 import {
@@ -199,6 +200,7 @@ export async function POST(req: Request) {
       .filter(([k, v]) => k !== 'lifeNotes' && k !== 'notes' && Boolean(v))
       .map(([k, v]) => `${k}=${String(v)}`)
       .join(', ');
+    const staffSchedule = getStaffScheduleFromSettings(settings);
     const simCheck = await checkChatbotAnswer({
       mode: settings.answerCheckerMode === 'off' ? 'shadow' : settings.answerCheckerMode,
       dailyCap: settings.answerCheckerDailyCap,
@@ -216,11 +218,12 @@ export async function POST(req: Request) {
       customerSentImage: Boolean(body.imageDataUri),
       preorderLeadTimeNote: settings.preorderLeadTimeNote,
       outboundPhotos: initialOutboundPhotos,
+      staffScheduleFact: formatStaffScheduleForChecker(staffSchedule),
     });
 
     if (isNudge && activePending) {
       if (canReassureNudge(activePending)) {
-        finalDraft = sanitizeCustomerFacingText(buildPendingReassuranceLine(activePending));
+        finalDraft = sanitizeCustomerFacingText(buildPendingReassuranceLine(activePending, staffSchedule));
         assuranceLines.push(finalDraft);
         nextPending = markPendingReassured(activePending, nowIso);
       } else {
@@ -247,9 +250,12 @@ export async function POST(req: Request) {
         });
         const itemLabel = pendingQuestions[0] || 'unang tanong ninyo';
         const handoffLine = !hasSalesTeamHandoffLine(finalDraft)
-          ? buildSoftEscalationAssuranceLine(itemLabel, { isFollowupUnknown: Boolean(activePending?.holdingSentAt) })
+          ? buildSoftEscalationAssuranceLine(itemLabel, {
+              isFollowupUnknown: Boolean(activePending?.holdingSentAt),
+              schedule: staffSchedule,
+            })
           : null;
-        const copilotLine = assuranceLineForCopilotAction(simulatedAction);
+        const copilotLine = assuranceLineForCopilotAction(simulatedAction, staffSchedule);
         finalDraft = sanitizeCustomerFacingText(
           appendUniqueLine(appendUniqueLine(finalDraft, handoffLine), copilotLine)
         );
@@ -263,7 +269,7 @@ export async function POST(req: Request) {
         }).pending;
       }
     } else {
-      const copilotLine = assuranceLineForCopilotAction(simulatedAction);
+      const copilotLine = assuranceLineForCopilotAction(simulatedAction, staffSchedule);
       if (copilotLine) {
         finalDraft = appendUniqueLine(finalDraft, copilotLine);
         assuranceLines.push(copilotLine);

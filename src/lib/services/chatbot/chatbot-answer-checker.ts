@@ -212,6 +212,7 @@ export async function checkChatbotAnswer(input: {
   customerSentImage?: boolean;
   preorderLeadTimeNote?: string | null;
   outboundPhotos?: OutboundProductPhoto[];
+  staffScheduleFact?: string | null;
 }): Promise<{ answerCheck: ChatbotAnswerCheckResult; checkerBlocked: boolean }> {
   if (input.mode === 'off' || input.skipFixedText) {
     return {
@@ -302,6 +303,7 @@ export async function checkChatbotAnswer(input: {
     buyerNeedsSummary: input.buyerNeedsSummary,
     preorderLeadTimeNote: input.preorderLeadTimeNote,
     outboundPhotos: input.outboundPhotos,
+    staffScheduleFact: input.staffScheduleFact,
   });
   const aiRes = await callGeminiChecker(prompt);
   if (!aiRes.parsed) {

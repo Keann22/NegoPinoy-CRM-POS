@@ -96,7 +96,7 @@ export function HandoverWatchSettingsCard() {
             </Badge>
           </div>
           <p className="text-xs text-muted-foreground">
-            Flags Meta AI handovers and CRM chatbot escalations with no human reply in 2 shift hours (8 AM–9 PM) or no order by 6 PM / next morning.
+            Flags Meta AI handovers and CRM chatbot escalations with no human reply in 2 shift hours (8 AM–9 PM; pauses on Sundays &amp; scheduled off-days) or no order by 6 PM / next working morning.
           </p>
         </div>
         <div className="flex items-center gap-3">

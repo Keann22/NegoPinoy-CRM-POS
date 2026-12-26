@@ -121,6 +121,13 @@ export interface PersonaExampleDialogue {
   idealReply: string;
 }
 
+export interface StaffNonWorkingDay {
+  date: string; // YYYY-MM-DD (PHT)
+  label: string;
+  openFrom?: string; // Optional HH:MM (24h PHT) for half-day / custom hours
+  openUntil?: string; // Optional HH:MM (24h PHT) for half-day / custom hours
+}
+
 export interface ChatbotSettings {
   id: number;
   autoSendEnabled: boolean;
@@ -156,6 +163,9 @@ export interface ChatbotSettings {
   shopBaseUrl: string | null;
   answerCheckerMode: AnswerCheckerMode;
   answerCheckerDailyCap: number;
+  staffOffSundays?: boolean;
+  staffNonWorkingDays?: StaffNonWorkingDay[];
+  offDayEscalationMessage?: string;
   updatedAt: string;
   updatedByName: string | null;
 }

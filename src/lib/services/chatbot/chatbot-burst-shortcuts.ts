@@ -1,11 +1,17 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
   BuyerNeedsMemory,
+  ChatbotSettings,
   ChatbotTopic,
   EscalationKind,
   MetaTransferReason,
   OrderIntakeDraft,
 } from '@/types';
+import {
+  formatStaffScheduleForChecker,
+  getStaffScheduleFromSettings,
+  type StaffScheduleConfig,
+} from '@/lib/chatbot/staff-schedule';
 import { assuranceLineForCopilotAction } from './chatbot-assurance-lines';
 import {
   isHappyOrderReceivedCaption,
@@ -60,6 +66,7 @@ export function isFastRoutePaymentReceiptBurst(params: {
 export function buildFastRoutePaymentGeneratedReply(params: {
   prevNeeds: BuyerNeedsMemory;
   prevDraft: OrderIntakeDraft | null;
+  staffSchedule?: StaffScheduleConfig;
 }): GeneratedChatbotReply {
   return {
     topic: 'order_status',
@@ -68,7 +75,7 @@ export function buildFastRoutePaymentGeneratedReply(params: {
     escalationReason: 'Payment proof screenshot (fast-routed to Copilot)',
     aiReasoning:
       'Fast-routed payment receipt photo directly to AI Copilot (skipped Chatbot LLM + Answer Checker).',
-    draftReply: assuranceLineForCopilotAction('payment_proof')!,
+    draftReply: assuranceLineForCopilotAction('payment_proof', params.staffSchedule)!,
     customerQuestions: [],
     aboutPending: false,
     buyerNeeds: params.prevNeeds,
@@ -204,8 +211,9 @@ export async function loadFastRouteCustomerContext(
 export function buildCheckerContextHints(
   ctx: RetrievedChatbotContext,
   buyerNeeds: BuyerNeedsMemory | null | undefined,
-  prevNeeds: BuyerNeedsMemory
-): { adReferralText: string | null; buyerNeedsSummary: string | null } {
+  prevNeeds: BuyerNeedsMemory,
+  settings?: Pick<ChatbotSettings, 'staffOffSundays' | 'staffNonWorkingDays' | 'offDayEscalationMessage'> | null
+): { adReferralText: string | null; buyerNeedsSummary: string | null; staffScheduleFact: string | null } {
   const adReferralText = [
     ctx.adReferral?.adTitle ? `Ad: ${ctx.adReferral.adTitle}` : null,
     ctx.adReferral?.postCaption ? ctx.adReferral.postCaption.slice(0, 120) : null,
@@ -222,6 +230,7 @@ export function buildCheckerContextHints(
   return {
     adReferralText: adReferralText || null,
     buyerNeedsSummary: buyerNeedsSummary || null,
+    staffScheduleFact: formatStaffScheduleForChecker(getStaffScheduleFromSettings(settings)),
   };
 }
 

@@ -7,6 +7,7 @@ import type {
   OrderIntakeDraft,
   PendingHandoff,
 } from '@/types';
+import { formatStaffScheduleForPrompt, getStaffScheduleFromSettings } from '@/lib/chatbot/staff-schedule';
 import { phtToday } from '@/lib/shipping/ship-hold-rules';
 import { isIndexableImageUrl } from '@/lib/services/product-image-embedding-service';
 import { filterActiveLifeClues, formatLifeClueForPrompt } from './chatbot-life-notes';
@@ -25,6 +26,7 @@ export interface PromptInput {
   hasImage: boolean;
   pendingShopOrderSummary?: string | null;
   pendingHandoff?: PendingHandoff | null;
+  nowMs?: number;
 }
 
 export function trimEarlierTranscript(text: string, maxLines = 14, maxChars = 2600): string {
@@ -45,6 +47,7 @@ export function buildChatbotPromptParts(input: PromptInput): SplitPrompt {
   const sortedEnabledTopics = [...enabledTopics].sort();
   const cust = context.customer;
   const todayPht = phtToday();
+  const staffScheduleBlock = formatStaffScheduleForPrompt(getStaffScheduleFromSettings(settings), input.nowMs);
   const activeSessionLifeNotes = filterActiveLifeClues(buyerNeeds.lifeNotes, todayPht);
   const sessionLifeNotesText = activeSessionLifeNotes.length
     ? activeSessionLifeNotes.map(formatLifeClueForPrompt).join('; ')
@@ -312,7 +315,7 @@ Return ONLY valid JSON:
   "send_photo_product_ids": ["up to 4 exact productIds from RETRIEVED CATALOG PRODUCTS with HasPhoto=yes ONLY when customer explicitly asks for a photo/picture/look/sample of those items, else []"]
 }`;
 
-  const userPrompt = `Today (PHT): ${todayPht}
+  const userPrompt = `Today (PHT): ${todayPht}${staffScheduleBlock ? `\n\n${staffScheduleBlock}` : ''}
 Meta Transfer Context: ${transferReason ? `Meta AI transferred this chat (${transferReason}). Read EARLIER CONVERSATION carefully so you NEVER re-ask details the customer already gave!` : 'Direct inquiry'}
 
 === ${customerBlock} ===

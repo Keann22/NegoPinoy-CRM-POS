@@ -1,4 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { shiftMinutesBetween } from '@/lib/chatbot/handover-watch-clock';
+import {
+  getStaffScheduleFromSettings,
+  isStaffOffAt,
+  normalizeStaffNonWorkingDays,
+  type StaffScheduleConfig,
+} from '@/lib/chatbot/staff-schedule';
 import { sendTelegramMessage } from '@/lib/services/inventory/inventory-guardian-telegram-service';
 import { isRealAgentReply } from '@/lib/services/messenger-ai/escalation-card-state';
 import { people } from '@/lib/services/staff-tasks/task-people';
@@ -16,12 +23,13 @@ import {
 
 export const STUCK_HARD_CARD_HOURS = 4;
 export const HARD_CARD_MAX_AGE_HOURS = 72;
+export const HARD_CARD_SCHEDULE_MAX_AGE_HOURS = 168;
 export const OWNER_ALERT_NOTE_TAG = '[Owner alerted: unanswered hard case]';
 
 const CRM_BASE_URL =
   (process.env.NEXT_PUBLIC_APP_URL || '').trim().replace(/\/+$/, '') || 'https://nego-pinoy-crm-pos.vercel.app';
 
-/** Pure rule: alert owners when a sensitive/hard card sits unanswered for 4h–72h. */
+/** Pure rule: alert owners when a sensitive/hard card sits unanswered for 4h+ (4 working shift hours when schedule is provided). */
 export function shouldAlertOwnerForStuckHardCard(params: {
   actionType: string;
   aiReasoning: string | null;
@@ -29,6 +37,7 @@ export function shouldAlertOwnerForStuckHardCard(params: {
   hasRealHumanReplyAfter: boolean;
   staffNote: string | null;
   nowMs?: number;
+  staffSchedule?: StaffScheduleConfig;
 }): boolean {
   const isSensitive =
     isSensitiveCardType(params.actionType) ||
@@ -38,7 +47,16 @@ export function shouldAlertOwnerForStuckHardCard(params: {
   if (params.staffNote?.includes(OWNER_ALERT_NOTE_TAG)) return false;
   const createdMs = Date.parse(params.createdAt);
   if (!Number.isFinite(createdMs)) return false;
-  const ageMs = (params.nowMs ?? Date.now()) - createdMs;
+  const nowMs = params.nowMs ?? Date.now();
+  const ageMs = nowMs - createdMs;
+  if (params.staffSchedule) {
+    if (isStaffOffAt(nowMs, params.staffSchedule)) return false;
+    if (ageMs < 0 || ageMs > HARD_CARD_SCHEDULE_MAX_AGE_HOURS * 3_600_000) return false;
+    return (
+      shiftMinutesBetween(params.createdAt, new Date(nowMs).toISOString(), params.staffSchedule) >=
+      STUCK_HARD_CARD_HOURS * 60
+    );
+  }
   return ageMs >= STUCK_HARD_CARD_HOURS * 3_600_000 && ageMs <= HARD_CARD_MAX_AGE_HOURS * 3_600_000;
 }
 
@@ -68,10 +86,12 @@ function appendStaffNoteTag(prevNote: string | null, tag: string): string {
  * Alerts owners via bell notification (+ optional Telegram) on 4h+ unanswered sensitive/hard cards.
  */
 export async function runTier2SafetySweep(
-  supabase: SupabaseClient
+  supabase: SupabaseClient,
+  opts?: { staffSchedule?: StaffScheduleConfig }
 ): Promise<{ fannedOut: number; ownerAlerted: number }> {
   const nowMs = Date.now();
-  const sinceIso = new Date(nowMs - HARD_CARD_MAX_AGE_HOURS * 3_600_000).toISOString();
+  const maxAgeHours = opts?.staffSchedule ? HARD_CARD_SCHEDULE_MAX_AGE_HOURS : HARD_CARD_MAX_AGE_HOURS;
+  const sinceIso = new Date(nowMs - maxAgeHours * 3_600_000).toISOString();
   const targetTypes = ['chatbot_escalation', ...SENSITIVE_CARD_TYPES];
 
   const { data: rows, error } = await supabase
@@ -102,8 +122,18 @@ export async function runTier2SafetySweep(
           .limit(500)
       : Promise.resolve({ data: [] }),
     people(supabase).catch(() => []),
-    supabase.from('chatbot_settings').select('escalation_telegram_enabled').eq('id', 1).maybeSingle(),
+    supabase
+      .from('chatbot_settings')
+      .select('escalation_telegram_enabled, staff_off_sundays, staff_non_working_days_json')
+      .eq('id', 1)
+      .maybeSingle(),
   ]);
+  const staffSchedule =
+    opts?.staffSchedule ??
+    getStaffScheduleFromSettings({
+      staffOffSundays: settingsRow?.staff_off_sundays !== false,
+      staffNonWorkingDays: normalizeStaffNonWorkingDays(settingsRow?.staff_non_working_days_json),
+    });
 
   const latestReplyMsByPsid = new Map<string, number>();
   for (const log of logRows ?? []) {
@@ -145,6 +175,7 @@ export async function runTier2SafetySweep(
         hasRealHumanReplyAfter: hasHumanAfter,
         staffNote,
         nowMs,
+        staffSchedule,
       })
     ) {
       const custLabel = r.customer_name ? String(r.customer_name) : `Chat ${psid.slice(-4)}`;
